@@ -1,0 +1,27 @@
+# Dart Test Configuration
+# https://dart.dev/tools/testing
+
+# 定义可用的 tags
+tags:
+  network:
+    description: "Tests that require real network access"
+  integration:
+    description: "Integration tests"
+  js:
+    description: "Tests that require JavaScript engine (flutter_js native library)"
+  external:
+    description: "Tests that depend on external fixtures outside the repository checkout"
+  slow:
+    description: "Slow running tests"
+  unit:
+    description: "Pure unit tests"
+
+# 默认配置 (仅 VM,移除 chrome 因为 Flutter 集成测试不支持)
+# platforms:
+#   - vm
+
+# 超时配置
+timeout: 30s
+
+# 并发配置（避免 CI 资源耗尽）
+concurrency: 4

@@ -1,0 +1,36 @@
+{
+  "sourceName": "xbiquta",
+  "sourceUrl": "http://www.xbiquta.com/",
+  "description": "新笔趣塔 mock fixture 配置",
+  "endpoints": [
+    {
+      "urlPattern": ".*/modules/article/search\\.php.*",
+      "fixture": "search.html",
+      "description": "搜索结果页面"
+    },
+    {
+      "urlPattern": ".*/\\d+/\\d+/?$",
+      "fixture": "bookinfo.html",
+      "description": "书籍详情页面"
+    },
+    {
+      "urlPattern": ".*/\\d+/\\d+/\\d+\\.html",
+      "fixture": "content.html",
+      "description": "章节内容页面"
+    }
+  ],
+  "testCases": [
+    {
+      "name": "搜索测试",
+      "rule": "ruleSearch",
+      "input": {"key": "斗破苍穹"},
+      "expectedFields": ["name", "author", "bookUrl"]
+    },
+    {
+      "name": "书籍信息测试",
+      "rule": "ruleBookInfo",
+      "input": {"bookUrl": "http://www.xbiquta.com/1/1234/"},
+      "expectedFields": ["name", "author", "intro", "coverUrl"]
+    }
+  ]
+}

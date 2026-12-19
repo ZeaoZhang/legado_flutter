@@ -1,0 +1,17 @@
+{
+  "sourceName": "简书",
+  "sourceUrl": "https://www.jianshu.com",
+  "ruleType": "static_css",
+  "jsRuleCount": 0,
+  "templateRules": [],
+  "fetchTime": "2025-12-02T14:20:00Z",
+  "status": "accessible",
+  "pages": {
+    "article_list": {
+      "url": "https://www.jianshu.com/",
+      "fetchSuccess": true,
+      "description": "简书首页文章列表，包含推荐文章、作者信息、评论数和点赞数"
+    }
+  },
+  "notes": "简书是原创内容平台，CSS选择器可提取文章标题(.title)、摘要(.abstract)、作者(.nickname)、评论数(ic-list-comments)、点赞数(ic-list-like)。文章列表在.note-list ul中。"
+}

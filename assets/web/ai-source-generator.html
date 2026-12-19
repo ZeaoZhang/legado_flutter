@@ -1,0 +1,1947 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>AI 书源生成 - Legado</title>
+    <style>
+        :root {
+            --primary: #2563eb;
+            --primary-light: #3b82f6;
+            --primary-bg: rgba(37, 99, 235, 0.08);
+            --success: #10b981;
+            --success-bg: rgba(16, 185, 129, 0.1);
+            --warning: #f59e0b;
+            --warning-bg: rgba(245, 158, 11, 0.1);
+            --error: #ef4444;
+            --error-bg: rgba(239, 68, 68, 0.1);
+            --gray-50: #f9fafb;
+            --gray-100: #f3f4f6;
+            --gray-200: #e5e7eb;
+            --gray-300: #d1d5db;
+            --gray-400: #9ca3af;
+            --gray-500: #6b7280;
+            --gray-600: #4b5563;
+            --gray-700: #374151;
+            --gray-800: #1f2937;
+            --gray-900: #111827;
+            --bg: #f8fafc;
+            --card: #ffffff;
+            --text: #1e293b;
+            --text-secondary: #64748b;
+            --border: #e2e8f0;
+            --shadow: 0 1px 3px rgba(0,0,0,0.1), 0 1px 2px rgba(0,0,0,0.06);
+            --shadow-lg: 0 10px 15px -3px rgba(0,0,0,0.1), 0 4px 6px -2px rgba(0,0,0,0.05);
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #0f172a;
+                --card: #1e293b;
+                --text: #f1f5f9;
+                --text-secondary: #94a3b8;
+                --border: #334155;
+                --gray-100: #1e293b;
+                --gray-200: #334155;
+            }
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+            line-height: 1.6;
+        }
+
+        /* 三栏布局 */
+        .app-layout {
+            display: grid;
+            grid-template-columns: 300px 340px 1fr;
+            min-height: 100vh;
+        }
+
+        @media (max-width: 1200px) {
+            .app-layout {
+                grid-template-columns: 280px 1fr;
+            }
+            .detail-panel {
+                display: none;
+            }
+        }
+
+        @media (max-width: 768px) {
+            .app-layout {
+                grid-template-columns: 1fr;
+            }
+            .task-panel {
+                display: none;
+            }
+        }
+
+        /* 左侧输入面板 */
+        .input-panel {
+            background: var(--card);
+            border-right: 1px solid var(--border);
+            padding: 24px;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow-y: auto;
+        }
+
+        .panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 24px;
+        }
+
+        .back-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 12px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--card);
+            color: var(--text-secondary);
+            font-size: 14px;
+            cursor: pointer;
+            text-decoration: none;
+            transition: all 0.2s;
+        }
+
+        .back-btn:hover {
+            border-color: var(--primary);
+            color: var(--primary);
+        }
+
+        .settings-btn {
+            width: 36px;
+            height: 36px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--card);
+            color: var(--text-secondary);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            transition: all 0.2s;
+        }
+
+        .settings-btn:hover {
+            border-color: var(--primary);
+            color: var(--primary);
+        }
+
+        .settings-btn.configured {
+            border-color: var(--success);
+            color: var(--success);
+            background: var(--success-bg);
+        }
+
+        .app-title {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 20px;
+            font-weight: 600;
+            margin-bottom: 8px;
+        }
+
+        .app-title-icon {
+            font-size: 24px;
+        }
+
+        .app-subtitle {
+            font-size: 13px;
+            color: var(--text-secondary);
+            margin-bottom: 24px;
+        }
+
+        /* 表单样式 */
+        .form-section {
+            margin-bottom: 20px;
+        }
+
+        .form-label {
+            display: block;
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--text-secondary);
+            margin-bottom: 8px;
+        }
+
+        .form-input {
+            width: 100%;
+            padding: 12px 14px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: var(--bg);
+            color: var(--text);
+            font-size: 14px;
+            transition: all 0.2s;
+        }
+
+        .form-input:focus {
+            outline: none;
+            border-color: var(--primary);
+            box-shadow: 0 0 0 3px var(--primary-bg);
+        }
+
+        .form-input::placeholder {
+            color: var(--gray-400);
+        }
+
+        /* 源类型选择 */
+        .type-selector {
+            display: flex;
+            background: var(--bg);
+            border-radius: 10px;
+            padding: 4px;
+            gap: 4px;
+        }
+
+        .type-btn {
+            flex: 1;
+            padding: 10px;
+            border: none;
+            border-radius: 8px;
+            background: transparent;
+            color: var(--text-secondary);
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
+
+        .type-btn.active {
+            background: var(--card);
+            color: var(--primary);
+            box-shadow: var(--shadow);
+        }
+
+        /* 进度显示 */
+        .progress-section {
+            margin-top: auto;
+            padding-top: 20px;
+            border-top: 1px solid var(--border);
+        }
+
+        .progress-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+
+        .progress-label {
+            font-size: 13px;
+            color: var(--text-secondary);
+        }
+
+        .progress-value {
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--primary);
+        }
+
+        .progress-bar {
+            height: 6px;
+            background: var(--gray-200);
+            border-radius: 3px;
+            overflow: hidden;
+            margin-bottom: 16px;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, var(--primary), var(--primary-light));
+            border-radius: 3px;
+            transition: width 0.3s ease;
+            width: 0%;
+        }
+
+        .generate-btn {
+            width: 100%;
+            padding: 14px;
+            border: none;
+            border-radius: 12px;
+            background: linear-gradient(135deg, var(--primary) 0%, var(--primary-light) 100%);
+            color: white;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            transition: all 0.2s;
+        }
+
+        .generate-btn:hover:not(:disabled) {
+            transform: translateY(-1px);
+            box-shadow: 0 4px 12px rgba(37, 99, 235, 0.4);
+        }
+
+        .generate-btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .generate-btn.generating {
+            background: var(--gray-400);
+        }
+
+        /* 中间任务面板 */
+        .task-panel {
+            background: var(--bg);
+            padding: 24px;
+            height: 100vh;
+            overflow-y: auto;
+        }
+
+        .task-panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 20px;
+        }
+
+        .task-panel-title {
+            font-size: 16px;
+            font-weight: 600;
+        }
+
+        .task-status-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 500;
+        }
+
+        .task-status-badge.idle {
+            background: var(--gray-100);
+            color: var(--gray-500);
+        }
+
+        .task-status-badge.running {
+            background: var(--primary-bg);
+            color: var(--primary);
+        }
+
+        .task-status-badge.completed {
+            background: var(--success-bg);
+            color: var(--success);
+        }
+
+        .task-status-badge.failed {
+            background: var(--error-bg);
+            color: var(--error);
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: currentColor;
+        }
+
+        .status-dot.running {
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.4; }
+        }
+
+        /* Agent 任务卡片 */
+        .agent-card {
+            background: var(--card);
+            border: 2px solid var(--border);
+            border-radius: 12px;
+            padding: 16px;
+            margin-bottom: 12px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .agent-card:hover {
+            border-color: var(--gray-300);
+        }
+
+        .agent-card.active {
+            border-color: var(--primary);
+            background: var(--primary-bg);
+        }
+
+        .agent-card.running {
+            border-color: var(--primary);
+        }
+
+        .agent-card.completed {
+            border-color: var(--success);
+        }
+
+        .agent-card.error {
+            border-color: var(--error);
+        }
+
+        .agent-card-header {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .agent-icon {
+            width: 40px;
+            height: 40px;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 20px;
+            background: var(--gray-100);
+        }
+
+        .agent-card.running .agent-icon {
+            background: var(--primary-bg);
+        }
+
+        .agent-card.completed .agent-icon {
+            background: var(--success-bg);
+        }
+
+        .agent-info {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .agent-name {
+            font-size: 14px;
+            font-weight: 600;
+            margin-bottom: 2px;
+        }
+
+        .agent-desc {
+            font-size: 12px;
+            color: var(--text-secondary);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .agent-status-tag {
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+
+        .agent-status-tag.pending {
+            background: var(--gray-100);
+            color: var(--gray-500);
+        }
+
+        .agent-status-tag.running {
+            background: var(--primary-bg);
+            color: var(--primary);
+        }
+
+        .agent-status-tag.completed {
+            background: var(--success-bg);
+            color: var(--success);
+        }
+
+        .agent-status-tag.error {
+            background: var(--error-bg);
+            color: var(--error);
+        }
+
+        /* 右侧详情面板 */
+        .detail-panel {
+            background: var(--card);
+            border-left: 1px solid var(--border);
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .detail-header {
+            padding: 20px 24px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .detail-header-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 12px;
+        }
+
+        .detail-title {
+            font-size: 18px;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .detail-meta {
+            display: flex;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .meta-item {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            color: var(--text-secondary);
+            background: var(--gray-100);
+            padding: 4px 10px;
+            border-radius: 6px;
+        }
+
+        .detail-tabs {
+            display: flex;
+            gap: 4px;
+            padding: 0 24px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .detail-tab {
+            padding: 12px 16px;
+            border: none;
+            background: none;
+            color: var(--text-secondary);
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            border-bottom: 2px solid transparent;
+            margin-bottom: -1px;
+            transition: all 0.2s;
+        }
+
+        .detail-tab:hover {
+            color: var(--text);
+        }
+
+        .detail-tab.active {
+            color: var(--primary);
+            border-bottom-color: var(--primary);
+        }
+
+        .detail-content {
+            flex: 1;
+            overflow-y: auto;
+            padding: 20px 24px;
+        }
+
+        /* 日志样式 */
+        .log-container {
+            background: var(--gray-900);
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
+        .log-header {
+            padding: 12px 16px;
+            background: rgba(255,255,255,0.05);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+        }
+
+        .log-header-title {
+            color: var(--gray-300);
+            font-size: 13px;
+            font-weight: 500;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .log-count {
+            background: rgba(255,255,255,0.1);
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-size: 11px;
+        }
+
+        .log-actions {
+            display: flex;
+            gap: 8px;
+        }
+
+        .log-action-btn {
+            padding: 6px 12px;
+            border: 1px solid rgba(255,255,255,0.2);
+            border-radius: 6px;
+            background: rgba(255,255,255,0.05);
+            color: var(--gray-400);
+            font-size: 12px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .log-action-btn:hover {
+            background: rgba(255,255,255,0.1);
+            color: var(--gray-200);
+        }
+
+        .log-body {
+            padding: 16px;
+            max-height: 400px;
+            overflow-y: auto;
+            font-family: 'SF Mono', 'Monaco', 'Inconsolata', monospace;
+            font-size: 13px;
+            line-height: 1.8;
+        }
+
+        .log-entry {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 8px;
+            padding: 8px 12px;
+            border-radius: 6px;
+            background: rgba(255,255,255,0.02);
+        }
+
+        .log-entry:hover {
+            background: rgba(255,255,255,0.05);
+        }
+
+        .log-time {
+            color: var(--gray-500);
+            font-size: 11px;
+            white-space: nowrap;
+        }
+
+        .log-level {
+            font-size: 10px;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+
+        .log-level.info {
+            background: rgba(59, 130, 246, 0.2);
+            color: #60a5fa;
+        }
+
+        .log-level.success {
+            background: rgba(16, 185, 129, 0.2);
+            color: #34d399;
+        }
+
+        .log-level.warning {
+            background: rgba(245, 158, 11, 0.2);
+            color: #fbbf24;
+        }
+
+        .log-level.error {
+            background: rgba(239, 68, 68, 0.2);
+            color: #f87171;
+        }
+
+        .log-message {
+            color: var(--gray-300);
+            flex: 1;
+            word-break: break-word;
+        }
+
+        .log-message.info { color: #93c5fd; }
+        .log-message.success { color: #6ee7b7; }
+        .log-message.warning { color: #fcd34d; }
+        .log-message.error { color: #fca5a5; }
+
+        /* 结果预览 */
+        .result-section {
+            margin-bottom: 24px;
+        }
+
+        .result-section-title {
+            font-size: 14px;
+            font-weight: 600;
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .result-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+
+        .result-item {
+            background: var(--gray-100);
+            padding: 12px;
+            border-radius: 8px;
+        }
+
+        .result-item-label {
+            font-size: 11px;
+            color: var(--text-secondary);
+            margin-bottom: 4px;
+        }
+
+        .result-item-value {
+            font-size: 13px;
+            font-weight: 500;
+            word-break: break-all;
+        }
+
+        .json-preview {
+            background: var(--gray-900);
+            border-radius: 10px;
+            padding: 16px;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+
+        .json-preview pre {
+            font-family: 'SF Mono', 'Monaco', monospace;
+            font-size: 12px;
+            color: var(--gray-300);
+            white-space: pre-wrap;
+            word-break: break-all;
+            margin: 0;
+        }
+
+        .result-actions {
+            display: flex;
+            gap: 12px;
+            margin-top: 16px;
+        }
+
+        .result-btn {
+            flex: 1;
+            padding: 12px;
+            border: none;
+            border-radius: 10px;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            transition: all 0.2s;
+        }
+
+        .result-btn.primary {
+            background: var(--primary);
+            color: white;
+        }
+
+        .result-btn.success {
+            background: var(--success);
+            color: white;
+        }
+
+        .result-btn.outline {
+            background: var(--card);
+            border: 1px solid var(--border);
+            color: var(--text);
+        }
+
+        .result-btn:hover {
+            transform: translateY(-1px);
+        }
+
+        /* 设置模态框 */
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0,0,0,0.5);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+            opacity: 0;
+            visibility: hidden;
+            transition: all 0.3s;
+        }
+
+        .modal-overlay.show {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        .modal {
+            background: var(--card);
+            border-radius: 16px;
+            width: 90%;
+            max-width: 480px;
+            max-height: 90vh;
+            overflow-y: auto;
+            transform: scale(0.9);
+            transition: transform 0.3s;
+        }
+
+        .modal-overlay.show .modal {
+            transform: scale(1);
+        }
+
+        .modal-header {
+            padding: 20px 24px;
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .modal-title {
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        .modal-close {
+            width: 32px;
+            height: 32px;
+            border: none;
+            background: var(--gray-100);
+            border-radius: 8px;
+            color: var(--text-secondary);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+        }
+
+        .modal-close:hover {
+            background: var(--gray-200);
+        }
+
+        .modal-body {
+            padding: 24px;
+        }
+
+        .modal-footer {
+            padding: 16px 24px;
+            border-top: 1px solid var(--border);
+            display: flex;
+            gap: 12px;
+            justify-content: flex-end;
+        }
+
+        .modal-btn {
+            padding: 10px 20px;
+            border-radius: 10px;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .modal-btn.primary {
+            background: var(--primary);
+            border: none;
+            color: white;
+        }
+
+        .modal-btn.outline {
+            background: var(--card);
+            border: 1px solid var(--border);
+            color: var(--text);
+        }
+
+        .modal-btn:hover {
+            transform: translateY(-1px);
+        }
+
+        /* 开关样式 */
+        .toggle-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 0;
+        }
+
+        .toggle-label {
+            font-size: 14px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .toggle-badge {
+            font-size: 10px;
+            padding: 2px 8px;
+            border-radius: 10px;
+            background: var(--primary-bg);
+            color: var(--primary);
+            font-weight: 600;
+        }
+
+        .toggle-switch {
+            position: relative;
+            width: 48px;
+            height: 28px;
+        }
+
+        .toggle-switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .toggle-slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: var(--gray-300);
+            border-radius: 28px;
+            transition: 0.3s;
+        }
+
+        .toggle-slider:before {
+            position: absolute;
+            content: "";
+            height: 22px;
+            width: 22px;
+            left: 3px;
+            bottom: 3px;
+            background: white;
+            border-radius: 50%;
+            transition: 0.3s;
+        }
+
+        .toggle-switch input:checked + .toggle-slider {
+            background: var(--primary);
+        }
+
+        .toggle-switch input:checked + .toggle-slider:before {
+            transform: translateX(20px);
+        }
+
+        /* Toast */
+        .toast {
+            position: fixed;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%) translateY(-100px);
+            padding: 12px 24px;
+            border-radius: 10px;
+            color: white;
+            font-size: 14px;
+            font-weight: 500;
+            z-index: 2000;
+            transition: transform 0.3s ease;
+        }
+
+        .toast.show {
+            transform: translateX(-50%) translateY(0);
+        }
+
+        .toast.success { background: var(--success); }
+        .toast.error { background: var(--error); }
+        .toast.info { background: var(--primary); }
+
+        /* 空状态 */
+        .empty-state {
+            text-align: center;
+            padding: 60px 20px;
+            color: var(--text-secondary);
+        }
+
+        .empty-state-icon {
+            font-size: 48px;
+            margin-bottom: 16px;
+            opacity: 0.5;
+        }
+
+        .empty-state-title {
+            font-size: 16px;
+            font-weight: 500;
+            margin-bottom: 8px;
+            color: var(--text);
+        }
+
+        .empty-state-desc {
+            font-size: 14px;
+        }
+
+        /* Spinner */
+        .spinner {
+            width: 18px;
+            height: 18px;
+            border: 2px solid transparent;
+            border-top-color: currentColor;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        /* 连接线 */
+        .agent-connector {
+            width: 2px;
+            height: 20px;
+            background: var(--border);
+            margin-left: 35px;
+        }
+
+        .agent-connector.completed {
+            background: var(--success);
+        }
+
+        .agent-connector.running {
+            background: linear-gradient(to bottom, var(--success), var(--primary));
+        }
+
+        /* 测试结果 */
+        .test-result {
+            margin-top: 16px;
+            padding: 12px 16px;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .test-result.success {
+            background: var(--success-bg);
+            color: var(--success);
+        }
+
+        .test-result.error {
+            background: var(--error-bg);
+            color: var(--error);
+        }
+
+        .test-result.loading {
+            background: var(--primary-bg);
+            color: var(--primary);
+        }
+    </style>
+</head>
+<body>
+    <div class="app-layout">
+        <!-- 左侧输入面板 -->
+        <div class="input-panel">
+            <div class="panel-header">
+                <a href="/" class="back-btn">← 返回</a>
+                <button class="settings-btn" id="settingsBtn" title="API 设置">⚙️</button>
+            </div>
+
+            <div class="app-title">
+                <span class="app-title-icon">🤖</span>
+                AI 书源生成
+            </div>
+            <p class="app-subtitle">多 Agent 智能协作，自动分析网站并生成规则</p>
+
+            <div class="form-section">
+                <label class="form-label">源类型</label>
+                <div class="type-selector">
+                    <button class="type-btn active" data-type="book">📚 书源</button>
+                    <button class="type-btn" data-type="rss">📡 RSS源</button>
+                </div>
+            </div>
+
+            <div class="form-section">
+                <label class="form-label">网站 URL</label>
+                <input type="text" class="form-input" id="websiteUrl" placeholder="https://www.example.com">
+            </div>
+
+            <div class="form-section" id="keywordGroup">
+                <label class="form-label">测试关键词（可选）</label>
+                <input type="text" class="form-input" id="testKeyword" placeholder="用于验证搜索规则">
+            </div>
+
+            <div class="progress-section">
+                <div class="progress-header">
+                    <span class="progress-label">生成进度</span>
+                    <span class="progress-value" id="progressValue">0 / 7</span>
+                </div>
+                <div class="progress-bar">
+                    <div class="progress-fill" id="progressFill"></div>
+                </div>
+                <button class="generate-btn" id="generateBtn" disabled>
+                    <span>+ 开始生成</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- 中间任务面板 -->
+        <div class="task-panel">
+            <div class="task-panel-header">
+                <span class="task-panel-title">Agent 任务清单</span>
+                <span class="task-status-badge idle" id="overallStatus">
+                    <span class="status-dot"></span>
+                    <span>等待开始</span>
+                </span>
+            </div>
+
+            <div id="agentList">
+                <!-- Agent 卡片将动态生成 -->
+            </div>
+        </div>
+
+        <!-- 右侧详情面板 -->
+        <div class="detail-panel">
+            <div class="detail-header">
+                <div class="detail-header-top">
+                    <div class="detail-title" id="detailTitle">
+                        <span>📋</span>
+                        <span>任务详情</span>
+                    </div>
+                    <span class="task-status-badge idle" id="detailStatus">
+                        <span class="status-dot"></span>
+                        <span>等待中</span>
+                    </span>
+                </div>
+                <div class="detail-meta" id="detailMeta">
+                    <span class="meta-item">⏱️ 耗时: --</span>
+                    <span class="meta-item">📝 日志: 0 条</span>
+                </div>
+            </div>
+
+            <div class="detail-tabs">
+                <button class="detail-tab active" data-tab="logs">实时日志</button>
+                <button class="detail-tab" data-tab="result">生成结果</button>
+            </div>
+
+            <div class="detail-content">
+                <!-- 日志面板 -->
+                <div id="logsPanel">
+                    <div class="log-container">
+                        <div class="log-header">
+                            <span class="log-header-title">
+                                📝 执行日志
+                                <span class="log-count" id="logCount">0</span>
+                            </span>
+                            <div class="log-actions">
+                                <button class="log-action-btn" id="clearLogBtn">清空</button>
+                            </div>
+                        </div>
+                        <div class="log-body" id="logContainer">
+                            <div class="empty-state">
+                                <div class="empty-state-icon">📋</div>
+                                <div class="empty-state-title">暂无日志</div>
+                                <div class="empty-state-desc">开始生成后将显示执行日志</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 结果面板 -->
+                <div id="resultPanel" style="display: none;">
+                    <div class="result-section">
+                        <div class="result-section-title">📊 生成摘要</div>
+                        <div class="result-grid" id="resultSummary">
+                            <!-- 动态生成 -->
+                        </div>
+                    </div>
+
+                    <div class="result-section">
+                        <div class="result-section-title">📄 源代码 (JSON)</div>
+                        <div class="json-preview">
+                            <pre id="sourceJson">暂无数据</pre>
+                        </div>
+                    </div>
+
+                    <div id="testResultContainer"></div>
+
+                    <div class="result-actions">
+                        <button class="result-btn outline" id="copyBtn">📋 复制</button>
+                        <button class="result-btn primary" id="testBtn">🧪 测试</button>
+                        <button class="result-btn success" id="importBtn">📥 导入</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 设置模态框 -->
+    <div class="modal-overlay" id="settingsModal">
+        <div class="modal">
+            <div class="modal-header">
+                <span class="modal-title">⚙️ API 配置</span>
+                <button class="modal-close" id="closeModal">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-section">
+                    <label class="form-label">API Key</label>
+                    <input type="password" class="form-input" id="apiKey" placeholder="sk-...">
+                </div>
+                <div class="form-section">
+                    <label class="form-label">Base URL</label>
+                    <input type="text" class="form-input" id="baseUrl" value="https://api.openai.com/v1">
+                </div>
+                <div class="form-section">
+                    <label class="form-label">Model</label>
+                    <input type="text" class="form-input" id="model" value="gpt-4o">
+                </div>
+                <div class="toggle-row">
+                    <span class="toggle-label">
+                        多 Agent 协作模式
+                        <span class="toggle-badge">推荐</span>
+                    </span>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="multiAgentMode" checked>
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+                <div id="configTestResult"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="modal-btn outline" id="testConfigBtn">测试连接</button>
+                <button class="modal-btn primary" id="saveConfigBtn">保存配置</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 状态
+        let currentSource = null;
+        let sourceType = 'book';
+        let useMultiAgent = true;
+        let selectedAgentId = null;
+        let isGenerating = false;
+        let logs = [];
+        let agentLogs = {};
+        let startTime = null;
+
+        // Agent 定义
+        const agents = [
+            { id: 'analyzer', name: '网站分析师', icon: '🔍', desc: '分析网站结构和页面布局' },
+            { id: 'search', name: '搜索规则生成', icon: '🔎', desc: '生成搜索页面解析规则' },
+            { id: 'bookInfo', name: '详情规则生成', icon: '📖', desc: '生成书籍详情页规则' },
+            { id: 'toc', name: '目录规则生成', icon: '📑', desc: '生成章节目录解析规则' },
+            { id: 'content', name: '正文规则生成', icon: '📄', desc: '生成正文内容解析规则' },
+            { id: 'validator', name: '规则验证器', icon: '✅', desc: '验证所有规则的有效性' },
+            { id: 'fixer', name: '规则修复师', icon: '🔧', desc: '修复发现的问题规则' }
+        ];
+
+        // 阶段映射
+        const phaseToAgent = {
+            'analyzing': 'analyzer',
+            'generatingSearch': 'search',
+            'generatingBookInfo': 'bookInfo',
+            'generatingToc': 'toc',
+            'generatingContent': 'content',
+            'validating': 'validator',
+            'fixing': 'fixer'
+        };
+
+        // Agent 状态
+        let agentStatus = {};
+        agents.forEach(a => agentStatus[a.id] = 'pending');
+
+        // DOM 元素
+        const settingsBtn = document.getElementById('settingsBtn');
+        const settingsModal = document.getElementById('settingsModal');
+        const closeModal = document.getElementById('closeModal');
+        const apiKeyInput = document.getElementById('apiKey');
+        const baseUrlInput = document.getElementById('baseUrl');
+        const modelInput = document.getElementById('model');
+        const multiAgentModeInput = document.getElementById('multiAgentMode');
+        const saveConfigBtn = document.getElementById('saveConfigBtn');
+        const testConfigBtn = document.getElementById('testConfigBtn');
+        const configTestResult = document.getElementById('configTestResult');
+        const websiteUrlInput = document.getElementById('websiteUrl');
+        const testKeywordInput = document.getElementById('testKeyword');
+        const keywordGroup = document.getElementById('keywordGroup');
+        const generateBtn = document.getElementById('generateBtn');
+        const progressValue = document.getElementById('progressValue');
+        const progressFill = document.getElementById('progressFill');
+        const overallStatus = document.getElementById('overallStatus');
+        const agentListEl = document.getElementById('agentList');
+        const detailTitle = document.getElementById('detailTitle');
+        const detailStatus = document.getElementById('detailStatus');
+        const detailMeta = document.getElementById('detailMeta');
+        const logContainer = document.getElementById('logContainer');
+        const logCount = document.getElementById('logCount');
+        const clearLogBtn = document.getElementById('clearLogBtn');
+        const logsPanel = document.getElementById('logsPanel');
+        const resultPanel = document.getElementById('resultPanel');
+        const resultSummary = document.getElementById('resultSummary');
+        const sourceJson = document.getElementById('sourceJson');
+        const copyBtn = document.getElementById('copyBtn');
+        const testBtn = document.getElementById('testBtn');
+        const importBtn = document.getElementById('importBtn');
+        const testResultContainer = document.getElementById('testResultContainer');
+
+        // 初始化
+        async function init() {
+            await checkConfig();
+            renderAgentList();
+            setupEventListeners();
+            selectAgent('analyzer');
+        }
+
+        // 检查配置
+        async function checkConfig() {
+            try {
+                const response = await fetch('/api/ai/config');
+                const data = await response.json();
+                if (data.isSuccess && data.data.configured) {
+                    settingsBtn.classList.add('configured');
+                    generateBtn.disabled = false;
+                } else {
+                    settingsBtn.classList.remove('configured');
+                    generateBtn.disabled = true;
+                }
+            } catch (e) {
+                console.error('检查配置失败:', e);
+            }
+        }
+
+        // 渲染 Agent 列表
+        function renderAgentList() {
+            agentListEl.innerHTML = agents.map((agent, index) => `
+                ${index > 0 ? `<div class="agent-connector ${getConnectorClass(index)}" id="connector-${index}"></div>` : ''}
+                <div class="agent-card ${agentStatus[agent.id]} ${selectedAgentId === agent.id ? 'active' : ''}"
+                     id="agent-${agent.id}"
+                     onclick="selectAgent('${agent.id}')">
+                    <div class="agent-card-header">
+                        <div class="agent-icon">${agent.icon}</div>
+                        <div class="agent-info">
+                            <div class="agent-name">${agent.name}</div>
+                            <div class="agent-desc" id="agent-desc-${agent.id}">${agent.desc}</div>
+                        </div>
+                        <span class="agent-status-tag ${agentStatus[agent.id]}" id="agent-tag-${agent.id}">
+                            ${getStatusText(agentStatus[agent.id])}
+                        </span>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function getConnectorClass(index) {
+            const prevAgent = agents[index - 1];
+            const currAgent = agents[index];
+            if (agentStatus[prevAgent.id] === 'completed') {
+                if (agentStatus[currAgent.id] === 'running') return 'running';
+                if (agentStatus[currAgent.id] === 'completed') return 'completed';
+            }
+            return '';
+        }
+
+        function getStatusText(status) {
+            const map = {
+                'pending': '等待中',
+                'running': '执行中',
+                'completed': '已完成',
+                'error': '失败'
+            };
+            return map[status] || status;
+        }
+
+        // 选择 Agent
+        function selectAgent(agentId) {
+            selectedAgentId = agentId;
+            const agent = agents.find(a => a.id === agentId);
+
+            // 更新卡片样式
+            document.querySelectorAll('.agent-card').forEach(card => {
+                card.classList.remove('active');
+            });
+            document.getElementById(`agent-${agentId}`)?.classList.add('active');
+
+            // 更新详情面板
+            detailTitle.innerHTML = `<span>${agent.icon}</span><span>${agent.name}</span>`;
+            updateDetailStatus(agentStatus[agentId]);
+
+            // 显示该 Agent 的日志
+            renderLogs(agentId);
+        }
+
+        function updateDetailStatus(status) {
+            detailStatus.className = `task-status-badge ${status}`;
+            detailStatus.innerHTML = `
+                <span class="status-dot ${status === 'running' ? 'running' : ''}"></span>
+                <span>${getStatusText(status)}</span>
+            `;
+        }
+
+        // 渲染日志
+        function renderLogs(agentId = null) {
+            const targetLogs = agentId && agentLogs[agentId] ? agentLogs[agentId] : logs;
+
+            if (targetLogs.length === 0) {
+                logContainer.innerHTML = `
+                    <div class="empty-state">
+                        <div class="empty-state-icon">📋</div>
+                        <div class="empty-state-title">暂无日志</div>
+                        <div class="empty-state-desc">开始生成后将显示执行日志</div>
+                    </div>
+                `;
+            } else {
+                logContainer.innerHTML = targetLogs.map(log => `
+                    <div class="log-entry">
+                        <span class="log-time">${log.time}</span>
+                        <span class="log-level ${log.level}">${log.level}</span>
+                        <span class="log-message ${log.level}">${escapeHtml(log.message)}</span>
+                    </div>
+                `).join('');
+                logContainer.scrollTop = logContainer.scrollHeight;
+            }
+
+            logCount.textContent = targetLogs.length;
+        }
+
+        // 添加日志
+        function addLog(message, level = 'info', agentId = null) {
+            const now = new Date();
+            const time = now.toLocaleTimeString('zh-CN', { hour12: false });
+            const log = { time, level, message };
+
+            logs.push(log);
+
+            if (agentId) {
+                if (!agentLogs[agentId]) agentLogs[agentId] = [];
+                agentLogs[agentId].push(log);
+            }
+
+            // 如果当前选中的是这个 Agent，更新日志显示
+            if (!agentId || agentId === selectedAgentId) {
+                renderLogs(selectedAgentId);
+            }
+
+            // 更新日志数量
+            updateDetailMeta();
+        }
+
+        function updateDetailMeta() {
+            const duration = startTime ? Math.round((Date.now() - startTime) / 1000) : 0;
+            const logCountForAgent = selectedAgentId && agentLogs[selectedAgentId]
+                ? agentLogs[selectedAgentId].length
+                : logs.length;
+
+            detailMeta.innerHTML = `
+                <span class="meta-item">⏱️ 耗时: ${duration}s</span>
+                <span class="meta-item">📝 日志: ${logCountForAgent} 条</span>
+            `;
+        }
+
+        // 设置事件监听
+        function setupEventListeners() {
+            // 设置模态框
+            settingsBtn.addEventListener('click', () => {
+                settingsModal.classList.add('show');
+            });
+
+            closeModal.addEventListener('click', () => {
+                settingsModal.classList.remove('show');
+            });
+
+            settingsModal.addEventListener('click', (e) => {
+                if (e.target === settingsModal) {
+                    settingsModal.classList.remove('show');
+                }
+            });
+
+            // 保存配置
+            saveConfigBtn.addEventListener('click', saveConfig);
+            testConfigBtn.addEventListener('click', testConnection);
+
+            // 源类型切换
+            document.querySelectorAll('.type-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    document.querySelectorAll('.type-btn').forEach(b => b.classList.remove('active'));
+                    btn.classList.add('active');
+                    sourceType = btn.dataset.type;
+                    keywordGroup.style.display = sourceType === 'book' ? 'block' : 'none';
+                });
+            });
+
+            // 多 Agent 模式
+            multiAgentModeInput.addEventListener('change', () => {
+                useMultiAgent = multiAgentModeInput.checked;
+            });
+
+            // 生成按钮
+            generateBtn.addEventListener('click', generateSource);
+
+            // 清空日志
+            clearLogBtn.addEventListener('click', () => {
+                logs = [];
+                agentLogs = {};
+                renderLogs(selectedAgentId);
+            });
+
+            // Tab 切换
+            document.querySelectorAll('.detail-tab').forEach(tab => {
+                tab.addEventListener('click', () => {
+                    document.querySelectorAll('.detail-tab').forEach(t => t.classList.remove('active'));
+                    tab.classList.add('active');
+
+                    const tabName = tab.dataset.tab;
+                    logsPanel.style.display = tabName === 'logs' ? 'block' : 'none';
+                    resultPanel.style.display = tabName === 'result' ? 'block' : 'none';
+                });
+            });
+
+            // 结果操作
+            copyBtn.addEventListener('click', () => {
+                if (currentSource) {
+                    navigator.clipboard.writeText(JSON.stringify(currentSource, null, 2));
+                    showToast('已复制到剪贴板', 'success');
+                }
+            });
+
+            testBtn.addEventListener('click', testSource);
+            importBtn.addEventListener('click', importSource);
+        }
+
+        // 保存配置
+        async function saveConfig() {
+            const apiKey = apiKeyInput.value.trim();
+            const baseUrl = baseUrlInput.value.trim();
+            const model = modelInput.value.trim();
+
+            if (!apiKey) {
+                showToast('请输入 API Key', 'error');
+                return;
+            }
+
+            try {
+                saveConfigBtn.textContent = '保存中...';
+                saveConfigBtn.disabled = true;
+
+                const endpoint = useMultiAgent ? '/api/ai/multi-agent/config' : '/api/ai/config';
+                const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ apiKey, baseUrl, model })
+                });
+
+                const data = await response.json();
+                if (data.isSuccess) {
+                    settingsBtn.classList.add('configured');
+                    generateBtn.disabled = false;
+                    showToast('配置保存成功', 'success');
+                    settingsModal.classList.remove('show');
+                } else {
+                    showToast('保存失败: ' + data.errorMsg, 'error');
+                }
+            } catch (e) {
+                showToast('保存失败: ' + e.message, 'error');
+            } finally {
+                saveConfigBtn.textContent = '保存配置';
+                saveConfigBtn.disabled = false;
+            }
+        }
+
+        // 测试连接
+        async function testConnection() {
+            try {
+                testConfigBtn.textContent = '测试中...';
+                testConfigBtn.disabled = true;
+
+                const response = await fetch('/api/ai/test', { method: 'POST' });
+                const data = await response.json();
+
+                if (data.isSuccess && data.data.success) {
+                    configTestResult.innerHTML = `
+                        <div class="test-result success">✅ 连接测试成功</div>
+                    `;
+                } else {
+                    configTestResult.innerHTML = `
+                        <div class="test-result error">❌ 连接失败: ${data.errorMsg || '未知错误'}</div>
+                    `;
+                }
+            } catch (e) {
+                configTestResult.innerHTML = `
+                    <div class="test-result error">❌ 连接失败: ${e.message}</div>
+                `;
+            } finally {
+                testConfigBtn.textContent = '测试连接';
+                testConfigBtn.disabled = false;
+            }
+        }
+
+        // 生成书源
+        async function generateSource() {
+            const url = websiteUrlInput.value.trim();
+            if (!url) {
+                showToast('请输入网站 URL', 'error');
+                return;
+            }
+
+            // 重置状态
+            isGenerating = true;
+            currentSource = null;
+            logs = [];
+            agentLogs = {};
+            startTime = Date.now();
+            agents.forEach(a => agentStatus[a.id] = 'pending');
+
+            // 更新 UI
+            generateBtn.disabled = true;
+            generateBtn.innerHTML = '<span class="spinner"></span><span>生成中...</span>';
+            generateBtn.classList.add('generating');
+            updateOverallStatus('running');
+            updateProgress(0);
+            renderAgentList();
+            renderLogs(selectedAgentId);
+
+            // 切换到日志 tab
+            document.querySelector('.detail-tab[data-tab="logs"]').click();
+
+            addLog('开始生成' + (sourceType === 'book' ? '书源' : 'RSS源') + '...', 'info');
+
+            try {
+                if (useMultiAgent) {
+                    await generateWithMultiAgent(url);
+                } else {
+                    await generateWithSingleAgent(url);
+                }
+            } catch (e) {
+                addLog('生成失败: ' + e.message, 'error');
+                showToast('生成失败', 'error');
+            } finally {
+                isGenerating = false;
+                generateBtn.disabled = false;
+                generateBtn.innerHTML = '<span>+ 开始生成</span>';
+                generateBtn.classList.remove('generating');
+            }
+        }
+
+        // 多 Agent 生成
+        async function generateWithMultiAgent(url) {
+            const testKeyword = testKeywordInput.value.trim();
+            const endpoint = sourceType === 'book'
+                ? '/api/ai/multi-agent/generate'
+                : '/api/ai/multi-agent/generate-rss';
+
+            // SSE 进度
+            let eventSource = new EventSource('/api/ai/multi-agent/progress');
+            eventSource.onmessage = (event) => {
+                try {
+                    const progress = JSON.parse(event.data);
+                    handleProgress(progress);
+                } catch (e) {}
+            };
+            eventSource.onerror = () => eventSource.close();
+
+            try {
+                const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url, testKeyword })
+                });
+
+                eventSource.close();
+                const data = await response.json();
+
+                if (data.isSuccess && data.data.success) {
+                    currentSource = data.data.source;
+
+                    // 标记所有完成
+                    agents.forEach(a => {
+                        agentStatus[a.id] = 'completed';
+                    });
+                    renderAgentList();
+                    updateOverallStatus('completed');
+                    updateProgress(agents.length);
+
+                    addLog('🎉 生成完成！', 'success');
+                    showResult(currentSource);
+                    showToast('生成成功', 'success');
+                } else {
+                    updateOverallStatus('failed');
+                    addLog('生成失败: ' + (data.errorMsg || '未知错误'), 'error');
+                }
+            } catch (e) {
+                eventSource.close();
+                throw e;
+            }
+        }
+
+        // 处理进度
+        function handleProgress(progress) {
+            const { phase, message } = progress;
+            const agentId = phaseToAgent[phase];
+
+            if (agentId) {
+                // 更新之前的 Agent 为完成状态
+                agents.forEach(a => {
+                    if (agentStatus[a.id] === 'running') {
+                        agentStatus[a.id] = 'completed';
+                    }
+                });
+
+                // 设置当前 Agent 为运行中
+                agentStatus[agentId] = 'running';
+
+                // 更新描述
+                const descEl = document.getElementById(`agent-desc-${agentId}`);
+                if (descEl) descEl.textContent = message;
+
+                addLog(message, 'info', agentId);
+
+                // 计算进度
+                const completedCount = agents.filter(a => agentStatus[a.id] === 'completed').length;
+                updateProgress(completedCount);
+
+                renderAgentList();
+
+                // 自动选中当前运行的 Agent
+                selectAgent(agentId);
+            }
+
+            if (phase === 'completed') {
+                agents.forEach(a => agentStatus[a.id] = 'completed');
+                renderAgentList();
+                updateOverallStatus('completed');
+            } else if (phase === 'failed') {
+                const runningAgent = agents.find(a => agentStatus[a.id] === 'running');
+                if (runningAgent) {
+                    agentStatus[runningAgent.id] = 'error';
+                    addLog(message, 'error', runningAgent.id);
+                }
+                renderAgentList();
+                updateOverallStatus('failed');
+            }
+        }
+
+        // 单 Agent 生成
+        async function generateWithSingleAgent(url) {
+            // 模拟进度
+            agents.forEach((a, i) => {
+                setTimeout(() => {
+                    if (!isGenerating) return;
+                    agentStatus[a.id] = 'running';
+                    renderAgentList();
+                    selectAgent(a.id);
+                    addLog(`正在执行 ${a.name}...`, 'info', a.id);
+                }, i * 500);
+            });
+
+            const response = await fetch('/api/ai/generate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: websiteUrlInput.value.trim() })
+            });
+
+            const data = await response.json();
+
+            if (data.isSuccess && data.data.success) {
+                currentSource = data.data.source;
+                agents.forEach(a => agentStatus[a.id] = 'completed');
+                renderAgentList();
+                updateOverallStatus('completed');
+                updateProgress(agents.length);
+
+                if (data.data.logs) {
+                    data.data.logs.forEach(log => addLog(log, 'info'));
+                }
+
+                showResult(currentSource);
+                addLog('🎉 生成完成！', 'success');
+            } else {
+                updateOverallStatus('failed');
+                addLog('生成失败: ' + (data.errorMsg || '未知错误'), 'error');
+            }
+        }
+
+        // 更新总体状态
+        function updateOverallStatus(status) {
+            const statusMap = {
+                'idle': { text: '等待开始', class: 'idle' },
+                'running': { text: '生成中', class: 'running' },
+                'completed': { text: '生成完成', class: 'completed' },
+                'failed': { text: '生成失败', class: 'failed' }
+            };
+            const s = statusMap[status];
+            overallStatus.className = `task-status-badge ${s.class}`;
+            overallStatus.innerHTML = `
+                <span class="status-dot ${status === 'running' ? 'running' : ''}"></span>
+                <span>${s.text}</span>
+            `;
+        }
+
+        // 更新进度
+        function updateProgress(completed) {
+            progressValue.textContent = `${completed} / ${agents.length}`;
+            progressFill.style.width = `${(completed / agents.length) * 100}%`;
+        }
+
+        // 显示结果
+        function showResult(source) {
+            const isBook = sourceType === 'book';
+            const name = isBook ? source.bookSourceName : source.sourceName;
+            const url = isBook ? source.bookSourceUrl : source.sourceUrl;
+            const group = isBook ? source.bookSourceGroup : source.sourceGroup;
+
+            resultSummary.innerHTML = `
+                <div class="result-item">
+                    <div class="result-item-label">名称</div>
+                    <div class="result-item-value">${escapeHtml(name || '未知')}</div>
+                </div>
+                <div class="result-item">
+                    <div class="result-item-label">地址</div>
+                    <div class="result-item-value">${escapeHtml(url || '未知')}</div>
+                </div>
+                <div class="result-item">
+                    <div class="result-item-label">分组</div>
+                    <div class="result-item-value">${escapeHtml(group || '未分组')}</div>
+                </div>
+                <div class="result-item">
+                    <div class="result-item-label">类型</div>
+                    <div class="result-item-value">${isBook ? '📚 书源' : '📡 RSS源'}</div>
+                </div>
+            `;
+
+            sourceJson.textContent = JSON.stringify(source, null, 2);
+
+            // 切换到结果 tab
+            document.querySelector('.detail-tab[data-tab="result"]').click();
+        }
+
+        // 测试书源
+        async function testSource() {
+            if (!currentSource) {
+                showToast('请先生成源', 'error');
+                return;
+            }
+
+            if (sourceType !== 'book') {
+                showToast('RSS源暂不支持测试', 'info');
+                return;
+            }
+
+            testResultContainer.innerHTML = `
+                <div class="test-result loading">
+                    <span class="spinner"></span>
+                    正在测试书源...
+                </div>
+            `;
+
+            testBtn.disabled = true;
+
+            try {
+                const testKeyword = testKeywordInput.value.trim() || '斗破苍穹';
+                const response = await fetch('/api/ai/test-source', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ source: currentSource, keyword: testKeyword })
+                });
+
+                const data = await response.json();
+
+                if (data.isSuccess && data.data.success) {
+                    testResultContainer.innerHTML = `
+                        <div class="test-result success">✅ 测试通过</div>
+                    `;
+                    showToast('测试通过', 'success');
+                } else {
+                    testResultContainer.innerHTML = `
+                        <div class="test-result error">❌ 测试失败: ${escapeHtml(data.errorMsg || '未知错误')}</div>
+                    `;
+                }
+            } catch (e) {
+                testResultContainer.innerHTML = `
+                    <div class="test-result error">❌ 测试异常: ${escapeHtml(e.message)}</div>
+                `;
+            } finally {
+                testBtn.disabled = false;
+            }
+        }
+
+        // 导入书源
+        async function importSource() {
+            if (!currentSource) {
+                showToast('请先生成源', 'error');
+                return;
+            }
+
+            try {
+                importBtn.disabled = true;
+                importBtn.textContent = '导入中...';
+
+                const endpoint = sourceType === 'book' ? '/api/ai/import' : '/api/ai/import-rss';
+                const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ source: currentSource })
+                });
+
+                const data = await response.json();
+
+                if (data.isSuccess) {
+                    showToast(data.data.message || '导入成功', 'success');
+                } else {
+                    showToast('导入失败: ' + data.errorMsg, 'error');
+                }
+            } catch (e) {
+                showToast('导入失败: ' + e.message, 'error');
+            } finally {
+                importBtn.disabled = false;
+                importBtn.textContent = '📥 导入';
+            }
+        }
+
+        // 工具函数
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function showToast(message, type = 'info') {
+            const existing = document.querySelector('.toast');
+            if (existing) existing.remove();
+
+            const toast = document.createElement('div');
+            toast.className = `toast ${type}`;
+            toast.textContent = message;
+            document.body.appendChild(toast);
+
+            requestAnimationFrame(() => toast.classList.add('show'));
+
+            setTimeout(() => {
+                toast.classList.remove('show');
+                setTimeout(() => toast.remove(), 300);
+            }, 2500);
+        }
+
+        // 定时更新耗时
+        setInterval(() => {
+            if (isGenerating) {
+                updateDetailMeta();
+            }
+        }, 1000);
+
+        // 启动
+        init();
+    </script>
+</body>
+</html>

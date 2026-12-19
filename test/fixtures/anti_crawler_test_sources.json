@@ -1,0 +1,119 @@
+{
+  "description": "反爬虫测试书源集",
+  "version": "1.0.0",
+  "sources": [
+    {
+      "name": "HTTPBin Echo (无反爬)",
+      "url": "https://httpbin.org",
+      "testEndpoint": "/headers",
+      "expectedBehavior": "应该成功返回请求头信息",
+      "antiCrawlerLevel": "none",
+      "notes": "用于验证基础请求头功能"
+    },
+    {
+      "name": "HTTPBin User-Agent (UA检测)",
+      "url": "https://httpbin.org",
+      "testEndpoint": "/user-agent",
+      "expectedBehavior": "应该返回正确的User-Agent",
+      "antiCrawlerLevel": "low",
+      "notes": "验证UA设置和轮换"
+    },
+    {
+      "name": "HTTPBin Delay (频率限制测试)",
+      "url": "https://httpbin.org",
+      "testEndpoint": "/delay/1",
+      "expectedBehavior": "应该在频率控制下依然成功",
+      "antiCrawlerLevel": "low",
+      "notes": "验证频率控制不会导致失败"
+    },
+    {
+      "name": "JSONPlaceholder (API测试)",
+      "url": "https://jsonplaceholder.typicode.com",
+      "testEndpoint": "/posts/1",
+      "expectedBehavior": "应该成功获取JSON响应",
+      "antiCrawlerLevel": "none",
+      "notes": "验证API类型的Accept头部"
+    },
+    {
+      "name": "Example.com (基础HTML)",
+      "url": "https://example.com",
+      "testEndpoint": "/",
+      "expectedBehavior": "应该成功获取HTML响应",
+      "antiCrawlerLevel": "none",
+      "notes": "验证HTML类型的Accept头部和Referer推断"
+    }
+  ],
+  "testScenarios": [
+    {
+      "name": "基础请求头验证",
+      "description": "验证请求头包含必要的浏览器指纹",
+      "sources": ["HTTPBin Echo (无反爬)"],
+      "requiredHeaders": [
+        "User-Agent",
+        "Accept",
+        "Accept-Language",
+        "Accept-Encoding"
+      ],
+      "optionalHeaders": [
+        "Sec-Ch-Ua",
+        "Sec-Ch-Ua-Mobile",
+        "Sec-Ch-Ua-Platform",
+        "Sec-Fetch-Site",
+        "Sec-Fetch-Mode",
+        "Sec-Fetch-Dest",
+        "Referer"
+      ]
+    },
+    {
+      "name": "User-Agent轮换",
+      "description": "验证UA可以正确轮换",
+      "sources": ["HTTPBin User-Agent (UA检测)"],
+      "verifications": [
+        "连续3次请求应该使用不同的UA",
+        "UA格式应该符合真实浏览器"
+      ]
+    },
+    {
+      "name": "频率控制",
+      "description": "验证令牌桶频率控制正常工作",
+      "sources": ["HTTPBin Delay (频率限制测试)"],
+      "verifications": [
+        "高频请求应该被限流",
+        "限流不应导致请求失败",
+        "实际请求频率应该接近配置值"
+      ]
+    },
+    {
+      "name": "Accept头部智能选择",
+      "description": "验证根据URL类型选择合适的Accept",
+      "sources": [
+        "JSONPlaceholder (API测试)",
+        "Example.com (基础HTML)"
+      ],
+      "verifications": [
+        "API请求应该包含application/json",
+        "HTML请求应该包含text/html"
+      ]
+    },
+    {
+      "name": "Sec-Ch-Ua一致性",
+      "description": "验证Sec-Ch-Ua与User-Agent的一致性",
+      "sources": ["HTTPBin Echo (无反爬)"],
+      "verifications": [
+        "Chrome UA应该包含Chromium品牌",
+        "Firefox和Safari不应该包含Sec-Ch-Ua",
+        "平台信息应该匹配"
+      ]
+    }
+  ],
+  "performanceBaseline": {
+    "description": "性能基线指标(改造前)",
+    "metrics": {
+      "avgRequestTime": "未测量",
+      "p99RequestTime": "未测量",
+      "memoryUsage": "未测量",
+      "throughput": "未测量"
+    },
+    "notes": "待T5.3.1建立基线后更新"
+  }
+}

@@ -1,0 +1,16 @@
+targets:
+  $default:
+    builders:
+      json_serializable|json_serializable:
+        generate_for:
+          - lib/models/*.dart # Generate for models in root
+          - lib/models/**/*.dart # Generate for models in subdirectories
+          - lib/apis/**/*.dart # Generate for API models
+        options:
+          explicit_to_json: true
+#      mockito|mocks:
+#        generate_for:
+#          - test/helpers/test_helpers.dart
+#        options:
+#          # Generate mocks for the classes annotated with @GenerateMocks
+#          unsupported_members_default: skip

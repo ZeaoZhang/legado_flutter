@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.41.7'
+  PUB_HOSTED_URL: 'https://pub.dev' # Match pubspec.lock for --enforce-lockfile.
+
+jobs:
+  # ============================================
+  # 代码质量检查 (ubuntu - 快速便宜)
+  # ============================================
+  analyze:
+    name: Analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Check formatting
+        run: dart format --set-exit-if-changed .
+        continue-on-error: true
+
+      - name: Analyze code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+  # ============================================
+  # 单元测试 (ubuntu + sqlite3 native library)
+  # ============================================
+  deterministic-test:
+    name: Deterministic Test Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: analyze
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          install-sqlite: 'true'
+
+      - name: Run deterministic tests with coverage
+        run: flutter test --coverage --concurrency=1 --reporter github --exclude-tags "network || js || external"
+
+      - name: Print coverage summary
+        run: |
+          set -euo pipefail
+          awk '
+            /^LF:/ { found += substr($0, 4) }
+            /^LH:/ { hit += substr($0, 4) }
+            END {
+              if (found == 0) {
+                print "No line coverage records found"
+                exit 1
+              }
+              printf "Line coverage: %.2f%% (%d/%d)\n", hit * 100 / found, hit, found
+            }
+          ' coverage/lcov.info
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          files: coverage/lcov.info
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
+        continue-on-error: true
+
+  rule-compatibility:
+    name: Offline book and RSS rule replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: analyze
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          install-sqlite: 'true'
+      # The deterministic job excludes js. Only run pinned offline replays here.
+      - name: Replay community rules including JavaScript
+        run: >-
+          flutter test --no-pub --concurrency=1 --reporter github
+          test/integration/book_rule_compatibility_replay_test.dart
+          test/integration/rss_rule_compatibility_replay_test.dart
+          test/apis/source/book_source_validation_service_test.dart
+
+  live-tagged-tests:
+    name: Scheduled Live/JS Tagged Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: analyze
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          install-sqlite: 'true'
+
+      - name: Run tagged live/network/js tests
+        run: flutter test --concurrency=1 --reporter github --tags "network || js || external"
+
+  platform-channel-smoke:
+    name: Manual Platform Channel Smoke Tests
+    runs-on: macos-latest
+    timeout-minutes: 20
+    needs: analyze
+    if: github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Run platform-channel smoke tests
+        run: flutter test --concurrency=1 --reporter github test/services/font/font_manager_service_channel_test.dart test/services/file/pdf_page_image_service_test.dart

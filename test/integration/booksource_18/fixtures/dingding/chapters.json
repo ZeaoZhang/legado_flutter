@@ -1,0 +1,30 @@
+{
+  "request_id": "mock-chapters-request",
+  "msg": "success",
+  "code": 200,
+  "data": {
+    "list": [
+      {
+        "chapterId": "ch001",
+        "chapterName": "第一章 陨落的天才",
+        "path": "encrypted_path_001",
+        "wordNum": "3500字",
+        "updatedAt": "2020-06-08 19:03"
+      },
+      {
+        "chapterId": "ch002",
+        "chapterName": "第二章 斗之气三段！",
+        "path": "encrypted_path_002",
+        "wordNum": "3200字",
+        "updatedAt": "2020-06-08 19:03"
+      },
+      {
+        "chapterId": "ch003",
+        "chapterName": "第三章 萧薰儿",
+        "path": "encrypted_path_003",
+        "wordNum": "3800字",
+        "updatedAt": "2020-06-08 19:03"
+      }
+    ]
+  }
+}

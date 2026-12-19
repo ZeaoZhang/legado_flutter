@@ -1,0 +1,17 @@
+{
+  "sourceName": "一个",
+  "sourceUrl": "https://m.wufazhuce.com",
+  "ruleType": "js_light",
+  "jsRuleCount": 1,
+  "templateRules": [],
+  "fetchTime": "2025-12-02T14:00:00Z",
+  "status": "accessible",
+  "pages": {
+    "article_list": {
+      "url": "https://m.wufazhuce.com/",
+      "fetchSuccess": true,
+      "description": "首页包含图文、阅读、问答等内容列表"
+    }
+  },
+  "notes": "韩寒创办的文艺阅读平台，内容包含每日图文、文章、问答等。页面使用 jQuery Mobile 框架。"
+}

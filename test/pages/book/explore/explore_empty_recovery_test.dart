@@ -1,0 +1,508 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:legado_ios/apis/source/book_source_import_export_service.dart';
+import 'package:legado_ios/exceptions/needs_login_exception.dart';
+import 'package:legado_ios/models/book_source.dart';
+import 'package:legado_ios/models/book_type.dart';
+import 'package:legado_ios/models/explore_kind.dart';
+import 'package:legado_ios/models/explore_result.dart';
+import 'package:legado_ios/models/search_book.dart';
+import 'package:legado_ios/pages/book/explore/explore_page.dart';
+import 'package:legado_ios/pages/book/explore/explore_result_page.dart';
+import 'package:legado_ios/providers/book_source_provider.dart';
+import 'package:legado_ios/providers/explore_provider.dart';
+import 'package:legado_ios/repositories/book_source_repository.dart';
+import 'package:legado_ios/services/book_source_explore_service.dart';
+import 'package:legado_ios/services/database/database_service.dart';
+import 'package:legado_ios/utils/app_router.dart';
+import 'package:provider/provider.dart';
+
+void main() {
+  testWidgets('verification keeps page one and retries only the blocked page', (
+    tester,
+  ) async {
+    final source = BookSource(
+      bookSourceUrl: 'https://example.invalid',
+      bookSourceName: 'Verification',
+    );
+    final service = _PagedService(source);
+    final provider = ExploreProvider(_Repository([source]), service);
+    await tester.pumpWidget(
+      ChangeNotifierProvider<ExploreProvider>(
+        create: (_) => provider,
+        child: MaterialApp(
+          home: ExploreResultPage(source: source, rule: _PagedService.rule),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await provider.loadMore();
+    await tester.pumpAndSettle();
+    expect(find.text('Book 1'), findsOneWidget);
+    expect(find.text('打开网页验证以继续加载'), findsOneWidget);
+    await provider.loadMore();
+    expect(service.pages, [1, 2]);
+    service.verified = true;
+    await provider.retryAfterVerification(service.challenge);
+    await tester.pumpAndSettle();
+    expect(service.pages, [1, 2, 2]);
+    expect(find.text('Book 1'), findsOneWidget);
+    expect(find.text('Book 2'), findsOneWidget);
+    expect(find.text('打开网页验证以继续加载'), findsNothing);
+  });
+
+  testWidgets('普通登录失败保留第一页，手动打开登录并可取消', (tester) async {
+    final source = BookSource(
+      bookSourceUrl: 'https://example.invalid',
+      bookSourceName: 'Login',
+    );
+    final service = _PagedService(source, cookieKey: 'session');
+    final provider = ExploreProvider(_Repository([source]), service);
+    final router = GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (_, _) =>
+              ExploreResultPage(source: source, rule: _PagedService.rule),
+        ),
+        GoRoute(
+          path: AppRouter.sourceLogin,
+          builder: (_, _) =>
+              Scaffold(appBar: AppBar(title: const Text('书源登录页'))),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider<ExploreProvider>(
+        create: (_) => provider,
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await provider.loadMore();
+    await tester.pumpAndSettle();
+    expect(find.text('Book 1'), findsOneWidget);
+    expect(find.text('书源登录页'), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.tap(find.text('登录书源以继续加载'));
+    await tester.pumpAndSettle();
+    expect(find.text('书源登录页'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(service.pages, [1, 2]);
+    expect(find.text('登录书源以继续加载'), findsOneWidget);
+    service.verified = true;
+    await provider.retryAfterVerification(service.challenge);
+    await tester.pumpAndSettle();
+    expect(service.pages, [1, 2, 2]);
+    expect(find.text('Book 1'), findsOneWidget);
+    expect(find.text('Book 2'), findsOneWidget);
+    expect(find.text('登录书源以继续加载'), findsNothing);
+  });
+
+  testWidgets('returning from a failed category keeps the source list', (
+    tester,
+  ) async {
+    final source = BookSource(
+      bookSourceUrl: 'https://example.invalid',
+      bookSourceName: '仍可浏览的书源',
+    );
+    final service = _Service();
+    final provider = ExploreProvider(_Repository([source]), service);
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider(create: (_) => provider),
+          Provider<BookSourceExploreService>.value(value: service),
+        ],
+        child: const MaterialApp(home: ExplorePage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final appContext = tester.element(find.byType(ExplorePage));
+    Navigator.of(appContext).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(appBar: AppBar(title: const Text('分类结果'))),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await provider.selectSource(source);
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text(source.bookSourceName).hitTestable(), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+  });
+
+  testWidgets(
+    'search stays available and finder includes sources without categories',
+    (tester) async {
+      final searchOnly = BookSource(
+        bookSourceName: '仅搜索书站',
+        bookSourceUrl: 'https://search-only.example/books',
+        bookSourceGroup: '收藏分组',
+        searchUrl: '/search?q={{key}}',
+      );
+      await tester.binding.setSurfaceSize(const Size(320, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _pumpExplore(tester, imported: [searchOnly]);
+
+      expect(find.textContaining('暂无可逛分类'), findsOneWidget);
+      for (final label in ['搜书', '筛选']) {
+        expect(find.byTooltip(label).hitTestable(), findsOneWidget);
+      }
+      await tester.tap(find.byTooltip('筛选'));
+      await tester.pumpAndSettle();
+      expect(find.byType(CupertinoSearchTextField), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, '仅音频书源'), findsOneWidget);
+      await tester.tap(find.byTooltip('筛选'));
+      await tester.pumpAndSettle();
+      expect(find.byType(CupertinoSearchTextField), findsNothing);
+      await tester.tap(find.widgetWithText(ChoiceChip, '找书源'));
+      await tester.pumpAndSettle();
+      final field = find.byType(CupertinoSearchTextField);
+      for (final query in ['搜索书', 'search-only.example', '收藏分组']) {
+        await tester.enterText(field, query);
+        await tester.pump();
+        expect(find.text('仅搜索书站'), findsOneWidget);
+      }
+      await tester.enterText(field, '/books');
+      await tester.pumpAndSettle();
+      expect(find.text('没有匹配的书源'), findsOneWidget);
+      await tester.tap(find.text('清除筛选'));
+      await tester.pumpAndSettle();
+      expect(find.text('仅搜索书站'), findsOneWidget);
+      await tester.tap(find.byTooltip('搜书'));
+      await tester.pumpAndSettle();
+      expect(find.text('搜书入口'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'category group and type filters combine and survive mode changes',
+    (tester) async {
+      final reading = BookSource(
+        bookSourceName: '文字分类甲',
+        bookSourceUrl: 'https://text.example',
+        bookSourceGroup: '甲组, 收藏',
+        exploreUrl: '/text',
+      );
+      final audio = BookSource(
+        bookSourceName: '音频分类乙',
+        bookSourceUrl: 'https://audio.example',
+        bookSourceGroup: '乙组',
+        bookSourceType: BookType.audio,
+        exploreUrl: '/audio',
+      );
+      await _pumpExplore(
+        tester,
+        imported: [reading, audio],
+        discoverable: [reading, audio],
+      );
+      await tester.tap(find.widgetWithText(ChoiceChip, '甲组'));
+      await tester.pumpAndSettle();
+      expect(find.text('文字分类甲'), findsOneWidget);
+      expect(find.text('音频分类乙'), findsNothing);
+
+      await tester.tap(find.byTooltip('筛选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('仅音频书源'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('筛选'));
+      await tester.pumpAndSettle();
+      expect(find.text('没有匹配的书源'), findsOneWidget);
+      expect(find.text('清除类型：仅音频书源'), findsOneWidget);
+      expect(find.text('清除分组：甲组'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(ChoiceChip, '找书源'));
+      await tester.pumpAndSettle();
+      expect(find.text('文字分类甲'), findsOneWidget);
+      expect(find.text('音频分类乙'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ChoiceChip, '逛分类'));
+      await tester.pumpAndSettle();
+      expect(find.text('没有匹配的书源'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(ChoiceChip, '乙组'));
+      await tester.pumpAndSettle();
+      expect(find.text('文字分类甲'), findsNothing);
+      expect(find.text('音频分类乙'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ChoiceChip, '甲组'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清除类型：仅音频书源'));
+      await tester.pumpAndSettle();
+      expect(find.text('文字分类甲'), findsOneWidget);
+      expect(find.text('音频分类乙'), findsNothing);
+      await tester.tap(find.text('清除分组：甲组'));
+      await tester.pumpAndSettle();
+      expect(find.text('文字分类甲'), findsOneWidget);
+      expect(find.text('音频分类乙'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'source row distinguishes unloaded, failed and empty categories',
+    (tester) async {
+      final source = BookSource(
+        bookSourceName: '原始名称',
+        bookSourceUrl: 'https://state.example',
+        bookSourceGroup: '分组',
+        exploreUrl: '@js: kinds()',
+      );
+      final provider = await _pumpExplore(
+        tester,
+        imported: [source],
+        discoverable: [source],
+      );
+      final row = find.bySemanticsLabel('原始名称');
+      expect(row, findsOneWidget);
+      final data = tester.getSemantics(row).getSemanticsData();
+      expect(data.value, '分类尚未加载，分组');
+      expect(data.hasAction(SemanticsAction.tap), isTrue);
+      provider.rememberCategoryLoadError(source, '加载失败');
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(row).getSemanticsData().value,
+        '分类加载失败，点击重试，分组',
+      );
+      expect(find.text('分类尚未加载'), findsNothing);
+      provider.updateExploreKindCount(source, 0);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(row).getSemanticsData().value, '暂无分类，分组');
+      expect(find.text('分类加载失败，点击重试'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'both discovery modes scroll their lists with the navigation actions',
+    (tester) async {
+      final sources = List.generate(
+        20,
+        (index) => BookSource(
+          bookSourceName: '来源 $index',
+          bookSourceUrl: 'https://source$index.example',
+          exploreUrl: '/categories',
+        ),
+      );
+      await _pumpExplore(tester, imported: sources, discoverable: sources);
+      for (final mode in ['逛分类', '找书源']) {
+        await tester.tap(find.widgetWithText(ChoiceChip, mode));
+        await tester.pumpAndSettle();
+        final scroll = find.byType(CustomScrollView);
+        await tester.drag(scroll, const Offset(0, -500));
+        await tester.pumpAndSettle();
+        expect(find.text('来源 0').hitTestable(), findsNothing);
+        expect(find.byTooltip('搜书').hitTestable(), findsOneWidget);
+        await tester.drag(scroll, const Offset(0, 2000));
+        await tester.pumpAndSettle();
+        expect(find.text('来源 0').hitTestable(), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets('切回逛分类只更新书源分类数，不展示最近分类专栏', (tester) async {
+    final source = BookSource(
+      bookSourceName: '动态发现',
+      bookSourceUrl: 'https://categories.example',
+      exploreUrl: '@js: exploreKinds()',
+    );
+    final provider = await _pumpExplore(
+      tester,
+      imported: [source],
+      discoverable: [source],
+    );
+    expect(find.textContaining('最近分类'), findsNothing);
+    provider.updateExploreKindCount(source, 1);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, '找书源'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, '逛分类'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('最近分类'), findsNothing);
+    expect(find.text('动态发现'), findsOneWidget);
+    expect(find.textContaining('1 个分类'), findsOneWidget);
+  });
+
+  testWidgets(
+    'discovery separates missing sources from failed or empty queries',
+    (tester) async {
+      final repository = _Repository();
+      final provider = ExploreProvider(repository, _Service());
+      await tester.binding.setSurfaceSize(const Size(300, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ExploreProvider>(
+          create: (_) => provider,
+          child: MaterialApp(
+            theme: ThemeData.dark(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(2)),
+              child: child!,
+            ),
+            home: const ExplorePage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('暂无可逛分类'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, '找书源'), findsOneWidget);
+      await tester.tap(find.byTooltip('筛选'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(CupertinoSearchTextField), '查询');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(find.text('搜索书源失败，请重试。'), findsOneWidget);
+      expect(find.text('没有匹配的书源'), findsNothing);
+      await tester.ensureVisible(find.byType(CupertinoSearchTextField));
+      await tester.enterText(find.byType(CupertinoSearchTextField), '未提交');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('筛选'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('重试'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(repository.queries, ['查询', '查询']);
+      expect(find.text('没有匹配的书源'), findsOneWidget);
+      await tester.ensureVisible(find.text('清除名称：查询'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清除名称：查询'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('暂无可逛分类'), findsOneWidget);
+    },
+  );
+}
+
+Future<ExploreProvider> _pumpExplore(
+  WidgetTester tester, {
+  required List<BookSource> imported,
+  List<BookSource> discoverable = const [],
+}) async {
+  final provider = ExploreProvider(_Repository(discoverable), _Service());
+  final sourceProvider = _SourceProvider(imported);
+  final router = GoRouter(
+    routes: [
+      GoRoute(path: '/', builder: (_, _) => const ExplorePage()),
+      GoRoute(
+        path: AppRouter.search,
+        builder: (_, _) => const Scaffold(body: Text('搜书入口')),
+      ),
+    ],
+  );
+  addTearDown(router.dispose);
+  addTearDown(sourceProvider.dispose);
+  addTearDown(provider.dispose);
+  await tester.pumpWidget(
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider<ExploreProvider>.value(value: provider),
+        ChangeNotifierProvider<BookSourceProvider>.value(value: sourceProvider),
+      ],
+      child: MaterialApp.router(routerConfig: router),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return provider;
+}
+
+class _Repository extends Fake implements BookSourceRepository {
+  _Repository([this.sources = const []]);
+
+  final List<BookSource> sources;
+  final queries = <String>[];
+
+  @override
+  Future<List<BookSource>> getExploreEnabledSources({String? orderBy}) async =>
+      sources;
+
+  @override
+  Future<List<BookSource>> searchExploreEnabledSources(
+    String keyword, {
+    int? limit,
+  }) async {
+    queries.add(keyword);
+    if (queries.length == 1) throw StateError('Discovery query failed');
+    return [];
+  }
+}
+
+class _SourceProvider extends BookSourceProvider {
+  _SourceProvider(this.sources)
+    : super.forTest(
+        DatabaseService.instance,
+        BookSourceImportExportService(
+          databaseService: DatabaseService.instance,
+        ),
+      );
+
+  @override
+  final List<BookSource> sources;
+}
+
+class _PagedService extends _Service {
+  _PagedService(BookSource source, {String cookieKey = 'cf_clearance'})
+    : challenge = NeedsLoginException(
+        bookSourceName: source.bookSourceName,
+        bookSourceUrl: source.bookSourceUrl,
+        domain: 'example.invalid',
+        cookieKey: cookieKey,
+        message: '站点要求进行人机验证',
+      );
+
+  static const rule = ExploreKind(
+    title: 'Recent',
+    url: 'https://example.invalid/books/{{page}}',
+  );
+  final NeedsLoginException challenge;
+  final pages = <int>[];
+  bool verified = false;
+
+  @override
+  List<ExploreKind> getExploreKinds(BookSource source) => [rule];
+
+  @override
+  Future<ExploreResult> explore(
+    BookSource source,
+    ExploreKind rule, {
+    int page = 1,
+    Duration timeout = const Duration(seconds: 5),
+    int retryCount = 1,
+    CancelToken? cancelToken,
+  }) async {
+    pages.add(page);
+    if (page == 2 && !verified) throw challenge;
+    return ExploreResult.success(
+      books: [
+        SearchBook(
+          bookUrl: '${source.bookSourceUrl}/books/$page',
+          name: 'Book $page',
+        ),
+      ],
+      currentPage: page,
+      nextPageUrl: page == 1 ? '/books/2' : null,
+    );
+  }
+}
+
+class _Service extends Fake implements BookSourceExploreService {
+  @override
+  List<ExploreKind> getExploreKinds(BookSource source) => const [];
+
+  @override
+  bool requiresJsExecution(BookSource source) => true;
+
+  @override
+  String buildExploreKindsKey(BookSource source) => source.bookSourceUrl;
+
+  @override
+  Future<List<ExploreKind>?> getExploreKindsFromCacheOnly(
+    BookSource source,
+  ) async => null;
+}

@@ -1,0 +1,41 @@
+{
+  "sourceName": "69shuba",
+  "sourceUrl": "https://www.liujiushuba.com/",
+  "description": "69书吧 mock fixture 配置",
+  "endpoints": [
+    {
+      "urlPattern": ".*/search.*",
+      "fixture": "search.html",
+      "description": "搜索结果页面"
+    },
+    {
+      "urlPattern": ".*/book/\\d+\\.htm.*",
+      "fixture": "bookinfo.html",
+      "description": "书籍详情页面"
+    },
+    {
+      "urlPattern": ".*/txt/\\d+/\\d+/.*",
+      "fixture": "chapters.html",
+      "description": "章节列表页面"
+    },
+    {
+      "urlPattern": ".*/txt/\\d+/\\d+/\\d+\\.htm.*",
+      "fixture": "content.html",
+      "description": "章节内容页面"
+    }
+  ],
+  "testCases": [
+    {
+      "name": "搜索测试",
+      "rule": "ruleSearch",
+      "input": {"key": "斗破苍穹"},
+      "expectedFields": ["name", "author", "bookUrl"]
+    },
+    {
+      "name": "书籍信息测试",
+      "rule": "ruleBookInfo",
+      "input": {"bookUrl": "https://www.liujiushuba.com/book/12345.htm"},
+      "expectedFields": ["name", "author", "intro", "coverUrl"]
+    }
+  ]
+}

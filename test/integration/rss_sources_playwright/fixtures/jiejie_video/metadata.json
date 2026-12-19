@@ -1,0 +1,17 @@
+{
+  "sourceName": "姐姐视频",
+  "sourceUrl": "https://wap.jiejiesp27.xyz/",
+  "ruleType": "template_dynamic",
+  "jsRuleCount": 0,
+  "templateRules": ["{{page}}"],
+  "fetchTime": "2025-12-02T12:35:00Z",
+  "status": "needs_special_handling",
+  "pages": {
+    "article_list": {
+      "url": "https://wap.jiejiesp27.xyz/",
+      "fetchSuccess": false,
+      "description": "页面返回爱国警告页，可能需要特殊处理或域名已变更"
+    }
+  },
+  "notes": "网站显示'热爱祖国'警告页面，实际内容被隐藏或需要特定条件才能访问"
+}

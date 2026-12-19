@@ -1,0 +1,8 @@
+[
+  {
+    "source_url": "https://feeds.feedburner.com/tedtalks_video",
+    "source_name": "TED Talks Daily (SD video)",
+    "enabled": 1,
+    "enable_js": 1
+  }
+]

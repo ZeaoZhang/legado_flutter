@@ -1,0 +1,58 @@
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "total": 3,
+    "pageNo": 1,
+    "pageNum": 20,
+    "datas": {
+      "list": [
+        {
+          "bookId": 12345,
+          "name": "<font color=\"RED\">斗破</font><font color=\"RED\">苍穹</font>",
+          "authorName": "天蚕土豆",
+          "coverUrl": "/book/cover/2024/01/12345.jpg",
+          "description": "三十年河东，三十年河西，莫欺少年穷！年仅15岁的萧炎，创造了家族空前绝后的修炼纪录...",
+          "cateFineName": "玄幻",
+          "tomeName": "东方玄幻",
+          "catePName": "男生",
+          "keyword": "斗气,萧炎,修炼",
+          "updateTime": "2024-01-01 12:00:00",
+          "serialStatus": 1,
+          "chapterName": "第九百九十九章 大结局",
+          "totalWord": 5678901
+        },
+        {
+          "bookId": 67890,
+          "name": "<font color=\"RED\">斗破</font>之药老传奇",
+          "authorName": "同人作者",
+          "coverUrl": "/book/cover/2024/02/67890.jpg",
+          "description": "药尘的前世今生，一代丹帝的崛起之路...",
+          "cateFineName": "同人",
+          "tomeName": "衍生同人",
+          "catePName": "男生",
+          "keyword": "药尘,同人,修炼",
+          "updateTime": "2024-02-15 08:30:00",
+          "serialStatus": 0,
+          "chapterName": "第一百章 新的征程",
+          "totalWord": 567890
+        },
+        {
+          "bookId": 11111,
+          "name": "斗罗大陆",
+          "authorName": "唐家三少",
+          "coverUrl": "/book/cover/2024/03/11111.jpg",
+          "description": "唐门外门弟子唐三，因偷学内门绝学为唐门所不容，跳崖明志时却发现没有死...",
+          "cateFineName": "玄幻",
+          "tomeName": "东方玄幻",
+          "catePName": "男生",
+          "keyword": "唐三,武魂,斗罗",
+          "updateTime": "2024-03-20 15:45:00",
+          "serialStatus": 1,
+          "chapterName": "第三百三十六章 海神传承",
+          "totalWord": 3456789
+        }
+      ]
+    }
+  }
+}

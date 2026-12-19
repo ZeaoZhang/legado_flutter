@@ -1,0 +1,101 @@
+{
+  "generatedAt": "2025-12-02T14:30:00Z",
+  "totalSources": 6,
+  "summary": {
+    "accessible": 3,
+    "inaccessible": 0,
+    "needs_special_handling": 3
+  },
+  "byType": {
+    "js_heavy": {
+      "total": 1,
+      "accessible": 0,
+      "needs_special_handling": 1,
+      "sources": ["yuancangku_yckceo1"]
+    },
+    "js_light": {
+      "total": 1,
+      "accessible": 1,
+      "sources": ["one_yige"]
+    },
+    "template_dynamic": {
+      "total": 2,
+      "accessible": 1,
+      "needs_special_handling": 1,
+      "sources": ["yuancangku_yckceo", "jiejie_video"]
+    },
+    "static_css": {
+      "total": 2,
+      "accessible": 2,
+      "sources": ["wangyi_news", "jianshu"]
+    }
+  },
+  "sources": {
+    "one_yige": {
+      "name": "一个",
+      "url": "https://m.wufazhuce.com",
+      "type": "js_light",
+      "status": "accessible",
+      "lastTested": "2025-12-02T14:00:00Z",
+      "pages": {
+        "article_list": true
+      },
+      "notes": "韩寒创办的文艺阅读平台"
+    },
+    "wangyi_news": {
+      "name": "网易新闻",
+      "url": "https://m.163.com",
+      "type": "static_css",
+      "status": "accessible",
+      "lastTested": "2025-12-02T14:10:00Z",
+      "pages": {
+        "article_list": true
+      },
+      "notes": "网易新闻移动版"
+    },
+    "jianshu": {
+      "name": "简书",
+      "url": "https://www.jianshu.com",
+      "type": "static_css",
+      "status": "accessible",
+      "lastTested": "2025-12-02T14:20:00Z",
+      "pages": {
+        "article_list": true
+      },
+      "notes": "原创内容平台"
+    },
+    "yuancangku_yckceo": {
+      "name": "源仓库[书源-订阅-异次元-搜索]",
+      "url": "https://www.yckceo.com",
+      "type": "template_dynamic",
+      "status": "accessible",
+      "lastTested": "2025-12-02T12:00:00Z",
+      "pages": {
+        "article_list": true
+      },
+      "notes": "书源列表页面，用于测试分页规则"
+    },
+    "yuancangku_yckceo1": {
+      "name": "源仓库[书源-订阅-异次元-搜索]",
+      "url": "https://yckceo1.com",
+      "type": "js_heavy",
+      "status": "needs_special_handling",
+      "lastTested": "2025-12-02T12:30:00Z",
+      "pages": {
+        "article_list": false
+      },
+      "notes": "需要特殊JS执行环境"
+    },
+    "jiejie_video": {
+      "name": "姐姐视频",
+      "url": "https://jj52.top",
+      "type": "template_dynamic",
+      "status": "needs_special_handling",
+      "lastTested": "2025-12-02T13:00:00Z",
+      "pages": {
+        "article_list": false
+      },
+      "notes": "成人内容源，仅记录元数据"
+    }
+  }
+}

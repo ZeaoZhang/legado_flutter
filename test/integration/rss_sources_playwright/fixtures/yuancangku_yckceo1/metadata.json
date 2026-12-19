@@ -1,0 +1,17 @@
+{
+  "sourceName": "源仓库[书源-订阅-异次元-搜索]",
+  "sourceUrl": "http://www.yckceo1.com",
+  "ruleType": "js_heavy",
+  "jsRuleCount": 6,
+  "templateRules": [],
+  "fetchTime": "2025-12-02T13:00:00Z",
+  "status": "inaccessible",
+  "pages": {
+    "article_list": {
+      "url": "http://www.yckceo1.com/yuedu/shuyuan/index.html",
+      "fetchSuccess": false,
+      "description": "主站返回 404 错误，备用域名 xgf.yckceo1.com 存在 SSL 证书问题"
+    }
+  },
+  "notes": "yckceo1.com 主站和备用站均不可用。主站 www.yckceo.com（非 yckceo1）可正常访问，两者是不同的源配置。"
+}

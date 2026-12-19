@@ -1,0 +1,36 @@
+{
+  "sourceName": "huanxiangji",
+  "sourceUrl": "https://www.huanxiangji.com",
+  "description": "幻想姬网 mock fixture 配置",
+  "endpoints": [
+    {
+      "urlPattern": ".*/modules/article/search\\.php.*",
+      "fixture": "search.html",
+      "description": "搜索结果页面 (POST + GBK)"
+    },
+    {
+      "urlPattern": ".*/book/\\d+/?$",
+      "fixture": "bookinfo.html",
+      "description": "书籍详情页面"
+    },
+    {
+      "urlPattern": ".*/chapter/\\d+/\\d+\\.html",
+      "fixture": "content.html",
+      "description": "章节内容页面"
+    }
+  ],
+  "testCases": [
+    {
+      "name": "搜索测试",
+      "rule": "ruleSearch",
+      "input": {"key": "斗破苍穹"},
+      "expectedFields": ["name", "author", "bookUrl"]
+    },
+    {
+      "name": "书籍信息测试",
+      "rule": "ruleBookInfo",
+      "input": {"bookUrl": "https://www.huanxiangji.com/book/12345/"},
+      "expectedFields": ["name", "author", "intro", "coverUrl"]
+    }
+  ]
+}

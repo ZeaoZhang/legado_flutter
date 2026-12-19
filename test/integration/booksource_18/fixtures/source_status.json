@@ -1,0 +1,185 @@
+{
+  "metadata": {
+    "version": "1.0.0",
+    "createdAt": "2024-12-01",
+    "searchKeyword": "斗破苍穹",
+    "sourceFile": "example/booksource_18.json"
+  },
+  "sources": {
+    "69shuba_main": {
+      "name": "69书吧[主]",
+      "url": "https://www.69shuba.com",
+      "status": "needs_verification",
+      "reason": "Cloudflare Turnstile 验证",
+      "enabled": false,
+      "ruleTypes": ["JS", "VAR"],
+      "complexity": "high",
+      "hasExplore": true
+    },
+    "biquge_xin": {
+      "name": "笔趣阁",
+      "url": "http://www.biquge.xin",
+      "status": "completed",
+      "enabled": true,
+      "ruleTypes": ["CSS"],
+      "complexity": "simple",
+      "hasExplore": true,
+      "fixtures": ["search.html", "bookinfo.html", "content.html"]
+    },
+    "69shuba": {
+      "name": "69书吧",
+      "url": "https://www.liujiushuba.com/",
+      "status": "completed",
+      "enabled": true,
+      "ruleTypes": ["JS", "CSS"],
+      "complexity": "medium",
+      "hasExplore": true,
+      "fixtures": ["search.html", "bookinfo.html", "chapters.html", "content.html"]
+    },
+    "huanxiangxs": {
+      "name": "幻想小说网",
+      "url": "https://m.huanxiangxs.com",
+      "status": "pending",
+      "enabled": true,
+      "ruleTypes": ["WebView"],
+      "complexity": "medium",
+      "hasExplore": false
+    },
+    "22biqu": {
+      "name": "笔趣阁",
+      "url": "https://m.22biqu.com/",
+      "status": "pending",
+      "enabled": true,
+      "ruleTypes": ["VAR"],
+      "complexity": "medium",
+      "hasExplore": true
+    },
+    "dingding": {
+      "name": "丁丁小说",
+      "url": "http://api.xingliangglobal.com/",
+      "status": "completed",
+      "enabled": true,
+      "ruleTypes": ["JS", "JSONPath"],
+      "complexity": "medium",
+      "hasExplore": true,
+      "fixtures": ["search.json", "bookinfo.json", "chapters.json", "content.json"]
+    },
+    "huanxiangji": {
+      "name": "幻想姬网",
+      "url": "https://www.huanxiangji.com",
+      "status": "completed",
+      "enabled": true,
+      "ruleTypes": ["JS", "CSS"],
+      "complexity": "medium",
+      "hasExplore": true,
+      "fixtures": ["search.html", "bookinfo.html", "content.html"]
+    },
+    "rcyxsw": {
+      "name": "二次小说",
+      "url": "https://www.rcyxsw.com",
+      "status": "pending",
+      "enabled": true,
+      "ruleTypes": ["VAR", "WebView"],
+      "complexity": "medium",
+      "hasExplore": true
+    },
+    "trxs": {
+      "name": "同人小说",
+      "url": "http://www.trxs.cc/",
+      "status": "failed",
+      "reason": "404 error on search",
+      "enabled": false,
+      "ruleTypes": ["CSS"],
+      "complexity": "simple",
+      "hasExplore": true
+    },
+    "qbtr": {
+      "name": "全本同人",
+      "url": "https://www.qbtr.cc/",
+      "status": "completed",
+      "enabled": true,
+      "ruleTypes": ["CSS"],
+      "complexity": "simple",
+      "hasExplore": true,
+      "fixtures": ["search.html", "bookinfo.html", "content.html"]
+    },
+    "tongrenquan": {
+      "name": "同人圈网",
+      "url": "https://tongrenquan.org",
+      "status": "completed",
+      "enabled": true,
+      "ruleTypes": ["CSS"],
+      "complexity": "simple",
+      "hasExplore": true,
+      "fixtures": ["search.html", "bookinfo.html", "content.html"]
+    },
+    "ciweimao": {
+      "name": "刺猬猫",
+      "url": "https://www.ciweimao.com",
+      "status": "pending",
+      "enabled": true,
+      "ruleTypes": ["JS", "WebView"],
+      "complexity": "medium",
+      "hasExplore": true
+    },
+    "xbiquta": {
+      "name": "新笔趣塔",
+      "url": "http://www.xbiquta.com/",
+      "status": "completed",
+      "enabled": true,
+      "ruleTypes": ["JS", "CSS"],
+      "complexity": "medium",
+      "hasExplore": true,
+      "fixtures": ["search.html", "bookinfo.html", "content.html"]
+    },
+    "fanqie": {
+      "name": "番茄小说",
+      "url": "http://api.fq.yesui.me:7748/",
+      "status": "needs_verification",
+      "reason": "需要注册密钥",
+      "enabled": true,
+      "ruleTypes": ["JS", "JSONPath"],
+      "complexity": "medium",
+      "hasExplore": true
+    },
+    "qidian": {
+      "name": "起点中文网",
+      "url": "https://www.qidian.com",
+      "status": "pending",
+      "enabled": true,
+      "ruleTypes": ["JS", "WebView"],
+      "complexity": "medium",
+      "hasExplore": true
+    },
+    "sfacg": {
+      "name": "SF轻小说",
+      "url": "https://book.sfacg.com",
+      "status": "completed",
+      "enabled": true,
+      "ruleTypes": ["CSS"],
+      "complexity": "medium",
+      "hasExplore": true,
+      "fixtures": ["search.html", "bookinfo.html", "chapters.html", "content.html"]
+    },
+    "zongheng": {
+      "name": "纵横中文网",
+      "url": "https://www.zongheng.com/",
+      "status": "completed",
+      "enabled": true,
+      "ruleTypes": ["JS", "JSONPath", "CSS"],
+      "complexity": "medium",
+      "hasExplore": true,
+      "fixtures": ["search.json", "chapters.json", "content.html"]
+    },
+    "ciyuanji": {
+      "name": "次元姬",
+      "url": "https://www.ciyuanji.com",
+      "status": "completed",
+      "enabled": true,
+      "ruleTypes": ["CSS"],
+      "complexity": "simple",
+      "hasExplore": true,
+      "fixtures": ["search.html", "bookinfo.html", "content.html"]
+    }
+  }
+}

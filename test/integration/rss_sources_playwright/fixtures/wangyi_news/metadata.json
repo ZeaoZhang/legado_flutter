@@ -1,0 +1,17 @@
+{
+  "sourceName": "网易新闻",
+  "sourceUrl": "https://m.163.com",
+  "ruleType": "static_css",
+  "jsRuleCount": 0,
+  "templateRules": [],
+  "fetchTime": "2025-12-02T14:10:00Z",
+  "status": "accessible",
+  "pages": {
+    "article_list": {
+      "url": "https://m.163.com/touch/news/",
+      "fetchSuccess": true,
+      "description": "手机网易网新闻首页，包含国内、国际、历史等分类"
+    }
+  },
+  "notes": "网易新闻移动版，使用 Vue.js 渲染，CSS 选择器可提取新闻标题(.s-left h4)、来源(.s-source)、跟帖数(.s-replyCount)、链接(.cards-oneImg href)。"
+}

@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Legado iOS - WiFi传书</title>
+    <style>
+        :root {
+            --primary-color: #1976d2;
+            --primary-dark: #1565c0;
+            --success-color: #4caf50;
+            --error-color: #f44336;
+            --warning-color: #ff9800;
+            --background-color: #f5f5f5;
+            --surface-color: #ffffff;
+            --text-primary: #212121;
+            --text-secondary: #757575;
+            --border-color: #e0e0e0;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            line-height: 1.6;
+            color: var(--text-primary);
+            background-color: var(--background-color);
+            min-height: 100vh;
+        }
+
+        .header {
+            background: var(--primary-color);
+            color: white;
+            padding: 1rem 0;
+            text-align: center;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+
+        .container {
+            max-width: 800px;
+            margin: 2rem auto;
+            padding: 0 1rem;
+        }
+
+        .upload-card {
+            background: var(--surface-color);
+            border-radius: 12px;
+            padding: 2rem;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            text-align: center;
+        }
+
+        .upload-area {
+            border: 2px dashed var(--border-color);
+            border-radius: 8px;
+            padding: 3rem 2rem;
+            margin: 2rem 0;
+            transition: all 0.3s ease;
+            cursor: pointer;
+            position: relative;
+            min-height: 200px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .upload-area:hover, .upload-area.dragover {
+            border-color: var(--primary-color);
+            background-color: rgba(25, 118, 210, 0.05);
+        }
+
+        .upload-icon {
+            font-size: 4rem;
+            margin-bottom: 1rem;
+            color: var(--text-secondary);
+        }
+
+        .upload-area.dragover .upload-icon {
+            color: var(--primary-color);
+        }
+
+        .file-input {
+            display: none;
+        }
+
+        .upload-text {
+            font-size: 1.2rem;
+            color: var(--text-secondary);
+            margin-bottom: 1rem;
+        }
+
+        .upload-hint {
+            font-size: 0.9rem;
+            color: var(--text-secondary);
+            opacity: 0.8;
+        }
+
+        .file-list {
+            margin: 2rem 0;
+            text-align: left;
+        }
+
+        .file-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0.75rem;
+            margin-bottom: 0.5rem;
+            background: var(--background-color);
+            border-radius: 6px;
+            border: 1px solid var(--border-color);
+        }
+
+        .file-info {
+            display: flex;
+            align-items: center;
+            flex: 1;
+        }
+
+        .file-icon {
+            margin-right: 0.75rem;
+            font-size: 1.2rem;
+        }
+
+        .file-name {
+            font-weight: 500;
+            margin-bottom: 0.25rem;
+        }
+
+        .file-size {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+        }
+
+        .file-status {
+            font-size: 0.85rem;
+            padding: 0.25rem 0.75rem;
+            border-radius: 12px;
+            white-space: nowrap;
+        }
+
+        .status-pending {
+            background: #e3f2fd;
+            color: #1976d2;
+        }
+
+        .status-uploading {
+            background: #fff3e0;
+            color: #f57c00;
+        }
+
+        .status-success {
+            background: #e8f5e8;
+            color: #388e3c;
+        }
+
+        .status-error {
+            background: #ffebee;
+            color: #d32f2f;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 6px;
+            background: var(--border-color);
+            border-radius: 3px;
+            overflow: hidden;
+            margin-top: 0.5rem;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: var(--primary-color);
+            transition: width 0.3s ease;
+            width: 0%;
+        }
+
+        .button {
+            background: var(--primary-color);
+            color: white;
+            border: none;
+            padding: 0.75rem 2rem;
+            border-radius: 6px;
+            font-size: 1rem;
+            cursor: pointer;
+            transition: background-color 0.3s;
+            margin: 0 0.5rem;
+        }
+
+        .button:hover {
+            background: var(--primary-dark);
+        }
+
+        .button:disabled {
+            background: var(--text-secondary);
+            cursor: not-allowed;
+        }
+
+        .button.secondary {
+            background: var(--text-secondary);
+        }
+
+        .button.danger {
+            background: var(--error-color);
+        }
+
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+            gap: 1rem;
+            margin: 2rem 0;
+        }
+
+        .stat-item {
+            text-align: center;
+            padding: 1rem;
+            background: var(--surface-color);
+            border-radius: 8px;
+            border: 1px solid var(--border-color);
+        }
+
+        .stat-number {
+            font-size: 2rem;
+            font-weight: bold;
+            color: var(--primary-color);
+        }
+
+        .stat-label {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            margin-top: 0.25rem;
+        }
+
+        .supported-formats {
+            margin: 1.5rem 0;
+            padding: 1rem;
+            background: #f8f9fa;
+            border-radius: 6px;
+            border-left: 4px solid var(--primary-color);
+        }
+
+        .format-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            margin-top: 0.5rem;
+        }
+
+        .format-tag {
+            padding: 0.25rem 0.75rem;
+            background: var(--primary-color);
+            color: white;
+            border-radius: 12px;
+            font-size: 0.8rem;
+            font-weight: 500;
+        }
+
+        @media (max-width: 768px) {
+            .container {
+                margin: 1rem auto;
+                padding: 0 0.5rem;
+            }
+
+            .upload-card {
+                padding: 1.5rem;
+            }
+
+            .upload-area {
+                padding: 2rem 1rem;
+                min-height: 150px;
+            }
+
+            .upload-icon {
+                font-size: 3rem;
+            }
+
+            .stats {
+                grid-template-columns: repeat(2, 1fr);
+            }
+
+            .file-item {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 0.5rem;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>📤 WiFi 传书</h1>
+        <p>通过WiFi局域网传输电子书文件到Legado</p>
+    </div>
+
+    <div class="container">
+        <div class="upload-card">
+            <div class="upload-area" id="uploadArea">
+                <div class="upload-icon">📁</div>
+                <div class="upload-text">点击选择文件或拖拽文件到此处</div>
+                <div class="upload-hint">支持多文件同时上传</div>
+                <input type="file" class="file-input" id="fileInput" multiple
+                       accept=".txt,.epub,.pdf">
+            </div>
+
+            <div class="supported-formats">
+                <strong>当前仅支持的文件格式：</strong>
+                <div class="format-tags">
+                    <span class="format-tag">TXT</span>
+                    <span class="format-tag">EPUB</span>
+                    <span class="format-tag">PDF</span>
+                </div>
+            </div>
+
+            <div class="stats">
+                <div class="stat-item">
+                    <div class="stat-number" id="totalFiles">0</div>
+                    <div class="stat-label">总文件</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-number" id="successCount">0</div>
+                    <div class="stat-label">成功</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-number" id="failedCount">0</div>
+                    <div class="stat-label">失败</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-number" id="totalSize">0MB</div>
+                    <div class="stat-label">总大小</div>
+                </div>
+            </div>
+
+            <div class="file-list" id="fileList"></div>
+
+            <div style="margin-top: 2rem;">
+                <button class="button" id="uploadBtn" onclick="startUpload()" disabled>开始上传</button>
+                <button class="button secondary" onclick="clearFiles()">清空列表</button>
+                <button class="button secondary" onclick="goBack()">返回主页</button>
+            </div>
+
+            <div style="margin-top: 2rem; text-align: left; font-size: 0.9rem; color: var(--text-secondary);">
+                <strong>使用说明：</strong>
+                <ul style="margin-top: 0.5rem; padding-left: 1.5rem;">
+                    <li>确保手机和电脑连接在同一WiFi网络</li>
+                    <li>单个文件大小限制：100MB</li>
+                    <li>支持批量上传，建议每次不超过20个文件</li>
+                    <li>上传完成后，文件将自动添加到书架</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let selectedFiles = [];
+        let uploadQueue = [];
+        let isUploading = false;
+
+        // File type icons
+        const fileIcons = {
+            'txt': '📄',
+            'epub': '📖',
+            'pdf': '📕'
+        };
+        const supportedExtensions = new Set(['txt', 'epub', 'pdf']);
+
+        // Initialize page
+        document.addEventListener('DOMContentLoaded', function() {
+            const uploadArea = document.getElementById('uploadArea');
+            const fileInput = document.getElementById('fileInput');
+
+            // Click to select files
+            uploadArea.addEventListener('click', function() {
+                fileInput.click();
+            });
+
+            // File input change
+            fileInput.addEventListener('change', function(e) {
+                handleFiles(e.target.files);
+            });
+
+            // Drag and drop handlers
+            uploadArea.addEventListener('dragover', function(e) {
+                e.preventDefault();
+                uploadArea.classList.add('dragover');
+            });
+
+            uploadArea.addEventListener('dragleave', function(e) {
+                e.preventDefault();
+                uploadArea.classList.remove('dragover');
+            });
+
+            uploadArea.addEventListener('drop', function(e) {
+                e.preventDefault();
+                uploadArea.classList.remove('dragover');
+                handleFiles(e.dataTransfer.files);
+            });
+        });
+
+        // Handle selected files
+        function handleFiles(files) {
+            for (let i = 0; i < files.length; i++) {
+                const file = files[i];
+
+                // Check file size (100MB limit)
+                if (file.size > 100 * 1024 * 1024) {
+                    alert(`文件 "${file.name}" 超过100MB大小限制`);
+                    continue;
+                }
+
+                const extension = getFileExtension(file.name);
+                if (!supportedExtensions.has(extension)) {
+                    alert(`文件 "${file.name}" 格式不支持，当前仅支持 TXT、EPUB、PDF`);
+                    continue;
+                }
+
+                // Check if file already exists
+                if (selectedFiles.find(f => f.name === file.name && f.size === file.size)) {
+                    continue;
+                }
+
+                selectedFiles.push({
+                    file: file,
+                    name: file.name,
+                    size: file.size,
+                    status: 'pending',
+                    progress: 0,
+                    id: Date.now() + Math.random()
+                });
+            }
+
+            updateDisplay();
+        }
+
+        // Update display
+        function updateDisplay() {
+            updateStats();
+            updateFileList();
+            updateUploadButton();
+        }
+
+        // Update statistics
+        function updateStats() {
+            const totalFiles = selectedFiles.length;
+            const successCount = selectedFiles.filter(f => f.status === 'success').length;
+            const failedCount = selectedFiles.filter(f => f.status === 'error').length;
+            const totalSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+
+            document.getElementById('totalFiles').textContent = totalFiles;
+            document.getElementById('successCount').textContent = successCount;
+            document.getElementById('failedCount').textContent = failedCount;
+            document.getElementById('totalSize').textContent = formatFileSize(totalSize);
+        }
+
+        // Update file list
+        function updateFileList() {
+            const fileList = document.getElementById('fileList');
+
+            if (selectedFiles.length === 0) {
+                fileList.innerHTML = '';
+                return;
+            }
+
+            let html = '';
+            selectedFiles.forEach((fileData, index) => {
+                const extension = getFileExtension(fileData.name);
+                const icon = fileIcons[extension] || '📄';
+                const statusClass = `status-${fileData.status}`;
+
+                let statusText = '';
+                switch (fileData.status) {
+                    case 'pending': statusText = '等待'; break;
+                    case 'uploading': statusText = '上传中'; break;
+                    case 'success': statusText = '完成'; break;
+                    case 'error': statusText = '失败'; break;
+                }
+
+                html += `
+                    <div class="file-item">
+                        <div class="file-info">
+                            <div class="file-icon">${icon}</div>
+                            <div>
+                                <div class="file-name">${fileData.name}</div>
+                                <div class="file-size">${formatFileSize(fileData.size)}</div>
+                                ${fileData.status === 'uploading' ? `
+                                    <div class="progress-bar">
+                                        <div class="progress-fill" style="width: ${fileData.progress}%"></div>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        </div>
+                        <div>
+                            <div class="file-status ${statusClass}">${statusText}</div>
+                            ${fileData.status === 'pending' ? `
+                                <button class="button danger" style="margin-top: 0.5rem; padding: 0.25rem 0.5rem; font-size: 0.8rem;"
+                                        onclick="removeFile(${index})">移除</button>
+                            ` : ''}
+                        </div>
+                    </div>
+                `;
+            });
+
+            fileList.innerHTML = html;
+        }
+
+        // Update upload button
+        function updateUploadButton() {
+            const uploadBtn = document.getElementById('uploadBtn');
+            const pendingFiles = selectedFiles.filter(f => f.status === 'pending');
+
+            if (isUploading) {
+                uploadBtn.textContent = '上传中...';
+                uploadBtn.disabled = true;
+            } else if (pendingFiles.length > 0) {
+                uploadBtn.textContent = `上传 ${pendingFiles.length} 个文件`;
+                uploadBtn.disabled = false;
+            } else {
+                uploadBtn.textContent = '开始上传';
+                uploadBtn.disabled = true;
+            }
+        }
+
+        // Start upload
+        async function startUpload() {
+            if (isUploading) return;
+
+            const pendingFiles = selectedFiles.filter(f => f.status === 'pending');
+            if (pendingFiles.length === 0) {
+                alert('没有待上传的文件');
+                return;
+            }
+
+            isUploading = true;
+            updateUploadButton();
+
+            for (let i = 0; i < pendingFiles.length; i++) {
+                const fileData = pendingFiles[i];
+                await uploadFile(fileData);
+                updateDisplay();
+            }
+
+            isUploading = false;
+            updateUploadButton();
+
+            // Show completion message
+            const successCount = selectedFiles.filter(f => f.status === 'success').length;
+            const failedCount = selectedFiles.filter(f => f.status === 'error').length;
+
+            let message = `上传完成！成功: ${successCount}`;
+            if (failedCount > 0) {
+                message += `，失败: ${failedCount}`;
+            }
+
+            alert(message);
+        }
+
+        // Upload single file
+        async function uploadFile(fileData) {
+            fileData.status = 'uploading';
+            fileData.progress = 0;
+            updateDisplay();
+
+            try {
+                // Simulate upload progress
+                const progressInterval = setInterval(() => {
+                    if (fileData.progress < 90) {
+                        fileData.progress += Math.random() * 20;
+                        updateDisplay();
+                    }
+                }, 100);
+
+                const fileContent = await readFileAsBase64(fileData.file);
+                const response = await fetch('/addLocalBook', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        fileName: fileData.name,
+                        fileContent: fileContent
+                    })
+                });
+
+                clearInterval(progressInterval);
+
+                const result = await response.json();
+
+                if (result.isSuccess) {
+                    fileData.status = 'success';
+                    fileData.progress = 100;
+                } else {
+                    fileData.status = 'error';
+                    fileData.progress = 0;
+                }
+
+            } catch (error) {
+                fileData.status = 'error';
+                fileData.progress = 0;
+                console.error('Upload error:', error);
+            }
+        }
+
+        // Remove file from list
+        function removeFile(index) {
+            selectedFiles.splice(index, 1);
+            updateDisplay();
+        }
+
+        // Clear all files
+        function clearFiles() {
+            if (isUploading) {
+                if (!confirm('正在上传中，确定要清空列表吗？')) {
+                    return;
+                }
+            }
+
+            selectedFiles = [];
+            uploadQueue = [];
+            isUploading = false;
+            updateDisplay();
+        }
+
+        // Go back to main page
+        function goBack() {
+            if (isUploading) {
+                if (!confirm('正在上传中，确定要离开吗？')) {
+                    return;
+                }
+            }
+            window.location.href = '/';
+        }
+
+        // Utility functions
+        function getFileExtension(filename) {
+            return filename.split('.').pop().toLowerCase();
+        }
+
+        function readFileAsBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const result = String(reader.result || '');
+                    resolve(result.includes(',') ? result.split(',').pop() : result);
+                };
+                reader.onerror = () => reject(reader.error || new Error('文件读取失败'));
+                reader.readAsDataURL(file);
+            });
+        }
+
+        function formatFileSize(bytes) {
+            if (bytes === 0) return '0B';
+
+            const k = 1024;
+            const sizes = ['B', 'KB', 'MB', 'GB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+
+            return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + sizes[i];
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "sourceName": "源仓库[书源-订阅-异次元-搜索]",
+  "sourceUrl": "https://www.yckceo.com",
+  "ruleType": "template_dynamic",
+  "jsRuleCount": 0,
+  "templateRules": ["{{page}}", "{{source.getVariable()}}"],
+  "fetchTime": "2025-12-02T12:00:00Z",
+  "status": "accessible",
+  "pages": {
+    "article_list": {
+      "url": "https://www.yckceo.com/yuedu/shuyuan/index.html",
+      "fetchSuccess": true,
+      "description": "书源列表页面，包含分页功能"
+    }
+  },
+  "notes": "该页面是书源列表而非RSS订阅源列表，但可用于测试 template_dynamic 类型的分页规则"
+}

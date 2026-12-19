@@ -1,0 +1,140 @@
+# Flutter 环境设置 Composite Action
+# 统一 Flutter setup、依赖安装、代码生成流程
+
+name: 'Setup Flutter Environment'
+description: 'Setup Flutter with dependencies and code generation'
+
+inputs:
+  flutter-version:
+    description: 'Flutter version to use'
+    required: false
+    default: '3.41.7'
+  working-directory:
+    description: 'Working directory'
+    required: false
+    default: '.'
+  platform:
+    description: 'Target platform (android/ios/macos/linux/windows/web/none)'
+    required: false
+    default: 'none'
+  install-sqlite:
+    description: 'Install sqlite3 native library for tests'
+    required: false
+    default: 'false'
+
+runs:
+  using: 'composite'
+  steps:
+    # Linux: 安装 sqlite3 native library (用于 sqflite_common_ffi 测试)
+    - name: Install SQLite3 (Linux)
+      if: runner.os == 'Linux' && inputs.install-sqlite == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libsqlite3-dev sqlite3
+
+    # flutter-action uses unzip to extract the SDK on a cache miss.
+    - name: Install unzip (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        choco install unzip --yes --no-progress
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Join-Path $env:ChocolateyInstall 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: Check unzip in Bash (Windows)
+      if: runner.os == 'Windows'
+      shell: bash
+      run: unzip -v
+
+    - name: Setup Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        flutter-version: ${{ inputs.flutter-version }}
+        channel: 'stable'
+        cache: true
+
+    - name: Enable Swift Package Manager
+      shell: bash
+      run: flutter config --enable-swift-package-manager
+
+    # Flutter 依赖缓存
+    - name: Cache pub dependencies
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.pub-cache
+          ${{ inputs.working-directory }}/.dart_tool
+        key: pub-${{ runner.os }}-${{ hashFiles('**/pubspec.lock') }}
+        restore-keys: |
+          pub-${{ runner.os }}-
+
+    - name: Get dependencies
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: flutter pub get --enforce-lockfile
+
+    - name: Export flutter_js QuickJS path (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        QUICKJS_PATH="$(find "$HOME/.pub-cache/hosted" -path "*flutter_js-*/linux/shared/libquickjs_c_bridge_plugin.so" -print -quit)"
+        if [ -n "$QUICKJS_PATH" ]; then
+          echo "LIBQUICKJSC_TEST_PATH=$QUICKJS_PATH" >> "$GITHUB_ENV"
+          echo "LIBQUICKJSC_PATH=$QUICKJS_PATH" >> "$GITHUB_ENV"
+          echo "Using flutter_js QuickJS bridge: $QUICKJS_PATH"
+        else
+          echo "flutter_js QuickJS bridge not found in pub cache" >&2
+          exit 1
+        fi
+
+    - name: Run code generation
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: dart run build_runner build --delete-conflicting-outputs
+
+    - name: Precache iOS artifacts
+      if: inputs.platform == 'ios'
+      shell: bash
+      run: flutter precache --ios
+
+    - name: Precache macOS artifacts
+      if: inputs.platform == 'macos'
+      shell: bash
+      run: flutter precache --macos
+
+    # iOS CocoaPods 缓存
+    - name: Cache iOS CocoaPods
+      if: inputs.platform == 'ios'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ inputs.working-directory }}/ios/Pods
+          ~/Library/Caches/CocoaPods
+        key: pods-ios-${{ runner.os }}-${{ hashFiles('**/ios/Podfile.lock') }}
+        restore-keys: |
+          pods-ios-${{ runner.os }}-
+
+    - name: Install iOS CocoaPods
+      if: inputs.platform == 'ios'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}/ios
+      run: pod install --repo-update
+
+    # macOS CocoaPods 缓存
+    - name: Cache macOS CocoaPods
+      if: inputs.platform == 'macos'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ inputs.working-directory }}/macos/Pods
+          ~/Library/Caches/CocoaPods
+        key: pods-macos-${{ runner.os }}-${{ hashFiles('**/macos/Podfile.lock') }}
+        restore-keys: |
+          pods-macos-${{ runner.os }}-
+
+    - name: Install macOS CocoaPods
+      if: inputs.platform == 'macos'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}/macos
+      run: pod install --repo-update

@@ -1,0 +1,36 @@
+{
+  "sourceName": "zongheng",
+  "sourceUrl": "https://www.zongheng.com/",
+  "description": "纵横中文网 mock fixture 配置 (JSON API)",
+  "endpoints": [
+    {
+      "urlPattern": ".*/search/book.*",
+      "fixture": "search.json",
+      "description": "搜索结果 API (JSON)"
+    },
+    {
+      "urlPattern": ".*/api/chapter/getChapterList.*",
+      "fixture": "chapters.json",
+      "description": "章节列表 API (JSON)"
+    },
+    {
+      "urlPattern": ".*/chapter/\\d+/\\d+\\.html",
+      "fixture": "content.html",
+      "description": "章节内容页面"
+    }
+  ],
+  "testCases": [
+    {
+      "name": "搜索测试",
+      "rule": "ruleSearch",
+      "input": {"key": "斗破苍穹"},
+      "expectedFields": ["name", "authorName", "coverUrl", "bookId"]
+    },
+    {
+      "name": "章节列表测试",
+      "rule": "ruleToc",
+      "input": {"bookId": "12345"},
+      "expectedFields": ["chapterName", "chapterId", "wordNums"]
+    }
+  ]
+}

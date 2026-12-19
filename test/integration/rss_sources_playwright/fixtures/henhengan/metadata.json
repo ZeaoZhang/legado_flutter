@@ -1,0 +1,17 @@
+{
+  "sourceName": "狠狠干",
+  "sourceUrl": "https://www.hhgav9.xyz/",
+  "ruleType": "template_dynamic",
+  "jsRuleCount": 0,
+  "templateRules": ["{{page}}", "{{source.getVariable()}}"],
+  "fetchTime": "2025-12-02T12:35:00Z",
+  "status": "inaccessible",
+  "pages": {
+    "article_list": {
+      "url": "https://www.hhgav9.xyz/",
+      "fetchSuccess": false,
+      "description": "Cloudflare 522 连接超时错误"
+    }
+  },
+  "notes": "服务器连接超时，可能服务器已下线或资源耗尽"
+}

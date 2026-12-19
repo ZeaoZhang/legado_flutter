@@ -1,0 +1,662 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g., 1.0.0)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.41.7'
+  PUB_HOSTED_URL: 'https://pub.dev' # Match pubspec.lock for --enforce-lockfile.
+
+jobs:
+  # ============================================
+  # 测试（Release 前必须通过）
+  # ============================================
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          install-sqlite: 'true'
+
+      - name: Run tests
+        run: flutter test --concurrency=1 --reporter github --exclude-tags "network || js || external"
+
+  # ============================================
+  # 版本准备
+  # ============================================
+  prepare:
+    name: Prepare Version
+    runs-on: ubuntu-latest
+    needs: test
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Determine version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION=${GITHUB_REF#refs/tags/v}
+          fi
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Version: $VERSION"
+
+  # ============================================
+  # 创建草稿 Release（平台包直接上传，绕过 Actions artifact 配额）
+  # ============================================
+  prepare-release:
+    name: Prepare Draft Release
+    runs-on: ubuntu-latest
+    needs: prepare
+
+    steps:
+      - name: Create or reuse draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ needs.prepare.outputs.version }}"
+          TITLE="Release ${TAG}"
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh release view "$TAG" \
+              --repo "${{ github.repository }}" \
+              --json isDraft \
+              --jq '.isDraft')"
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "Release $TAG is already published; refusing to modify it." >&2
+              exit 1
+            fi
+            gh release edit "$TAG" \
+              --repo "${{ github.repository }}" \
+              --draft \
+              --title "$TITLE"
+          else
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --draft \
+              --title "$TITLE" \
+              --notes "Release assets are being built."
+          fi
+
+  # ============================================
+  # Android Release 构建
+  # ============================================
+  build-android:
+    name: Build Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    needs: [test, prepare, prepare-release]
+
+    steps:
+      - name: Free disk space for Android build
+        run: |
+          set -euo pipefail
+          df -h /
+          # These preinstalled toolchains are not used by Flutter or Gradle.
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Build Android APK
+        run: |
+          set -euo pipefail
+          flutter build apk \
+            --release \
+            --target-platform android-arm64 \
+            --build-name=${{ needs.prepare.outputs.version }} \
+            --build-number=${{ github.run_number }} &
+          BUILD_PID=$!
+          while kill -0 "$BUILD_PID" 2>/dev/null; do
+            echo "Android release build still running..."
+            sleep 60
+          done
+          wait "$BUILD_PID"
+          cp build/app/outputs/flutter-apk/app-release.apk "Legado-Android-v${{ needs.prepare.outputs.version }}.apk"
+
+      - name: Upload Android release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "v${{ needs.prepare.outputs.version }}" \
+            "Legado-Android-v${{ needs.prepare.outputs.version }}.apk" \
+            --repo "${{ github.repository }}" \
+            --clobber
+
+  # ============================================
+  # Linux Release 构建
+  # ============================================
+  build-linux:
+    name: Build Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    needs: [test, prepare, prepare-release]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libgtk-3-dev \
+            liblzma-dev
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Build Linux
+        run: |
+          flutter config --enable-linux-desktop
+          flutter build linux \
+            --release \
+            --build-name=${{ needs.prepare.outputs.version }} \
+            --build-number=${{ github.run_number }}
+
+      - name: Package Linux
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          tar -czf "Legado-Linux-v${VERSION}.tar.gz" -C build/linux/x64/release/bundle .
+
+      - name: Upload Linux release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "v${{ needs.prepare.outputs.version }}" \
+            "Legado-Linux-v${{ needs.prepare.outputs.version }}.tar.gz" \
+            --repo "${{ github.repository }}" \
+            --clobber
+
+  # ============================================
+  # Windows Release 构建
+  # ============================================
+  build-windows:
+    name: Build Windows
+    runs-on: windows-2022
+    timeout-minutes: 60
+    needs: [test, prepare, prepare-release]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Build Windows
+        run: |
+          flutter config --enable-windows-desktop
+          flutter build windows --release --build-name=${{ needs.prepare.outputs.version }} --build-number=${{ github.run_number }}
+
+      - name: Package Windows
+        shell: pwsh
+        run: |
+          $version = "${{ needs.prepare.outputs.version }}"
+          $zipName = "Legado-Windows-v$version.zip"
+          Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath $zipName -Force
+
+      - name: Upload Windows release asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "v${{ needs.prepare.outputs.version }}" `
+            "Legado-Windows-v${{ needs.prepare.outputs.version }}.zip" `
+            --repo "${{ github.repository }}" `
+            --clobber
+
+  # ============================================
+  # Web Release 构建
+  # ============================================
+  build-web:
+    name: Build Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: [test, prepare, prepare-release]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Build Web
+        run: |
+          flutter config --enable-web
+          flutter build web --release
+
+      - name: Package Web
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          cd build/web
+          zip -r "../../Legado-Web-v${VERSION}.zip" .
+
+      - name: Upload Web release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "v${{ needs.prepare.outputs.version }}" \
+            "Legado-Web-v${{ needs.prepare.outputs.version }}.zip" \
+            --repo "${{ github.repository }}" \
+            --clobber
+
+  # ============================================
+  # iOS Release 构建
+  # ============================================
+  build-ios:
+    name: Build iOS
+    runs-on: macos-latest
+    timeout-minutes: 60
+    needs: [test, prepare, prepare-release]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          platform: ios
+
+      - name: Check iOS signing
+        id: signing
+        run: |
+          if [ -n "${{ secrets.IOS_CERTIFICATE_BASE64 }}" ] && [ -n "${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}" ]; then
+            echo "has-signing=true" >> $GITHUB_OUTPUT
+          else
+            echo "has-signing=false" >> $GITHUB_OUTPUT
+            echo "::warning::iOS signing not configured. Building unsigned IPA."
+          fi
+
+      - name: Install iOS Certificate
+        if: steps.signing.outputs.has-signing == 'true'
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+          security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+
+          CERTIFICATE_PATH=$RUNNER_TEMP/certificate.p12
+          echo -n "$CERTIFICATE_BASE64" | base64 --decode -o $CERTIFICATE_PATH
+          security import $CERTIFICATE_PATH -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security list-keychain -d user -s $KEYCHAIN_PATH
+
+      - name: Install iOS Provisioning Profile
+        if: steps.signing.outputs.has-signing == 'true'
+        env:
+          PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          PROFILE_PATH=~/Library/MobileDevice/Provisioning\ Profiles
+          mkdir -p "$PROFILE_PATH"
+          echo -n "$PROVISIONING_PROFILE_BASE64" | base64 --decode -o "$PROFILE_PATH/profile.mobileprovision"
+
+      - name: Build iOS (Signed)
+        if: steps.signing.outputs.has-signing == 'true'
+        run: |
+          flutter build ipa \
+            --release \
+            --build-name=${{ needs.prepare.outputs.version }} \
+            --build-number=${{ github.run_number }} \
+            --export-options-plist=ios/ExportOptions.plist
+          mv build/ios/ipa/*.ipa "Legado-iOS-v${{ needs.prepare.outputs.version }}.ipa"
+
+      - name: Build iOS (Unsigned)
+        if: steps.signing.outputs.has-signing != 'true'
+        run: |
+          flutter build ios \
+            --release \
+            --no-codesign \
+            --build-name=${{ needs.prepare.outputs.version }} \
+            --build-number=${{ github.run_number }}
+
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -r "Legado-iOS-v${{ needs.prepare.outputs.version }}-unsigned.ipa" Payload
+          rm -rf Payload
+
+      - name: Clean up keychain
+        if: always()
+        run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db 2>/dev/null || true
+
+      - name: Upload iOS release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "v${{ needs.prepare.outputs.version }}" \
+            Legado-iOS-*.ipa \
+            --repo "${{ github.repository }}" \
+            --clobber
+
+  # ============================================
+  # macOS Release 构建
+  # ============================================
+  build-macos:
+    name: Build macOS
+    runs-on: macos-latest
+    timeout-minutes: 60
+    needs: [test, prepare, prepare-release]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          platform: macos
+
+      - name: Check macOS signing
+        id: signing
+        run: |
+          if [ -n "${{ secrets.MACOS_CERTIFICATE_BASE64 }}" ]; then
+            echo "has-signing=true" >> $GITHUB_OUTPUT
+          else
+            echo "has-signing=false" >> $GITHUB_OUTPUT
+            echo "::warning::macOS signing not configured. Building unsigned app."
+          fi
+
+      - name: Disable macOS code signing
+        if: steps.signing.outputs.has-signing != 'true'
+        run: |
+          PROJECT_FILE="macos/Runner.xcodeproj/project.pbxproj"
+
+          # 1. 替换所有 CODE_SIGN_IDENTITY[sdk=macosx*] 为 ad-hoc 签名 "-"
+          sed -i '' 's/"CODE_SIGN_IDENTITY\[sdk=macosx\*\]" = ".*";/"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";/g' "$PROJECT_FILE"
+
+          # 2. 清空 DEVELOPMENT_TEAM
+          sed -i '' 's/DEVELOPMENT_TEAM = [^;]*;/DEVELOPMENT_TEAM = "";/g' "$PROJECT_FILE"
+
+          # 3. 切换为 Manual 签名
+          sed -i '' 's/CODE_SIGN_STYLE = Automatic;/CODE_SIGN_STYLE = Manual;/g' "$PROJECT_FILE"
+
+          # 4. 清空 PROVISIONING_PROFILE_SPECIFIER
+          sed -i '' 's/PROVISIONING_PROFILE_SPECIFIER = "[^"]*";/PROVISIONING_PROFILE_SPECIFIER = "";/g' "$PROJECT_FILE"
+
+          # 验证修改
+          echo "=== Verifying signing disabled ==="
+          grep -E "CODE_SIGN_IDENTITY|DEVELOPMENT_TEAM|CODE_SIGN_STYLE" "$PROJECT_FILE" | head -20
+
+      - name: Install macOS Certificate
+        if: steps.signing.outputs.has-signing == 'true'
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+          security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+
+          CERTIFICATE_PATH=$RUNNER_TEMP/certificate.p12
+          echo -n "$CERTIFICATE_BASE64" | base64 --decode -o $CERTIFICATE_PATH
+          security import $CERTIFICATE_PATH -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security list-keychain -d user -s $KEYCHAIN_PATH
+
+      - name: Build macOS
+        run: |
+          flutter build macos \
+            --release \
+            --build-name=${{ needs.prepare.outputs.version }} \
+            --build-number=${{ github.run_number }}
+
+      - name: Sign macOS app
+        if: steps.signing.outputs.has-signing == 'true'
+        env:
+          SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          APP_PATH="build/macos/Build/Products/Release/legado_ios.app"
+          codesign --force --deep --sign "$SIGNING_IDENTITY" "$APP_PATH"
+
+      - name: Notarize macOS app
+        if: steps.signing.outputs.has-signing == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # 跳过公证如果没有配置 Apple ID
+          if [ -z "$APPLE_ID" ] || [ -z "$APPLE_PASSWORD" ] || [ -z "$TEAM_ID" ]; then
+            echo "::warning::Apple notarization not configured. Skipping."
+            exit 0
+          fi
+
+          APP_PATH="build/macos/Build/Products/Release/legado_ios.app"
+          ditto -c -k --keepParent "$APP_PATH" "app.zip"
+          xcrun notarytool submit "app.zip" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$TEAM_ID" \
+            --wait
+          xcrun stapler staple "$APP_PATH"
+          rm "app.zip"
+        continue-on-error: true
+
+      - name: Create DMG
+        run: |
+          brew install create-dmg || true
+          VERSION="${{ needs.prepare.outputs.version }}"
+          DMG_NAME="Legado-macOS-v${VERSION}.dmg"
+          APP_PATH="build/macos/Build/Products/Release/legado_ios.app"
+
+          # 尝试使用 create-dmg，失败则用 hdiutil
+          create-dmg \
+            --volname "Legado v${VERSION}" \
+            --window-pos 200 120 \
+            --window-size 800 450 \
+            --icon-size 100 \
+            --icon "legado_ios.app" 200 190 \
+            --hide-extension "legado_ios.app" \
+            --app-drop-link 600 185 \
+            --skip-jenkins \
+            "${DMG_NAME}" \
+            "${APP_PATH}" 2>/dev/null || \
+          hdiutil create -volname "Legado v${VERSION}" \
+            -srcfolder "${APP_PATH}" \
+            -ov -format UDZO "${DMG_NAME}"
+
+      - name: Clean up keychain
+        if: always()
+        run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db 2>/dev/null || true
+
+      - name: Upload macOS release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "v${{ needs.prepare.outputs.version }}" \
+            "Legado-macOS-v${{ needs.prepare.outputs.version }}.dmg" \
+            --repo "${{ github.repository }}" \
+            --clobber
+
+  # ============================================
+  # 创建 GitHub Release
+  # ============================================
+  release:
+    name: Publish Release
+    runs-on: ubuntu-latest
+    needs: [prepare, prepare-release, build-android, build-linux, build-windows, build-web, build-ios, build-macos]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate changelog
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+
+          cat > CHANGELOG.md << EOF
+          ## Legado v${VERSION}
+
+          ### 下载说明
+
+          | 平台 | 文件 | 说明 |
+          |------|------|------|
+          | Android | \`Legado-Android-v${VERSION}.apk\` | Android 安装包 |
+          | iOS | \`Legado-iOS-*.ipa\` | iOS 安装包（需要签名或使用 AltStore 安装） |
+          | macOS | \`Legado-macOS-v${VERSION}.dmg\` | macOS 安装包 |
+          | Linux | \`Legado-Linux-v${VERSION}.tar.gz\` | Linux 二进制包 |
+          | Windows | \`Legado-Windows-v${VERSION}.zip\` | Windows 二进制包 |
+          | Web | \`Legado-Web-v${VERSION}.zip\` | Web 静态部署包 |
+
+          ### 安装指南
+
+          #### Android
+          - 下载 APK 文件后直接安装
+
+          #### iOS
+          - **未签名版本**: 需要使用 [AltStore](https://altstore.io/)、[Sideloadly](https://sideloadly.io/) 或其他工具安装
+          - **已签名版本**: 直接安装或通过 TestFlight 分发
+
+          #### macOS
+          1. 下载 DMG 文件
+          2. 打开 DMG，将应用拖入 Applications 文件夹
+          3. 首次运行可能需要在「系统偏好设置 > 安全性与隐私」中允许运行
+
+          #### Linux
+          1. 下载并解压 tar.gz 包
+          2. 执行目录中的 legado_ios 启动应用
+
+          #### Windows
+          1. 下载并解压 zip 包
+          2. 运行 legado_ios.exe
+
+          #### Web
+          1. 下载并解压 zip 包
+          2. 将内容部署到任意静态 Web 服务器
+
+          ---
+          EOF
+
+          if [ -n "$PREV_TAG" ]; then
+            echo "" >> CHANGELOG.md
+            echo "### 更新内容" >> CHANGELOG.md
+            echo "" >> CHANGELOG.md
+            git log ${PREV_TAG}..HEAD --pretty=format:"- %s" >> CHANGELOG.md
+            echo "" >> CHANGELOG.md
+            echo "" >> CHANGELOG.md
+            echo "**完整更新日志**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...v${VERSION}" >> CHANGELOG.md
+          fi
+
+      - name: Verify release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          TAG="v${VERSION}"
+          ASSETS="$(gh release view "$TAG" \
+            --repo "${{ github.repository }}" \
+            --json assets \
+            --jq '.assets[].name')"
+
+          for FILE in \
+            "Legado-Android-v${VERSION}.apk" \
+            "Legado-macOS-v${VERSION}.dmg" \
+            "Legado-Linux-v${VERSION}.tar.gz" \
+            "Legado-Windows-v${VERSION}.zip" \
+            "Legado-Web-v${VERSION}.zip"; do
+            printf '%s\n' "$ASSETS" | grep -Fxq "$FILE" || {
+              echo "Missing release asset: $FILE" >&2
+              exit 1
+            }
+          done
+
+          printf '%s\n' "$ASSETS" | grep -Eq "^Legado-iOS-v${VERSION}(-unsigned)?\.ipa$" || {
+            echo "Missing iOS release asset" >&2
+            exit 1
+          }
+
+          printf '%s\n' "$ASSETS"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release edit "v${{ needs.prepare.outputs.version }}" \
+            --repo "${{ github.repository }}" \
+            --title "Release v${{ needs.prepare.outputs.version }}" \
+            --notes-file CHANGELOG.md \
+            --draft=false \
+            --prerelease="${{ inputs.prerelease || false }}"
+
+      - name: Summary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "## Release v${{ needs.prepare.outputs.version }} 已创建" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Assets" >> $GITHUB_STEP_SUMMARY
+          gh release view "v${{ needs.prepare.outputs.version }}" \
+            --repo "${{ github.repository }}" \
+            --json assets \
+            --jq '.assets[].name' >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "[查看 Release](https://github.com/${{ github.repository }}/releases/tag/v${{ needs.prepare.outputs.version }})" >> $GITHUB_STEP_SUMMARY

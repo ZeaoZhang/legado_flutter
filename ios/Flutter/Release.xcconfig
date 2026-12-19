@@ -1,0 +1,5 @@
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.profile.xcconfig"
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
+#include "Generated.xcconfig"
+LEGADO_BUNDLE_ID = com.example.legadoIos
+LEGADO_ICLOUD_CONTAINER_ID = iCloud.io.legado.app

@@ -1,0 +1,20 @@
+{
+  "request_id": "mock-bookinfo-request",
+  "msg": "success",
+  "code": 200,
+  "data": {
+    "novelId": "zbqYrb",
+    "novelName": "斗破苍穹",
+    "authorName": "天蚕土豆",
+    "cover": "http://api.xingliangglobal.com/0/152.jpg",
+    "summary": "这里是属于斗气的世界，没有花俏艳丽的魔法，有的，仅仅是繁衍到巅峰的斗气！",
+    "status": 1,
+    "wordNum": "695万字",
+    "categoryNames": [{"classId": "lejRej", "className": "玄幻"}],
+    "lastChapter": {
+      "chapterId": "test-chapter-id",
+      "chapterName": "第1648章 大结局（全书终）"
+    },
+    "lastUpdatedAt": "2020-06-08 19:03"
+  }
+}

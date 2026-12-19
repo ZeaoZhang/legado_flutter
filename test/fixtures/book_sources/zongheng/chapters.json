@@ -1,0 +1,62 @@
+{
+  "code": 0,
+  "message": "success",
+  "result": {
+    "bookId": 12345,
+    "bookName": "斗破苍穹",
+    "chapterList": [
+      {
+        "volumeId": 1,
+        "volumeName": "第一卷 陨落的天才",
+        "chapterViewList": [
+          {
+            "chapterId": 1001,
+            "chapterName": "第一章 陨落的天才",
+            "wordNums": 3256,
+            "createTime": "2024-01-01 08:00:00",
+            "level": 0,
+            "bookId": 12345
+          },
+          {
+            "chapterId": 1002,
+            "chapterName": "第二章 斗之气",
+            "wordNums": 2890,
+            "createTime": "2024-01-01 12:00:00",
+            "level": 0,
+            "bookId": 12345
+          },
+          {
+            "chapterId": 1003,
+            "chapterName": "第三章 来自纳兰家的退婚",
+            "wordNums": 3120,
+            "createTime": "2024-01-02 08:00:00",
+            "level": 0,
+            "bookId": 12345
+          }
+        ]
+      },
+      {
+        "volumeId": 2,
+        "volumeName": "第二卷 云岚宗",
+        "chapterViewList": [
+          {
+            "chapterId": 1004,
+            "chapterName": "第四章 云岚宗",
+            "wordNums": 3450,
+            "createTime": "2024-01-02 12:00:00",
+            "level": 1,
+            "bookId": 12345
+          },
+          {
+            "chapterId": 1005,
+            "chapterName": "第五章 斗气大陆",
+            "wordNums": 3678,
+            "createTime": "2024-01-03 08:00:00",
+            "level": 1,
+            "bookId": 12345
+          }
+        ]
+      }
+    ]
+  }
+}
