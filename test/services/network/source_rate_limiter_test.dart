@@ -1,3 +1,4 @@
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_ios/services/network/source_rate_limiter.dart';
 
@@ -42,16 +43,22 @@ void main() {
       expect(limiter.getStatus(), containsPair('currentRequests', 0));
     });
 
-    test('超过窗口上限时等待最早请求过期', () async {
-      final limiter = SourceRateLimiter.fromRule('limited-source', '1/100');
-      final stopwatch = Stopwatch()..start();
-
-      await limiter.execute(() async => 'first');
-      await limiter.execute(() async => 'second');
-      stopwatch.stop();
-
-      expect(stopwatch.elapsedMilliseconds, greaterThanOrEqualTo(80));
-      expect(limiter.getStatus(), containsPair('currentRequests', 1));
+    test('超过窗口上限时等待最早请求过期', () {
+      fakeAsync((time) {
+        final limiter = SourceRateLimiter.fromRule('limited-source', '1/100');
+        final starts = <int>[];
+        for (var i = 0; i < 3; i++) {
+          limiter.execute(() async => starts.add(time.elapsed.inMilliseconds));
+        }
+        time.elapse(const Duration(milliseconds: 99));
+        expect(starts, [0]);
+        time.elapse(const Duration(milliseconds: 1));
+        expect(starts, [0, 100]);
+        expect(limiter.getStatus(), containsPair('currentRequests', 1));
+        time.elapse(const Duration(milliseconds: 100));
+        expect(starts, [0, 100, 200]);
+        expect(limiter.getStatus(), containsPair('currentRequests', 1));
+      });
     });
   });
 

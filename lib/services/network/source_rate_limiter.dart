@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:legado_ios/utils/logger.dart';
 import 'package:synchronized/synchronized.dart';
@@ -24,7 +25,8 @@ class SourceRateLimiter {
   final Duration window;
 
   /// 请求时间队列 (用于滑动窗口算法)
-  final Queue<DateTime> _requestTimes = Queue();
+  final Stopwatch _timer = clock.stopwatch()..start();
+  final Queue<int> _requestTimes = Queue();
 
   /// 同步锁 (防止竞态条件)
   final Lock _lock = Lock();
@@ -81,40 +83,23 @@ class SourceRateLimiter {
   /// 4. 执行请求
   Future<T> execute<T>(Future<T> Function() request) async {
     await _lock.synchronized(() async {
-      final now = DateTime.now();
-
-      // 清理过期记录
-      final cutoff = now.subtract(window);
-      while (_requestTimes.isNotEmpty && _requestTimes.first.isBefore(cutoff)) {
-        _requestTimes.removeFirst();
-      }
-
-      // 如果达到限制，等待最早请求过期
-      if (_requestTimes.length >= maxRequests) {
-        final oldestRequest = _requestTimes.first;
-        final waitUntil = oldestRequest.add(window);
-        final waitDuration = waitUntil.difference(DateTime.now());
-
-        if (!waitDuration.isNegative) {
-          if (kDebugMode) {
-            AppLogger.instance.debug(
-              '[SourceRateLimiter] $sourceId 达到限流上限 ($maxRequests/${window.inMilliseconds}ms), '
-              '等待 ${waitDuration.inMilliseconds}ms',
-            );
-          }
-          await Future.delayed(waitDuration);
-        }
-
-        // 等待后再次清理过期记录
-        final newCutoff = DateTime.now().subtract(window);
-        while (_requestTimes.isNotEmpty &&
-            _requestTimes.first.isBefore(newCutoff)) {
+      // 使用单调时间，窗口左端点不计入。定时器提前唤醒时仍需重新判断。
+      while (true) {
+        final now = _timer.elapsedMicroseconds;
+        final cutoff = now - window.inMicroseconds;
+        while (_requestTimes.isNotEmpty && _requestTimes.first <= cutoff) {
           _requestTimes.removeFirst();
         }
+        if (_requestTimes.length < maxRequests) {
+          _requestTimes.addLast(now);
+          break;
+        }
+        // Dart 定时器按毫秒调度，向上取整避免不足 1ms 时反复空转。
+        final remaining = _requestTimes.first - cutoff;
+        await Future<void>.delayed(
+          Duration(milliseconds: (remaining + 999) ~/ 1000),
+        );
       }
-
-      // 记录当前请求时间
-      _requestTimes.add(DateTime.now());
 
       if (kDebugMode) {
         AppLogger.instance.debug(
