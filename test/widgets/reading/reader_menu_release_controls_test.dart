@@ -4,7 +4,13 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:legado_ios/models/book.dart';
+import 'package:legado_ios/models/book_chapter.dart';
+import 'package:legado_ios/providers/cache_provider.dart';
+import 'package:legado_ios/repositories/chapter_repository.dart';
+import 'package:legado_ios/utils/routes/book_routes.dart';
+import 'package:legado_ios/utils/routes/route_constants.dart';
 import 'package:legado_ios/models/bookmark.dart';
 import 'package:legado_ios/models/read_config.dart';
 import 'package:legado_ios/models/reading_stats.dart';
@@ -530,8 +536,107 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('在线书下载打开当前书缓存详情，返回时保留章节且不自动下载', (tester) async {
+    final online = book.copyWith(
+      name: '换源后的书',
+      bookUrl: 'https://example.invalid/book',
+      origin: 'https://example.invalid',
+      tocUrl: 'https://example.invalid/toc',
+    );
+    final chapters = [
+      for (var i = 0; i < 3; i++)
+        BookChapter(
+          bookUrl: online.bookUrl,
+          url: '/$i',
+          title: '在线章节$i',
+          index: i,
+        ),
+    ];
+    await tester.runAsync(() async {
+      await BookRepository(
+        databaseService: dbService,
+      ).insertOrUpdateBook(online);
+      await ChapterRepository(
+        databaseService: dbService,
+      ).insertOrUpdateChapters(chapters);
+      await provider.beforeSourceChange();
+      await provider.prepareSource(online, chapters, '在线样本正文。');
+      await provider.activatePreparedSource(online);
+    });
+    final cache = CacheProvider(databaseService: dbService);
+    addTearDown(cache.dispose);
+    final router = GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (_, _) => Scaffold(
+            body: ReaderMenuWidget(
+              onClose: () {},
+              onShowChapterList: () {},
+              onConfigChanged: (_) {},
+              onAddBookmark: () {},
+              onSourceLogin: () async {},
+            ),
+          ),
+        ),
+        ...getBookRoutes().whereType<GoRoute>().where(
+          (route) => route.path == AppRouter.cacheDetail,
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: provider),
+          ChangeNotifierProvider.value(value: cache),
+        ],
+        child: MaterialApp.router(
+          theme: ThemeData(platform: TargetPlatform.iOS),
+          routerConfig: router,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('下载').hitTestable(), findsOneWidget);
+    final pageBefore = provider.currentPageIndex;
+    await tester.tap(find.text('下载'));
+    await tester.pumpAndSettle();
+    expect(find.text('下载本章'), findsOneWidget);
+    await tester.tap(find.byTooltip('缓存详情'));
+    await tester.pump();
+    // 章节名在阅读菜单中也存在。等待详情页独有的操作按钮，期间让
+    // SQLite 和文件系统在真实事件循环中完成，再推进路由动画。
+    final actions = find.byTooltip('更多缓存详情操作').hitTestable();
+    for (var i = 0; i < 30 && actions.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(actions, findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('缓存详情'), findsOneWidget);
+    expect(find.text('在线章节1'), findsOneWidget);
+    await tester.tap(find.byTooltip('更多缓存详情操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('缓存未读'), findsOneWidget);
+    router.pop();
+    await tester.pumpAndSettle();
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('下载').hitTestable(), findsOneWidget);
+    expect(provider.currentChapterIndex, 1);
+    expect(provider.currentPageIndex, pageBefore);
+    expect(provider.currentBook?.bookUrl, online.bookUrl);
+    expect(cache.tasks, isEmpty);
+  });
+
   testWidgets('阅读器章节切换、翻页动画和朗读控件有效', (tester) async {
     await pumpReaderMenu(tester);
+    expect(find.text('下载'), findsNothing);
 
     expect(provider.currentChapterIndex, 1);
 

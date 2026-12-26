@@ -367,7 +367,7 @@ class BookSourceProvider extends ChangeNotifier {
 
   /// 按分组获取书源
   List<BookSource> getSourcesByGroup(String? group) {
-    if (group == null || group.isEmpty) {
+    if (group == null || group.trim().isEmpty) {
       return sources
           .where((source) => sourceGroupNames(source.bookSourceGroup).isEmpty)
           .toList();

@@ -532,7 +532,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
     try {
       final revision = BookSourceChangeNotifier.instance.revision;
       final sources = await _searchProvider.getAvailableSearchSources();
-      if (!mounted) return;
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
       final options = await showModalBottomSheet<BookSearchOptions>(
         context: context,
         useSafeArea: true,

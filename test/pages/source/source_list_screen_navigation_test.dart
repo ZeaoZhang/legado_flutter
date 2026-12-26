@@ -130,6 +130,90 @@ void main() {
     expect(find.text('书源编辑入口'), findsOneWidget);
   });
 
+  testWidgets('千组窄屏按需构建，键盘下可查找、恢复、取消和选全部', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final data = _FakeBookSourceProvider([
+      for (var i = 0; i < 1000; i++)
+        BookSource(
+          bookSourceUrl: 'https://example.invalid/$i',
+          bookSourceName: '站点$i',
+          bookSourceGroup: 'Group$i',
+        ),
+    ]);
+    addTearDown(data.dispose);
+    await _pumpSourceList(tester, data);
+    final open = find.text('分组').hitTestable();
+    expect(open, findsOneWidget);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(find.text('Group999', skipOffstage: false), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Group1'), findsOneWidget);
+    final field = find.byKey(const ValueKey('group-picker-search'));
+    await tester.enterText(field, '不存在');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的分组').hitTestable(), findsOneWidget);
+    await tester.enterText(field, '');
+    await tester.pumpAndSettle();
+    expect(find.text('Group0').hitTestable(), findsOneWidget);
+    await tester.enterText(field, ' grOUP999 ');
+    await tester.pumpAndSettle();
+    final row = find.widgetWithText(ListTile, 'Group999');
+    expect(tester.getSize(row).height, greaterThanOrEqualTo(44));
+    expect(tester.getBottomRight(row).dy, lessThanOrEqualTo(308));
+    await tester.tap(row);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(_sourceNameInList('站点999'), findsOneWidget);
+    expect(_sourceNameInList('站点0'), findsNothing);
+    final activeGroup = find.text('分组：Group999').hitTestable();
+    await tester.tap(activeGroup);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, 'Group1');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('关闭分组筛选'));
+    await tester.pumpAndSettle();
+    expect(activeGroup, findsOneWidget);
+    await tester.tap(activeGroup);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, '全部书源').hitTestable());
+    await tester.pumpAndSettle();
+    expect(_sourceNameInList('站点0'), findsOneWidget);
+    expect(find.text('分组：Group999'), findsNothing);
+  });
+
+  testWidgets('书源分组按独立名称筛选，兼容中英文逗号和大小写', (tester) async {
+    final uiProvider = _FakeBookSourceProvider([
+      for (final (name, groups) in [
+        ('甲站', '推荐, SciFi'),
+        ('乙站', ' scifi，收藏，'),
+        ('丙站', 'SciFiPlus'),
+      ])
+        BookSource(
+          bookSourceName: name,
+          bookSourceUrl: 'https://example.invalid/$name',
+          bookSourceGroup: groups,
+        ),
+    ]);
+    addTearDown(uiProvider.dispose);
+    await _pumpSourceList(tester, uiProvider);
+    await tester.tap(find.text('分组'));
+    await tester.pumpAndSettle();
+    expect(
+      uiProvider.getAllGroups(),
+      unorderedEquals(['推荐', 'SciFi', '收藏', 'SciFiPlus']),
+    );
+    await tester.tap(find.widgetWithText(ListTile, 'SciFi'));
+    await tester.pumpAndSettle();
+    expect(_sourceNameInList('甲站'), findsOneWidget);
+    expect(_sourceNameInList('乙站'), findsOneWidget);
+    expect(_sourceNameInList('丙站'), findsNothing);
+  });
+
   testWidgets('按名称、URL、备注搜索，批量全选只禁用组合筛选命中项', (tester) async {
     final byUrl = BookSource(
       bookSourceName: '地址命中',

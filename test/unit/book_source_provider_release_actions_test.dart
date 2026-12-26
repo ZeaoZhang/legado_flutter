@@ -123,6 +123,7 @@ void main() {
     expect(provider.getAllGroups(), isEmpty);
     await provider.addSources([source]);
     expect(provider.getAllGroups(), ['Alpha', 'Beta']);
+    expect(provider.getSourcesByGroup('   '), isEmpty);
     await provider.updateSource(source.copyWith(bookSourceGroup: 'Gamma'));
     expect(provider.getAllGroups(), ['Gamma']);
     await dbService.updateBookSource(source);
@@ -132,6 +133,18 @@ void main() {
     expect(provider.getAllGroups(), isEmpty);
     await provider.addSource(source);
     expect(provider.getAllGroups(), ['Alpha', 'Beta']);
+  });
+
+  test('空白分组查询只返回未分组书源', () async {
+    await provider.addSources([
+      BookSource(bookSourceUrl: 'https://one.example', bookSourceName: '未分组'),
+      BookSource(
+        bookSourceUrl: 'https://two.example',
+        bookSourceName: '有分组',
+        bookSourceGroup: '推荐',
+      ),
+    ]);
+    expect(provider.getSourcesByGroup('  ').single.bookSourceName, '未分组');
   });
 
   test('批量启用、批量禁用和批量删除路径有效', () async {

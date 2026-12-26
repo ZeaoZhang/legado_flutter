@@ -17,6 +17,7 @@ class RssSearchProvider extends ChangeNotifier {
   // 搜索状态
   List<RssArticle> _searchResults = [];
   bool _isSearching = false;
+  int _generation = 0;
   String? _error;
   String _currentKeyword = '';
   RssSearchOptions _currentSearchOptions = const RssSearchOptions.all();
@@ -67,6 +68,7 @@ class RssSearchProvider extends ChangeNotifier {
     String keyword, {
     required RssSearchOptions options,
   }) async {
+    final generation = ++_generation;
     final trimmedKeyword = keyword.trim();
 
     // 关键词至少 2 个字符
@@ -81,6 +83,7 @@ class RssSearchProvider extends ChangeNotifier {
     }
 
     _isSearching = true;
+    _searchResults = [];
     _error = null;
     _currentKeyword = trimmedKeyword;
     _currentSearchOptions = options;
@@ -134,6 +137,7 @@ class RssSearchProvider extends ChangeNotifier {
           break;
       }
 
+      if (generation != _generation) return;
       _searchResults = results;
 
       // 添加到搜索历史
@@ -145,20 +149,31 @@ class RssSearchProvider extends ChangeNotifier {
         '结果: ${results.length} 篇文章',
       );
     } catch (e, stackTrace) {
+      if (generation != _generation) return;
       AppLogger.instance.error('[RssSearch] 搜索失败', e, stackTrace);
       _error = '搜索失败: $e';
     } finally {
-      _isSearching = false;
-      notifyListeners();
+      if (generation == _generation) {
+        _isSearching = false;
+        notifyListeners();
+      }
     }
   }
 
   /// 清除搜索结果
   void clearSearchResults() {
+    _generation++;
+    _isSearching = false;
     _searchResults = [];
     _currentKeyword = '';
     _error = null;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    super.dispose();
   }
 
   /// 清除错误

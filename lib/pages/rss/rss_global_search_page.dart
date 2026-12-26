@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -35,6 +37,7 @@ class RssGlobalSearchPage extends StatefulWidget {
 
 class _RssGlobalSearchPageState extends State<RssGlobalSearchPage> {
   final TextEditingController _searchController = TextEditingController();
+  Timer? _debounce;
 
   // 当前搜索选项
   late RssSearchOptions _searchOptions;
@@ -48,29 +51,17 @@ class _RssGlobalSearchPageState extends State<RssGlobalSearchPage> {
     _searchOptions = widget.initialOptions ?? const RssSearchOptions.all();
 
     // 避免打开页面时展示上次搜索的错误/结果
-    if (widget.initialKeyword == null ||
-        widget.initialKeyword!.trim().isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          context.read<RssSearchProvider>().clearSearchResults();
-        }
-      });
-    }
-
-    // 加载可用分组
+    final keyword = widget.initialKeyword?.trim() ?? '';
+    _searchController.text = keyword;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _performSearch(keyword);
+    });
     _loadAvailableGroups();
-
-    // 如果有初始关键词，设置并搜索
-    if (widget.initialKeyword != null && widget.initialKeyword!.isNotEmpty) {
-      _searchController.text = widget.initialKeyword!;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _performSearch(widget.initialKeyword!);
-      });
-    }
   }
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -88,8 +79,21 @@ class _RssGlobalSearchPageState extends State<RssGlobalSearchPage> {
 
   /// 执行搜索
   Future<void> _performSearch(String query) async {
+    _debounce?.cancel();
     final provider = context.read<RssSearchProvider>();
     await provider.searchArticlesWithOptions(query, options: _searchOptions);
+  }
+
+  void _onQueryChanged(String value) {
+    _debounce?.cancel();
+    if (value.trim().length >= 2) {
+      _debounce = Timer(
+        const Duration(milliseconds: 500),
+        () => _performSearch(value),
+      );
+    }
+    context.read<RssSearchProvider>().clearSearchResults();
+    setState(() {});
   }
 
   /// 显示搜索范围选择菜单
@@ -343,6 +347,7 @@ class _RssGlobalSearchPageState extends State<RssGlobalSearchPage> {
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         slivers: [
           // iOS 风格导航栏
           CupertinoSliverNavigationBar(
@@ -456,7 +461,7 @@ class _RssGlobalSearchPageState extends State<RssGlobalSearchPage> {
       ),
       child: CupertinoTextField(
         controller: _searchController,
-        placeholder: '搜索标题、内容...',
+        placeholder: '搜索标题、摘要',
         placeholderStyle: TextStyle(color: theme.colorScheme.onSurfaceVariant),
         prefix: Padding(
           padding: const EdgeInsets.only(left: 12),
@@ -471,8 +476,7 @@ class _RssGlobalSearchPageState extends State<RssGlobalSearchPage> {
                 padding: const EdgeInsets.only(right: 8),
                 onPressed: () {
                   _searchController.clear();
-                  context.read<RssSearchProvider>().clearSearchResults();
-                  setState(() {});
+                  _onQueryChanged('');
                 },
                 child: Icon(
                   CupertinoIcons.clear_circled_solid,
@@ -485,18 +489,7 @@ class _RssGlobalSearchPageState extends State<RssGlobalSearchPage> {
         decoration: null,
         style: theme.textTheme.bodyLarge,
         autofocus: true,
-        onChanged: (value) {
-          // 触发重建以刷新清除按钮显示状态
-          setState(() {});
-
-          // 防抖：延迟 500ms 后搜索
-          Future.delayed(const Duration(milliseconds: 500), () {
-            if (!mounted) return;
-            if (_searchController.text == value) {
-              _performSearch(value);
-            }
-          });
-        },
+        onChanged: _onQueryChanged,
         onSubmitted: _performSearch,
       ),
     );
@@ -509,7 +502,7 @@ class _RssGlobalSearchPageState extends State<RssGlobalSearchPage> {
     return Consumer<RssSearchProvider>(
       builder: (context, provider, child) {
         // 搜索中
-        if (provider.isSearching) {
+        if (provider.isSearching || (_debounce?.isActive ?? false)) {
           return const SliverFillRemaining(
             child: Center(child: CupertinoActivityIndicator()),
           );
@@ -625,29 +618,19 @@ class _RssGlobalSearchPageState extends State<RssGlobalSearchPage> {
         }
 
         // 搜索结果列表
-        return SliverToBoxAdapter(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // 结果统计
-              _buildResultHeader(provider.searchResults.length),
-              // 结果列表
-              ListView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                itemCount: provider.searchResults.length,
-                itemBuilder: (context, index) {
-                  final article = provider.searchResults[index];
-                  return _buildArticleItem(article, sourceMap);
-                },
+        final results = provider.searchResults;
+        return SliverMainAxisGroup(
+          slivers: [
+            SliverToBoxAdapter(child: _buildResultHeader(results.length)),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 40),
+              sliver: SliverList.builder(
+                itemCount: results.length,
+                itemBuilder: (_, index) =>
+                    _buildArticleItem(results[index], sourceMap),
               ),
-              const SizedBox(height: 32),
-            ],
-          ),
+            ),
+          ],
         );
       },
     );
@@ -789,6 +772,7 @@ class _RssGlobalSearchPageState extends State<RssGlobalSearchPage> {
   }
 
   Future<void> _openArticle(RssArticle article, RssSource? source) async {
+    FocusScope.of(context).unfocus();
     if (source != null) {
       context.goToRssArticleReader(source: source, article: article);
     } else {

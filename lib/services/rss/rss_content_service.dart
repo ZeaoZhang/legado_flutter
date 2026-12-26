@@ -208,6 +208,10 @@ class RssContentService {
       }
     }
 
+    // 已有短正文时，摘要不是新抓取的内容。返回空让阅读器保留原文，
+    // 避免 ensureArticleContent 把摘要写回缓存覆盖它。
+    if (article.content?.trim().isNotEmpty == true) return null;
+
     // 4. 最后兜底：使用 RSS 摘要而不是直接回退广告页
     final summaryFallback = article.description?.trim();
     if (summaryFallback != null && summaryFallback.isNotEmpty) {

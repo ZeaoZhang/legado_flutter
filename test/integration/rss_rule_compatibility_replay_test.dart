@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/parser.dart' as html;
 import 'package:legado_ios/apis/network/network_str_response.dart';
+import 'package:legado_ios/models/rss_article.dart';
 import 'package:legado_ios/models/rss_source.dart';
 import 'package:legado_ios/models/rss_source_compat.dart';
 import 'package:legado_ios/services/network/adaptive_fetcher.dart';
@@ -97,6 +98,33 @@ class _ArticleReplay implements AdaptiveFetcher {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('RSS 网页无正文时不把摘要当作抓取成功覆盖已有短正文', () async {
+    const source = RssSource(sourceUrl: _base, contentRenderMode: 2);
+    const summaryOnly = RssArticle(
+      origin: _base,
+      link: '$_base/news/7',
+      description: '渡口散记第7期',
+    );
+    final article = summaryOnly.copyWith(content: '<p>订阅正文第7期。</p>');
+    final service = RssContentService(
+      fetcher: _ArticleReplay({
+        article.link: _response(article.link, '<html><body>导航</body></html>'),
+      }),
+    );
+    expect(
+      await service.ensureArticleContent(
+        article: article,
+        source: source,
+        cacheResult: false,
+      ),
+      isNull,
+    );
+    expect(
+      await service.fetchContent(article: summaryOnly, source: source),
+      summaryOnly.description,
+    );
+  });
 
   test('RSS category discovery rejects a semantic failure with HTTP 200', () async {
     final response = NetworkStrResponse.withAntiBotError(

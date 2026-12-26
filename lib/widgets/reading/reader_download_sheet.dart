@@ -6,6 +6,7 @@ import 'package:legado_ios/pages/reader/widgets/reader_menu/reader_panel_theme.d
 import 'package:legado_ios/providers/cache_provider.dart';
 import 'package:legado_ios/providers/reader_provider.dart';
 import 'package:legado_ios/ui/theme/reader_chrome_palette.dart';
+import 'package:legado_ios/utils/navigation_extensions.dart';
 import 'package:provider/provider.dart';
 
 Future<void> showReaderDownloads(
@@ -27,7 +28,7 @@ Future<void> showReaderDownloads(
       .take(current)
       .where((chapter) => !chapter.isVolume)
       .length;
-  await showModalBottomSheet<void>(
+  final showDetails = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -46,6 +47,9 @@ Future<void> showReaderDownloads(
       ),
     ),
   );
+  if (showDetails == true && context.mounted) {
+    context.goToCacheDetail(book.copyWith(durChapterIndex: current));
+  }
 }
 
 class _DownloadSheet extends StatefulWidget {
@@ -120,6 +124,11 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                     header: true,
                     child: Text('离线下载', style: theme.textTheme.titleLarge),
                   ),
+                ),
+                IconButton(
+                  tooltip: '缓存详情',
+                  onPressed: () => Navigator.pop(context, true),
+                  icon: const Icon(CupertinoIcons.list_bullet),
                 ),
                 IconButton(
                   tooltip: '关闭下载面板',

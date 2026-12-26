@@ -260,6 +260,34 @@ void main() {
     },
   );
 
+  testWidgets('逛分类按组名精确合并，保留多组书源', (tester) async {
+    final sources = [
+      for (final (name, group) in [
+        ('一站', '推荐,SciFi'),
+        ('二站', '新书， scifi'),
+        ('三站', 'SciFiPlus'),
+      ])
+        BookSource(
+          bookSourceName: name,
+          bookSourceUrl: 'https://example.invalid/$name',
+          bookSourceGroup: group,
+          exploreUrl: '/explore',
+        ),
+    ];
+    await _pumpExplore(tester, imported: sources, discoverable: sources);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'SciFi'));
+    await tester.pumpAndSettle();
+    expect(find.text('一站'), findsOneWidget);
+    expect(find.text('二站'), findsOneWidget);
+    expect(find.text('三站'), findsNothing);
+    expect(find.widgetWithText(ChoiceChip, '新书'), findsOneWidget);
+    expect(
+      tester.getCenter(find.widgetWithText(ChoiceChip, '推荐')).dx,
+      lessThan(tester.getCenter(find.widgetWithText(ChoiceChip, 'SciFi')).dx),
+      reason: '点击后分组不应跳到首位',
+    );
+  });
+
   testWidgets('窄屏大字可搜索超长分组，取消保留筛选，全部恢复所有来源', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 640));
     addTearDown(() => tester.binding.setSurfaceSize(null));
