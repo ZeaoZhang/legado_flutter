@@ -37,6 +37,10 @@ CacheTask _$CacheTaskFromJson(Map<String, dynamic> json) => CacheTask(
   chapterIndexes: (json['chapterIndexes'] as List<dynamic>)
       .map((e) => (e as num).toInt())
       .toList(),
+  chapterUrls: (json['chapterUrls'] as Map<String, dynamic>?)?.map(
+        (k, e) => MapEntry(int.parse(k), e as String),
+      ) ??
+      const {},
   completedIndexes: (json['completedIndexes'] as List<dynamic>?)
       ?.map((e) => (e as num).toInt())
       .toList(),
@@ -61,6 +65,7 @@ Map<String, dynamic> _$CacheTaskToJson(CacheTask instance) => <String, dynamic>{
   'bookUrl': instance.bookUrl,
   'bookName': instance.bookName,
   'chapterIndexes': instance.chapterIndexes,
+  'chapterUrls': instance.chapterUrls.map((k, e) => MapEntry(k.toString(), e)),
   'completedIndexes': instance.completedIndexes,
   'failedIndexes': instance.failedIndexes,
   'status': _$CacheTaskStatusEnumMap[instance.status]!,

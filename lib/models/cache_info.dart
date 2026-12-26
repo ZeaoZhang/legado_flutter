@@ -96,8 +96,11 @@ class CacheTask {
   /// 书籍名称
   final String bookName;
 
-  /// 待缓存的章节索引列表
+  /// 任务创建时的章节索引；目录变化后仍用它们记录本任务的进度。
   final List<int> chapterIndexes;
+
+  /// 原始索引对应的章节 URL。旧任务没有此信息时不能安全重试。
+  final Map<int, String> chapterUrls;
 
   /// 已完成的章节索引列表
   final List<int> completedIndexes;
@@ -125,6 +128,7 @@ class CacheTask {
     required this.bookUrl,
     required this.bookName,
     required this.chapterIndexes,
+    this.chapterUrls = const {},
     List<int>? completedIndexes,
     List<int>? failedIndexes,
     this.status = CacheTaskStatus.pending,
@@ -158,6 +162,7 @@ class CacheTask {
       bookUrl: bookUrl ?? this.bookUrl,
       bookName: bookName ?? this.bookName,
       chapterIndexes: chapterIndexes ?? this.chapterIndexes,
+      chapterUrls: chapterUrls,
       completedIndexes: completedIndexes ?? this.completedIndexes,
       failedIndexes: failedIndexes ?? this.failedIndexes,
       status: status ?? this.status,
@@ -166,6 +171,11 @@ class CacheTask {
       completedTime: completedTime ?? this.completedTime,
       error: error ?? this.error,
     );
+  }
+
+  Iterable<int> get unfinishedIndexes {
+    final completed = completedIndexes.toSet();
+    return chapterIndexes.where((index) => !completed.contains(index));
   }
 
   /// 总章节数

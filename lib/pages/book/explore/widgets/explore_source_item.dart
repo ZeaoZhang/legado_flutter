@@ -60,13 +60,25 @@ class ExploreSourceItem extends StatelessWidget {
                       children: [
                         Text(
                           source.bookSourceName,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleMedium,
                         ),
                         const SizedBox(height: 4),
                         if (status.isNotEmpty)
-                          Text(status, style: metadataStyle),
+                          Text(
+                            status,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: metadataStyle,
+                          ),
                         if (group != null && group.isNotEmpty)
-                          Text(group, style: metadataStyle),
+                          Text(
+                            group,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: metadataStyle,
+                          ),
                       ],
                     ),
                   ),

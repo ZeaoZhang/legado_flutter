@@ -114,6 +114,26 @@ void main() {
     expect(await dbService.getAllBookSources(), isEmpty);
   });
 
+  test('分组列表跟随增删、改组与数据库重载更新，合并大小写不同的名称', () async {
+    final source = BookSource(
+      bookSourceUrl: 'https://groups.example',
+      bookSourceName: '多分组',
+      bookSourceGroup: 'Alpha，alpha, Beta',
+    );
+    expect(provider.getAllGroups(), isEmpty);
+    await provider.addSources([source]);
+    expect(provider.getAllGroups(), ['Alpha', 'Beta']);
+    await provider.updateSource(source.copyWith(bookSourceGroup: 'Gamma'));
+    expect(provider.getAllGroups(), ['Gamma']);
+    await dbService.updateBookSource(source);
+    await provider.loadSources();
+    expect(provider.getAllGroups(), ['Alpha', 'Beta']);
+    await provider.removeSource(source.bookSourceUrl);
+    expect(provider.getAllGroups(), isEmpty);
+    await provider.addSource(source);
+    expect(provider.getAllGroups(), ['Alpha', 'Beta']);
+  });
+
   test('批量启用、批量禁用和批量删除路径有效', () async {
     await provider.addSources([
       BookSource(

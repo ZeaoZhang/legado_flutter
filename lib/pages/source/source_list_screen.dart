@@ -7,6 +7,8 @@ import 'package:legado_ios/apis/source/book_source_validation_service.dart';
 import 'package:provider/provider.dart';
 import 'package:legado_ios/providers/book_source_provider.dart';
 import 'package:legado_ios/models/book_source.dart';
+import 'package:legado_ios/utils/book_source_groups.dart';
+import 'package:legado_ios/widgets/common/book_source_group_picker.dart';
 import 'package:legado_ios/utils/app_router.dart';
 import 'package:legado_ios/pages/login/login_button_widget.dart';
 import 'package:legado_ios/services/login/source_credential_store.dart';
@@ -211,27 +213,16 @@ class _SourceListScreenState extends State<SourceListScreen> {
             onChanged: (value) => setState(() => _searchQuery = value),
           ),
           const SizedBox(height: 8),
-          // 统计信息
           Row(
             children: [
               Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  physics: const BouncingScrollPhysics(),
-                  child: Row(
-                    children: [
-                      _buildStatChip('全部 $totalCount', null),
-                      const SizedBox(width: 8),
-                      _buildStatChip('已启用 $enabledCount', 'enabled'),
-                      const SizedBox(width: 8),
-                      _buildStatChip('已禁用 $disabledCount', 'disabled'),
-                      const SizedBox(width: 8),
-                      ActionChip(
-                        label: const Text('分组'),
-                        onPressed: () => _showGroupFilter(context, provider),
-                      ),
-                    ],
-                  ),
+                child: Wrap(
+                  spacing: 8,
+                  children: [
+                    _buildStatChip('全部 $totalCount', null),
+                    _buildStatChip('已启用 $enabledCount', 'enabled'),
+                    _buildStatChip('已禁用 $disabledCount', 'disabled'),
+                  ],
                 ),
               ),
               const SizedBox(width: 8),
@@ -245,28 +236,35 @@ class _SourceListScreenState extends State<SourceListScreen> {
               ),
             ],
           ),
-          if (sources.isNotEmpty)
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: ActionChip(
-                label: Text(_evidenceFilter?.label ?? '证据状态：全部'),
-                onPressed: _showEvidenceFilters,
-              ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Wrap(
+              spacing: 8,
+              children: [
+                if (_selectedGroup == null)
+                  ActionChip(
+                    label: const Text('分组'),
+                    onPressed: () => _showGroupFilter(context, provider),
+                  )
+                else
+                  InputChip(
+                    label: Text(
+                      '分组：$_selectedGroup',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onPressed: () => _showGroupFilter(context, provider),
+                    deleteButtonTooltipMessage: '清除分组筛选',
+                    onDeleted: () => setState(() => _selectedGroup = null),
+                  ),
+                if (sources.isNotEmpty)
+                  ActionChip(
+                    label: Text(_evidenceFilter?.label ?? '证据状态：全部'),
+                    onPressed: _showEvidenceFilters,
+                  ),
+              ],
             ),
-          // 分组筛选（如果有选中分组）
-          if (_selectedGroup != null)
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: InputChip(
-                label: Text(
-                  '分组: $_selectedGroup',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                deleteButtonTooltipMessage: '清除分组筛选',
-                onDeleted: () => setState(() => _selectedGroup = null),
-              ),
-            ),
+          ),
         ],
       ),
     );
@@ -773,48 +771,17 @@ class _SourceListScreenState extends State<SourceListScreen> {
 
   // 显示分组筛选
   void _showGroupFilter(BuildContext context, BookSourceProvider provider) {
-    final groups = provider.getAllGroups();
-    showCupertinoModalPopup(
-      context: context,
-      builder: (context) => CupertinoActionSheet(
-        title: const Text('按分组筛选'),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () {
-              setState(() => _selectedGroup = null);
-              Navigator.pop(context);
-            },
-            child: Text(
-              '全部',
-              style: TextStyle(
-                fontWeight: _selectedGroup == null
-                    ? FontWeight.bold
-                    : FontWeight.normal,
-              ),
-            ),
-          ),
-          ...groups.map(
-            (group) => CupertinoActionSheetAction(
-              onPressed: () {
-                setState(() => _selectedGroup = group);
-                Navigator.pop(context);
-              },
-              child: Text(
-                group,
-                style: TextStyle(
-                  fontWeight: _selectedGroup == group
-                      ? FontWeight.bold
-                      : FontWeight.normal,
-                ),
-              ),
-            ),
-          ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-      ),
+    final sources = provider.sources;
+    final groups = BookSourceGroups();
+    for (final source in sources) {
+      groups.add(source.bookSourceGroup, source.bookSourceUrl);
+    }
+    showBookSourceGroupPicker(
+      context,
+      groups: groups,
+      total: sources.length,
+      selected: _selectedGroup,
+      onSelected: (value) => setState(() => _selectedGroup = value),
     );
   }
 

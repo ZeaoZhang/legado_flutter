@@ -430,10 +430,17 @@ class _InMemoryRssRepository extends RssRepository {
     String origin, {
     int? limit,
     int? offset,
+    String? sort,
   }) async {
     final start = offset ?? 0;
-    final matching = _articles.where((item) => item.origin == origin).toList()
-      ..sort((a, b) => b.order.compareTo(a.order));
+    final matching =
+        _articles
+            .where(
+              (item) =>
+                  item.origin == origin && (sort == null || item.sort == sort),
+            )
+            .toList()
+          ..sort((a, b) => b.order.compareTo(a.order));
     if (start >= matching.length) return <RssArticle>[];
     final end = limit == null
         ? matching.length

@@ -1,6 +1,8 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:legado_ios/models/book_source.dart';
+import 'package:legado_ios/utils/book_source_groups.dart';
+import 'package:legado_ios/widgets/common/book_source_group_picker.dart';
 import 'package:legado_ios/models/book_type.dart';
 import 'package:legado_ios/pages/book/explore/widgets/explore_source_item.dart';
 import 'package:legado_ios/providers/book_source_provider.dart';
@@ -29,6 +31,9 @@ class _ExplorePageState extends State<ExplorePage>
   bool _reloadQueued = false;
   bool _findSources = false;
   String? _categoryGroup;
+  List<BookSource>? _indexedSources;
+  late BookSourceGroups _categoryGroups;
+  late List<String> _categoryNames;
   int? _categoryType;
   static const _categoryTypes = {
     -1: '全部书源',
@@ -138,7 +143,12 @@ class _ExplorePageState extends State<ExplorePage>
 
   Widget _choice(String label, bool selected, VoidCallback action) {
     return ChoiceChip(
-      label: Text(label),
+      label: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * .65,
+        ),
+        child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
       selected: selected,
       materialTapTargetSize: MaterialTapTargetSize.padded,
       visualDensity: VisualDensity.standard,
@@ -152,7 +162,7 @@ class _ExplorePageState extends State<ExplorePage>
       child: OutlinedButton.icon(
         onPressed: action,
         icon: const Icon(CupertinoIcons.xmark, size: 14),
-        label: Text('清除$label'),
+        label: Text('清除$label', maxLines: 2, overflow: TextOverflow.ellipsis),
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(44, 44),
           foregroundColor: Theme.of(context).colorScheme.onSurface,
@@ -200,17 +210,26 @@ class _ExplorePageState extends State<ExplorePage>
   List<Widget> _buildCategories() {
     final provider = context.watch<ExploreProvider>();
     final allSources = provider.exploreSources;
-    final groups = <String>{?_categoryGroup};
-    for (final source in allSources) {
-      groups.addAll(_sourceGroups(source));
+    // Loads and searches replace the list. Category count updates reuse it.
+    if (!identical(_indexedSources, allSources)) {
+      _categoryGroups = BookSourceGroups();
+      for (final source in allSources) {
+        _categoryGroups.add(source.bookSourceGroup, source.bookSourceUrl);
+      }
+      _categoryNames = _categoryGroups.names;
+      _indexedSources = allSources;
     }
-    final sources = _categoryGroup == null && _categoryType == null
+    final groups = _categoryGroups;
+    final names = _categoryNames;
+    final selected = _categoryGroup;
+    final selectedUrls = selected == null ? null : groups.urls(selected);
+    final sources = selectedUrls == null && _categoryType == null
         ? allSources
         : allSources.where((source) {
             return (_categoryType == null ||
                     source.bookSourceType == _categoryType) &&
-                (_categoryGroup == null ||
-                    _sourceGroups(source).contains(_categoryGroup));
+                (selectedUrls == null ||
+                    selectedUrls.contains(source.bookSourceUrl));
           }).toList();
     return [
       if (_showFilters) SliverToBoxAdapter(child: _buildFilterPanel()),
@@ -240,20 +259,45 @@ class _ExplorePageState extends State<ExplorePage>
             ),
           ),
         ),
-      if (groups.isNotEmpty)
+      if (names.isNotEmpty)
         SliverToBoxAdapter(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
+          child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(
               children: [
-                for (final group in [null, ...groups])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: _choice(group ?? '全部', group == _categoryGroup, () {
-                      setState(() => _categoryGroup = group);
-                    }),
+                if (names.length > 3)
+                  IconButton(
+                    tooltip: '按分组筛选',
+                    icon: const Icon(CupertinoIcons.list_bullet),
+                    onPressed: () => showBookSourceGroupPicker(
+                      context,
+                      groups: groups,
+                      total: allSources.length,
+                      selected: selected,
+                      onSelected: (value) =>
+                          setState(() => _categoryGroup = value),
+                    ),
                   ),
+                Expanded(
+                  child: SizedBox(
+                    height: MediaQuery.textScalerOf(context).scale(20) + 32,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: names.length + 1,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (context, index) {
+                        final name = index == 0 ? null : names[index - 1];
+                        return Center(
+                          child: _choice(
+                            name ?? '全部',
+                            sameSourceGroup(selected, name),
+                            () => setState(() => _categoryGroup = name),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -357,16 +401,6 @@ class _ExplorePageState extends State<ExplorePage>
         ],
       ),
     );
-  }
-
-  Iterable<String> _sourceGroups(BookSource source) {
-    final group = source.bookSourceGroup;
-    return group == null
-        ? const []
-        : group
-              .split(',')
-              .map((name) => name.trim())
-              .where((name) => name.isNotEmpty);
   }
 
   Widget _buildCategoryList(

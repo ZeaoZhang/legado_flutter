@@ -17,7 +17,9 @@ class SortEntry {
   final String name;
   final String url;
 
-  const SortEntry({required this.name, required this.url});
+  final String? urlTemplate;
+
+  const SortEntry({required this.name, required this.url, this.urlTemplate});
 }
 
 /// 文章排序方式
@@ -103,6 +105,8 @@ class RssArticlesProvider extends ChangeNotifier {
   int _currentPage = 0;
   bool _hasMoreData = true;
   bool _isLoadingMore = false;
+  bool _loadMoreFailed = false;
+  bool get loadMoreFailed => _loadMoreFailed;
   Future<void>? _localReadTail;
   int _localReadGeneration = 0;
 
@@ -125,23 +129,15 @@ class RssArticlesProvider extends ChangeNotifier {
 
   /// 根据当前选中的分类筛选并排序文章
   List<RssArticle> get sortedAndFilteredArticles {
-    // 先筛选分类
-    List<RssArticle> filtered;
-    if (_currentSort == null || _sortEntries.length <= 1) {
-      filtered = articles;
-    } else {
-      filtered = _articles.where((a) => a.sort == _currentSort).toList();
-    }
-
-    // 再排序（在内存中进行，不影响数据库）
-    // 使用 pubDateTime（DateTime）而非 pubDate（String）进行正确的时间比较
+    // The local query filters before LIMIT, including categories whose
+    // first article falls beyond the first page of the combined feed.
     // Star time (not publication date) defines the repository's page order.
     // Sorting equal publication dates again can shuffle rows across reloads.
     if (_scope.kind == RssArticleListScopeKind.starred &&
         _sortType == ArticleSortType.timeDesc) {
-      return filtered;
+      return articles;
     }
-    final sorted = List<RssArticle>.from(filtered);
+    final sorted = List<RssArticle>.of(_articles);
     switch (_sortType) {
       case ArticleSortType.timeDesc:
         sorted.sort((a, b) {
@@ -296,6 +292,7 @@ class RssArticlesProvider extends ChangeNotifier {
     _lastResult = null;
     _isLoading = true;
     _currentPage = 0;
+    _loadMoreFailed = false;
     _hasMoreData = true;
     _isLoadingMore = false;
     _error = null;
@@ -320,7 +317,7 @@ class RssArticlesProvider extends ChangeNotifier {
           _source?.articleStyle ?? 0,
         );
         await _parseSortEntriesAsync();
-        await _detectPaginationTemplate();
+        _paginationUrlTemplate = _sortEntries.firstOrNull?.urlTemplate;
       } else {
         _source = null;
         _sortEntries = <SortEntry>[];
@@ -343,45 +340,6 @@ class RssArticlesProvider extends ChangeNotifier {
   Future<void> _loadSourceMap() async {
     final sources = await _repository.getAllSources();
     _sourceByUrl = {for (final source in sources) source.sourceUrl: source};
-  }
-
-  /// 检测分页模板
-  ///
-  /// 通过 RssSortUrlResolver 检测是否支持 WordPress/Typecho 风格分页
-  /// 根据当前分类 (_currentSort) 选择正确的模板
-  Future<void> _detectPaginationTemplate() async {
-    if (_source == null ||
-        _source!.singleUrl ||
-        _source!.sortUrl?.trim().isNotEmpty != true) {
-      _paginationUrlTemplate = null;
-      return;
-    }
-    try {
-      final entries = await RssSortUrlResolver.instance.resolve(_source!);
-      if (entries.isEmpty) {
-        _paginationUrlTemplate = null;
-        return;
-      }
-
-      // 根据当前分类选择对应的模板
-      final targetEntry = _currentSort == null
-          ? entries.first
-          : entries.firstWhere(
-              (e) => e.name == _currentSort,
-              orElse: () => entries.first,
-            );
-
-      _paginationUrlTemplate = targetEntry.isPaginated
-          ? targetEntry.urlTemplate
-          : null;
-      AppLogger.instance.debug(
-        '[RssArticlesProvider] Detected pagination template (sort=$_currentSort): $_paginationUrlTemplate',
-      );
-    } catch (e) {
-      AppLogger.instance.debug(
-        '[RssArticlesProvider] _detectPaginationTemplate failed: $e',
-      );
-    }
   }
 
   /// 重新从数据库读取文章
@@ -422,12 +380,15 @@ class RssArticlesProvider extends ChangeNotifier {
     );
     final generation = _localReadGeneration;
     _isLoadingMore = true;
+    _loadMoreFailed = false;
     notifyListeners();
 
     try {
       await _loadArticles(isLoadMore: true);
     } catch (e, stackTrace) {
-      // 静默处理加载更多错误，只记录日志
+      if (!_isDisposed && generation == _localReadGeneration) {
+        _loadMoreFailed = true;
+      }
       AppLogger.instance.debug(
         '[RssArticlesProvider] loadMoreArticles failed (silent): $e',
       );
@@ -460,9 +421,15 @@ class RssArticlesProvider extends ChangeNotifier {
         _source!,
       );
       _sortEntries = resolvedEntries
-          .map((e) => SortEntry(name: e.name, url: e.url))
+          .map(
+            (e) => SortEntry(
+              name: e.name,
+              url: e.url,
+              urlTemplate: e.isPaginated ? e.urlTemplate : null,
+            ),
+          )
           .toList();
-      _currentSort = _sortEntries.isNotEmpty ? _sortEntries.first.name : null;
+      _currentSort = null;
     } catch (e) {
       AppLogger.instance.debug(
         '[RssArticlesProvider] _parseSortEntriesAsync failed: $e',
@@ -475,29 +442,43 @@ class RssArticlesProvider extends ChangeNotifier {
   /// 选择分类
   ///
   /// 切换分类时重新检测分页模板，并处理网络分页模式
-  Future<void> selectSort(String sortName) async {
-    if (_currentSort == sortName) return;
+  Future<void> selectSort(String? sortName) async {
+    if (!_scope.isSource ||
+        _currentSort == sortName ||
+        _isLoading ||
+        _isRefreshing ||
+        _isLoadingNetworkPage ||
+        _isSelectionMode) {
+      return;
+    }
+    final entry = sortName == null
+        ? _sortEntries.firstOrNull
+        : _sortEntries.where((item) => item.name == sortName).firstOrNull;
+    if (sortName != null && entry == null) return;
     _currentSort = sortName;
-
-    // 重新检测分页模板（不同分类可能有不同的分页配置）
-    await _detectPaginationTemplate();
-
-    // 如果当前分类不支持分页但处于网络分页模式，退出该模式
-    if (_paginationUrlTemplate == null && _isNetworkPaginationMode) {
-      exitNetworkPaginationMode();
-      return;
-    }
-
-    // 如果处于网络分页模式，重新加载第1页
-    if (_isNetworkPaginationMode) {
-      _networkPageArticles = [];
-      _networkPage = 1;
-      notifyListeners();
-      await loadNetworkPage(1);
-      return;
-    }
-
+    _paginationUrlTemplate = entry?.urlTemplate;
+    final generation = ++_localReadGeneration;
+    _articles = [];
+    _currentPage = 0;
+    _isLoadingMore = false;
+    _loadMoreFailed = false;
+    _hasMoreData = true;
+    _isLoading = true;
+    _error = null;
+    _inlineError = null;
+    _lastResult = null;
+    _networkPageArticles = [];
+    _networkPage = 1;
+    if (_paginationUrlTemplate == null) _isNetworkPaginationMode = false;
     notifyListeners();
+    await reload();
+    if (_isDisposed || _localReadGeneration != generation) return;
+    _isLoading = false;
+    if (_isNetworkPaginationMode) {
+      await loadNetworkPage(1);
+    } else {
+      notifyListeners();
+    }
   }
 
   /// 触发网络刷新
@@ -553,9 +534,7 @@ class RssArticlesProvider extends ChangeNotifier {
           _currentRefreshTask?.isCancelled == true) {
         return;
       }
-      _inlineError = _articles.isEmpty
-          ? '刷新失败，请重试'
-          : '刷新失败，已保留当前文章';
+      _inlineError = _articles.isEmpty ? '刷新失败，请重试' : '刷新失败，已保留当前文章';
       AppLogger.instance.debug('[RssArticlesProvider] refresh failed: $e');
       AppLogger.instance.debug(stackTrace.toString());
     } finally {
@@ -892,6 +871,7 @@ class RssArticlesProvider extends ChangeNotifier {
         case RssArticleListScopeKind.source:
           items = await _repository.getLatestArticlesWithRead(
             scope.source!.sourceUrl,
+            sort: _currentSort,
             limit: limit,
             offset: offset,
           );
@@ -921,6 +901,7 @@ class RssArticlesProvider extends ChangeNotifier {
           scope != _scope) {
         return;
       }
+      _loadMoreFailed = false;
       if (isLoadMore) {
         _articles.addAll(items);
       } else {
@@ -1008,7 +989,10 @@ class RssArticlesProvider extends ChangeNotifier {
         urlTemplate: _paginationUrlTemplate!,
         baseUrl: _source!.sourceUrl,
         page: page,
-        sortName: _currentSort ?? _source!.sourceName,
+        sortName:
+            _currentSort ??
+            _sortEntries.firstOrNull?.name ??
+            _source!.sourceName,
       );
 
       if (articles != null) {

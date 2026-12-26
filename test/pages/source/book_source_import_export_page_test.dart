@@ -18,7 +18,9 @@ import 'package:provider/provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 void main() {
-  testWidgets('pasting a single clean source imports it directly', (tester) async {
+  testWidgets('pasting a single clean source imports it directly', (
+    tester,
+  ) async {
     final source = BookSource(
       bookSourceName: 'Clean source',
       bookSourceUrl: 'https://clean.example',
@@ -31,7 +33,9 @@ void main() {
     await tester.pumpWidget(
       MultiProvider(
         providers: [
-          ChangeNotifierProvider<BookSourceProvider>.value(value: sourceProvider),
+          ChangeNotifierProvider<BookSourceProvider>.value(
+            value: sourceProvider,
+          ),
           ChangeNotifierProvider<BookSourceImportExportProvider>.value(
             value: importProvider,
           ),
@@ -318,7 +322,11 @@ void main() {
       (index) => BookSource(
         bookSourceName: 'Test source #$index',
         bookSourceUrl: 'https://source-$index.example',
-        bookSourceGroup: index == 999 ? 'Excluded group' : 'Export group',
+        bookSourceGroup: switch (index) {
+          999 => 'Excluded group',
+          0 => 'Both， EXPORT group',
+          _ => 'Export group',
+        },
       ),
     );
     final sourceProvider = _StaticSourceProvider(

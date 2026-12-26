@@ -9,6 +9,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
 import 'package:legado_ios/models/book.dart';
+import 'package:legado_ios/models/book_type.dart';
+import 'package:legado_ios/widgets/reading/reader_download_sheet.dart';
 import 'package:legado_ios/models/reading/reader_typography_preset.dart';
 import 'package:legado_ios/pages/book/changesource/widgets/change_source_panel.dart';
 import 'package:legado_ios/pages/reader/widgets/reader_menu/reader_panel_theme.dart';
@@ -614,7 +616,22 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
           onTap: () => _toggleBottomPanel(_ReaderBottomPanel.changeSource),
         ),
     ];
+    final book = provider.currentBook;
     final secondary = [
+      if (book != null &&
+          book.origin.isNotEmpty &&
+          book.origin != BookType.localTag &&
+          BookType.isText(book.type) &&
+          _canChangeSource(book))
+        _QuickActionButton(
+          key: const ValueKey('reader-menu-action-download'),
+          icon: CupertinoIcons.arrow_down_circle,
+          label: '下载',
+          hint: '选择离线章节',
+          palette: palette,
+          secondary: true,
+          onTap: () => showReaderDownloads(context, provider),
+        ),
       _QuickActionButton(
         key: const ValueKey('reader-menu-action-read-aloud'),
         icon: CupertinoIcons.speaker_2,

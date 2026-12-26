@@ -114,67 +114,35 @@ class CacheProvider with ChangeNotifier {
   }
 
   /// 创建并开始缓存任务（缓存全部章节）
-  Future<CacheTask?> cacheAllChapters(Book book) async {
-    try {
-      final task = await _cacheService.cacheAllChapters(book);
-      await loadTasks();
-      _listenToTask(task.taskId);
-      return task;
-    } catch (e) {
-      _setError('创建缓存任务失败: $e');
-      return null;
-    }
-  }
+  Future<CacheTask?> cacheAllChapters(Book book) =>
+      _submitDownload(_cacheService.cacheAllChapters(book));
 
   /// 缓存未读章节
-  Future<CacheTask?> cacheUnreadChapters(Book book) async {
-    try {
-      final task = await _cacheService.cacheUnreadChapters(book);
-      await loadTasks();
-      _listenToTask(task.taskId);
-      return task;
-    } catch (e) {
-      _setError('创建缓存任务失败: $e');
-      return null;
-    }
-  }
+  Future<CacheTask?> cacheUnreadChapters(Book book) =>
+      _submitDownload(_cacheService.cacheUnreadChapters(book));
 
   /// 缓存指定章节范围
-  Future<CacheTask?> cacheChapterRange(
-    Book book,
-    int startIndex,
-    int endIndex,
-  ) async {
-    try {
-      final task = await _cacheService.cacheChapterRange(
-        book,
-        startIndex,
-        endIndex,
-      );
-      await loadTasks();
-      _listenToTask(task.taskId);
-      return task;
-    } catch (e) {
-      _setError('创建缓存任务失败: $e');
-      return null;
-    }
-  }
+  Future<CacheTask?> cacheChapterRange(Book book, int startIndex, int endIndex) =>
+      _submitDownload(_cacheService.cacheChapterRange(book, startIndex, endIndex));
 
   /// 缓存选定的章节
-  Future<CacheTask?> cacheSelectedChapters(
-    Book book,
-    List<int> selectedIndexes,
-  ) async {
+  Future<CacheTask?> cacheSelectedChapters(Book book, List<int> selectedIndexes) =>
+      _submitDownload(_cacheService.cacheSelectedChapters(book, selectedIndexes));
+
+  Future<CacheTask?> cacheChapterUrls(Book book, List<String> urls) =>
+      _submitDownload(_cacheService.cacheChapterUrls(book, urls));
+
+  Future<CacheTask?> retryTask(CacheTask task) =>
+      _submitDownload(_cacheService.retryTask(task));
+
+  Future<CacheTask?> _submitDownload(Future<CacheTask> submission) async {
     try {
-      final task = await _cacheService.cacheSelectedChapters(
-        book,
-        selectedIndexes,
-      );
-      await loadTasks();
+      final task = await submission;
       _listenToTask(task.taskId);
+      await loadTasks();
       return task;
     } catch (e) {
-      _setError('创建缓存任务失败: $e');
+      _setError(e is StateError ? e.message : '创建缓存任务失败: $e');
       return null;
     }
   }
@@ -210,9 +178,9 @@ class CacheProvider with ChangeNotifier {
   /// 恢复任务
   Future<void> resumeTask(String taskId) async {
     try {
+      // Pausing leaves the original broadcast subscription active.
       await _cacheService.startCacheTask(taskId);
-      loadTasks();
-      _listenToTask(taskId);
+      await loadTasks();
     } catch (e) {
       _setError('恢复任务失败: $e');
     }

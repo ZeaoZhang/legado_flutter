@@ -106,7 +106,11 @@ class RssArticleListPaneState extends State<RssArticleListPane>
   }
 
   void _onScroll() {
-    if (_didTriggerLoadMore) return;
+    if (_didTriggerLoadMore ||
+        _provider.loadMoreFailed ||
+        _provider.isNetworkPaginationMode) {
+      return;
+    }
     if (!_scrollController.hasClients) return;
     final maxScroll = _scrollController.position.maxScrollExtent;
     final currentScroll = _scrollController.position.pixels;
@@ -139,6 +143,30 @@ class RssArticleListPaneState extends State<RssArticleListPane>
                   provider: provider,
                   onMenu: () => _showSourceMenu(context, provider),
                 ),
+              if (!provider.isSelectionMode && provider.sortEntries.length > 1)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      icon: const Icon(
+                        CupertinoIcons.line_horizontal_3_decrease_circle,
+                        size: 19,
+                      ),
+                      label: Text(
+                        provider.currentSort ?? '全部分类',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onPressed: provider.isLoading || provider.isRefreshing
+                          ? null
+                          : () => _chooseCategory(context, provider),
+                    ),
+                  ),
+                ),
               if ((articles.isNotEmpty
                       ? provider.inlineError ?? provider.error
                       : null)
@@ -155,7 +183,11 @@ class RssArticleListPaneState extends State<RssArticleListPane>
                       Expanded(
                         child: Semantics(
                           liveRegion: true,
-                          child: Text(message),
+                          child: Text(
+                            message,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                       TextButton(
@@ -192,8 +224,13 @@ class RssArticleListPaneState extends State<RssArticleListPane>
     List<RssArticle> articles,
   ) {
     final scheme = Theme.of(context).colorScheme;
-    if (provider.isLoading && provider.articles.isEmpty) {
-      return _buildSkeleton(context);
+    if (provider.isLoading && !provider.hasArticles) {
+      return Semantics(
+        label: '正在加载文章',
+        liveRegion: true,
+        excludeSemantics: true,
+        child: _buildSkeleton(context),
+      );
     }
     if (articles.isEmpty) {
       return _buildEmptyState(context, provider);
@@ -202,7 +239,7 @@ class RssArticleListPaneState extends State<RssArticleListPane>
     final sources = provider.sourceByUrl;
     final starredKeys = context.watch<RssStarProvider?>()?.starredKeys;
     return ListView.builder(
-      key: PageStorageKey(provider.scope),
+      key: PageStorageKey((provider.scope, provider.currentSort)),
       controller: _scrollController,
       itemCount: articles.length + 1,
       itemBuilder: (context, index) {
@@ -408,7 +445,15 @@ class RssArticleListPaneState extends State<RssArticleListPane>
         child: Center(child: CupertinoActivityIndicator()),
       );
     }
-    if (!provider.hasMoreData && provider.displayArticles.isNotEmpty) {
+    if (provider.loadMoreFailed) {
+      return Center(
+        child: TextButton(
+          onPressed: provider.isRefreshing ? null : provider.loadMoreArticles,
+          child: const Text('加载更多失败，点击重试'),
+        ),
+      );
+    }
+    if (!provider.hasMoreData) {
       return const Padding(
         padding: EdgeInsets.all(16),
         child: Center(
@@ -428,7 +473,14 @@ class RssArticleListPaneState extends State<RssArticleListPane>
     final error = localError ?? provider.inlineError;
     final refreshesSource = scope.supportsNetworkRefresh;
     final message =
-        error ?? (_hasNoUpdates(provider) ? '暂无更新' : _emptyMessage(scope));
+        error ??
+        (provider.isRefreshing
+            ? '正在刷新订阅'
+            : provider.currentSort != null
+            ? '此分类暂无文章'
+            : _hasNoUpdates(provider)
+            ? '暂无更新'
+            : _emptyMessage(scope));
 
     return Center(
       child: SingleChildScrollView(
@@ -444,18 +496,32 @@ class RssArticleListPaneState extends State<RssArticleListPane>
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
             const SizedBox(height: 12),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleMedium,
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                message,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
             ),
+            if (error == null &&
+                provider.currentSort != null &&
+                !provider.isRefreshing)
+              TextButton(
+                onPressed: () => provider.selectSort(null),
+                child: const Text('查看全部分类'),
+              ),
             if (error != null) ...[
               const SizedBox(height: 12),
               CupertinoButton.filled(
                 onPressed: provider.isRefreshing
                     ? null
                     : localError != null
-                    ? () => _initialize(scope: scope)
+                    ? provider.currentSort == null
+                          ? () => _initialize(scope: scope)
+                          : provider.reload
                     : refreshesSource
                     ? () => provider.refresh(force: true)
                     : provider.reload,
@@ -538,6 +604,34 @@ class RssArticleListPaneState extends State<RssArticleListPane>
     if (mounted && provider.scope.kind == RssArticleListScopeKind.starred) {
       await provider.reload();
     }
+  }
+
+  Future<void> _chooseCategory(
+    BuildContext context,
+    RssArticlesProvider provider,
+  ) async {
+    final names = <String?>[
+      null,
+      ...provider.sortEntries.map((entry) => entry.name).toSet(),
+    ];
+    final scope = provider.scope;
+    final result = await showRssActionSheet<int>(
+      context,
+      title: '文章分类',
+      children: [
+        for (var i = 0; i < names.length; i++)
+          RssSheetAction<int>(
+            value: i,
+            icon: i == 0
+                ? CupertinoIcons.square_grid_2x2
+                : CupertinoIcons.folder,
+            label: names[i] ?? '全部分类',
+            selected: provider.currentSort == names[i],
+          ),
+      ],
+    );
+    if (!mounted || result == null || provider.scope != scope) return;
+    await provider.selectSort(names[result]);
   }
 
   Future<void> _showSourceMenu(

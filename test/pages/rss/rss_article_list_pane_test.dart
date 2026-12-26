@@ -42,6 +42,28 @@ class _FailFirstSourceQueryRepository extends RssRepository {
   }
 }
 
+class _FailSecondPage extends RssRepository {
+  _FailSecondPage({required super.databaseService});
+  final offsets = <int>[];
+
+  @override
+  Future<List<RssArticle>> getLatestArticlesWithRead(
+    String origin, {
+    int? limit,
+    int? offset,
+    String? sort,
+  }) async {
+    offsets.add(offset ?? 0);
+    if (offsets.length == 2) throw StateError('Read interrupted');
+    return super.getLatestArticlesWithRead(
+      origin,
+      limit: limit,
+      offset: offset,
+      sort: sort,
+    );
+  }
+}
+
 class _GatedStarredRepository extends RssRepository {
   _GatedStarredRepository({required super.databaseService});
 
@@ -125,6 +147,93 @@ void main() {
       if (finder.evaluate().isNotEmpty) return;
     }
   }
+
+  testWidgets('多分类默认展示全部，选择分类能找到第 50 篇之后的文章并从空分类返回', (tester) async {
+    final source = mixedRssSources().first.copyWith(
+      singleUrl: false,
+      sortUrl:
+          '书评::https://alpha.example/a&&随笔::https://alpha.example/b&&新刊::https://alpha.example/c',
+    );
+    final repository = RssRepository(databaseService: dbService);
+    await tester.runAsync(() async {
+      await repository.updateSource(source);
+      await repository.insertOrUpdateArticles([
+        for (var i = 0; i < 56; i++)
+          rssTestArticle(
+            origin: source.sourceUrl,
+            link: 'https://alpha.example/$i',
+            title: i == 0 ? '唯一书评' : '随笔第$i篇',
+            sort: i == 0 ? '书评' : '随笔',
+            order: 100 + i,
+            pubDate: DateTime(
+              2026,
+              10,
+              1,
+            ).add(Duration(hours: i)).toIso8601String(),
+          ),
+      ]);
+    });
+    await tester.pumpWidget(
+      harness(
+        RssArticleListPane(
+          scope: RssArticleListScope.source(source),
+          repository: repository,
+          refreshInvoker: (url, {bool force = false}) async =>
+              throw StateError('离线'),
+        ),
+      ),
+    );
+    await pumpUntilFound(tester, find.text('随笔第55篇'));
+    expect(find.text('随笔第55篇'), findsOneWidget);
+    await tester.tap(find.text('全部分类'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('书评'));
+    await tester.pumpAndSettle();
+    await pumpUntilFound(tester, find.text('唯一书评'));
+    expect(find.text('唯一书评'), findsOneWidget);
+    expect(find.text('随笔第55篇'), findsNothing);
+    await tester.tap(find.byTooltip('刷新订阅'));
+    await tester.pump();
+    expect(find.text('刷新失败，已保留当前文章'), findsOneWidget);
+    await tester.tap(find.text('书评'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新刊'));
+    await tester.pumpAndSettle();
+    await pumpUntilFound(tester, find.text('此分类暂无文章'));
+    expect(find.text('刷新失败，已保留当前文章'), findsNothing);
+    await tester.tap(find.text('查看全部分类'));
+    await pumpUntilFound(tester, find.text('随笔第55篇'));
+    expect(find.text('随笔第55篇'), findsOneWidget);
+  });
+
+  test('分页失败保留首屏，重试沿用同一偏移量并重置失败状态', () async {
+    final source = mixedRssSources().first;
+    final repository = _FailSecondPage(databaseService: dbService);
+    await repository.insertOrUpdateArticles([
+      for (var i = 0; i < 55; i++)
+        rssTestArticle(
+          origin: source.sourceUrl,
+          link: 'https://alpha.example/$i',
+          title: '第$i篇',
+          order: i,
+        ),
+    ]);
+    final provider = RssArticlesProvider(repository: repository);
+    addTearDown(provider.dispose);
+    await provider.initialize(source);
+    final first = provider.articles;
+    await provider.loadMoreArticles();
+    expect(provider.loadMoreFailed, isTrue);
+    expect(provider.articles, first);
+    await provider.loadMoreArticles();
+    expect(repository.offsets, [0, 50, 50]);
+    expect(provider.loadMoreFailed, isFalse);
+    expect(
+      provider.articles.map((a) => a.key).toSet(),
+      hasLength(provider.articles.length),
+    );
+    expect(provider.articles.length, greaterThan(50));
+  });
 
   testWidgets('source scope pane shows source title and source-only controls', (
     tester,

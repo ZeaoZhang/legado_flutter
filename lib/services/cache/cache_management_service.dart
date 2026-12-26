@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:archive/archive_io.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:legado_ios/models/book.dart';
+import 'package:legado_ios/models/book_chapter.dart';
 import 'package:legado_ios/models/cache_info.dart';
 import 'package:legado_ios/repositories/book_repository.dart';
 import 'package:legado_ios/repositories/chapter_repository.dart';
@@ -54,6 +55,48 @@ class CacheManagementService {
     if (chapterIndexes.isEmpty) {
       throw ArgumentError('没有可缓存的章节，请先加载目录');
     }
+    final chapters = await _chapterRepository.getChaptersByBookUrl(
+      book.bookUrl,
+    );
+    final byIndex = {for (final chapter in chapters) chapter.index: chapter};
+    final selection = chapterIndexes.toSet().map(
+      (index) => byIndex[index] ?? (throw _rangeChanged()),
+    );
+    return _createTask(book, chapters, _bodyUrls(selection));
+  }
+
+  StateError _rangeChanged() => StateError('目录已变化或章节无法唯一识别，请重新选择范围。');
+
+  List<BookChapter> _resolve(
+    List<BookChapter> chapters,
+    Iterable<String?> urls,
+  ) {
+    final byUrl = <String, BookChapter?>{};
+    for (final chapter in chapters) {
+      if (chapter.isVolume || chapter.url.trim().isEmpty) continue;
+      byUrl[chapter.url] = byUrl.containsKey(chapter.url) ? null : chapter;
+    }
+    // Validate the entire selection before starting any worker. Removing a
+    // match also rejects duplicate targets in the original selection.
+    return [
+      for (final url in urls) byUrl.remove(url) ?? (throw _rangeChanged()),
+    ];
+  }
+
+  Iterable<String> _bodyUrls(Iterable<BookChapter> chapters) => chapters
+      .where((chapter) => !chapter.isVolume)
+      .map((chapter) => chapter.url);
+
+  CacheTask _createTask(
+    Book book,
+    List<BookChapter> chapters,
+    Iterable<String?> selection,
+  ) {
+    final urls = {
+      for (final chapter in _resolve(chapters, selection))
+        chapter.index: chapter.url,
+    };
+    if (urls.isEmpty) throw ArgumentError('没有可缓存的章节，请先加载目录');
     final taskId =
         '${DateTime.now().microsecondsSinceEpoch}-${_taskSequence++}';
 
@@ -61,7 +104,8 @@ class CacheManagementService {
       taskId: taskId,
       bookUrl: book.bookUrl,
       bookName: book.name,
-      chapterIndexes: List.unmodifiable(chapterIndexes.toSet()),
+      chapterIndexes: List.unmodifiable(urls.keys),
+      chapterUrls: Map.unmodifiable(urls),
       createTime: DateTime.now(),
     );
 
@@ -103,10 +147,7 @@ class CacheManagementService {
       if (!isCurrent()) return;
       if (book == null) throw StateError('书籍不存在');
 
-      final completed = task.completedIndexes.toSet();
-      final pending = task.chapterIndexes
-          .where((index) => !completed.contains(index))
-          .toList();
+      final pending = task.unfinishedIndexes.toList();
       if (pending.isNotEmpty) {
         final chapters = await _chapterRepository.getChaptersByBookUrl(
           task.bookUrl,
@@ -115,22 +156,24 @@ class CacheManagementService {
         final byIndex = {
           for (final chapter in chapters) chapter.index: chapter,
         };
+        final targets = _resolve(
+          chapters,
+          pending.map((i) => task.chapterUrls[i]),
+        );
         var cursor = 0;
         Future<void> download() async {
           while (isCurrent() && cursor < pending.length) {
+            final chapter = targets[cursor];
             final index = pending[cursor++];
-            final chapter = byIndex[index];
             var success = false;
             try {
-              if (chapter != null) {
-                success = await _cacheService.cacheChapter(
-                  book,
-                  chapter,
-                  forceRefresh: forceRefresh,
-                  nextChapterUrl: byIndex[index + 1]?.url,
-                  cancelToken: token,
-                );
-              }
+              success = await _cacheService.cacheChapter(
+                book,
+                chapter,
+                forceRefresh: forceRefresh,
+                nextChapterUrl: byIndex[chapter.index + 1]?.url,
+                cancelToken: token,
+              );
             } catch (_) {
               if (!isCurrent()) return;
               // A single chapter failure must not prevent the remaining downloads.
@@ -180,7 +223,7 @@ class CacheManagementService {
         taskId,
         _tasks[taskId]!.copyWith(
           status: CacheTaskStatus.failed,
-          error: e.toString(),
+          error: e is StateError ? e.message : e.toString(),
           completedTime: DateTime.now(),
         ),
       );
@@ -252,12 +295,7 @@ class CacheManagementService {
     final chapters = await _chapterRepository.getChaptersByBookUrl(
       book.bookUrl,
     );
-    final chapterIndexes = chapters.map((c) => c.index).toList();
-
-    final task = await createCacheTask(
-      book: book,
-      chapterIndexes: chapterIndexes,
-    );
+    final task = _createTask(book, chapters, _bodyUrls(chapters));
 
     unawaited(startCacheTask(task.taskId));
     return task;
@@ -268,14 +306,10 @@ class CacheManagementService {
     final chapters = await _chapterRepository.getChaptersByBookUrl(
       book.bookUrl,
     );
-    final chapterIndexes = chapters
-        .where((c) => c.index >= book.durChapterIndex)
-        .map((c) => c.index)
-        .toList();
-
-    final task = await createCacheTask(
-      book: book,
-      chapterIndexes: chapterIndexes,
+    final task = _createTask(
+      book,
+      chapters,
+      _bodyUrls(chapters.where((c) => c.index >= book.durChapterIndex)),
     );
 
     unawaited(startCacheTask(task.taskId));
@@ -300,6 +334,26 @@ class CacheManagementService {
 
     unawaited(startCacheTask(task.taskId));
     return task;
+  }
+
+  /// 按阅读器展示顺序选择正文，使用最新目录中的真实索引。
+  Future<CacheTask> cacheChapterUrls(Book book, Iterable<String?> urls) async {
+    final chapters = await _chapterRepository.getChaptersByBookUrl(
+      book.bookUrl,
+    );
+    final task = _createTask(book, chapters, urls);
+    unawaited(startCacheTask(task.taskId));
+    return task;
+  }
+
+  /// 只重试原任务中未完成的章节，不把旧索引当作新目录的位置。
+  Future<CacheTask> retryTask(CacheTask task) async {
+    final book = await _bookRepository.getBookByUrl(task.bookUrl);
+    if (book == null) throw StateError('书籍已不存在，无法重试缓存');
+    return cacheChapterUrls(
+      book,
+      task.unfinishedIndexes.map((i) => task.chapterUrls[i]),
+    );
   }
 
   /// 缓存选定的章节

@@ -80,10 +80,11 @@ class _ExploreResultPageState extends State<ExploreResultPage>
 
   void _onScroll() {
     if (!widget.isActive || !_scrollController.hasClients) return;
-    if (_scrollController.position.pixels >=
-        _scrollController.position.maxScrollExtent - 200) {
+    if (_scrollController.position.pixels > 0 &&
+        _scrollController.position.pixels >=
+            _scrollController.position.maxScrollExtent - 200) {
       final provider = context.read<ExploreProvider>();
-      if (provider.hasMore &&
+      if (provider.canAutoLoadMore &&
           provider.needsLoginException == null &&
           !provider.isLoadingMore &&
           provider.currentSource == widget.source &&
@@ -130,18 +131,18 @@ class _ExploreResultPageState extends State<ExploreResultPage>
               provider.currentSource == widget.source &&
               provider.currentRule == widget.rule;
 
-          if (!isCurrentRule || !widget.isActive) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          // 首次加载状态
-          if (provider.isLoading && provider.books.isEmpty) {
-            return const Center(child: CircularProgressIndicator());
+          if (!isCurrentRule ||
+              !widget.isActive ||
+              (provider.isLoading && provider.books.isEmpty)) {
+            return const Center(
+              child: CircularProgressIndicator(semanticsLabel: '正在加载书单'),
+            );
           }
 
           final verification = provider.needsLoginException;
           final tokenExpired = verification?.isTokenExpired ?? false;
-          final needsWebVerification = verification?.cookieKey == 'cf_clearance';
+          final needsWebVerification =
+              verification?.cookieKey == 'cf_clearance';
           final VoidCallback? onVerify = verification != null && !tokenExpired
               ? () => _verify(provider, verification)
               : null;
@@ -156,7 +157,9 @@ class _ExploreResultPageState extends State<ExploreResultPage>
               tokenExpired
                   ? verification!.userFriendlyMessage
                   : provider.errorMessage ?? '加载失败',
-              userFriendlyError: tokenExpired ? null : provider.userFriendlyError,
+              userFriendlyError: tokenExpired
+                  ? null
+                  : provider.userFriendlyError,
               onVerify: onVerify,
               verifyLabel: verifyLabel,
             );
@@ -170,9 +173,7 @@ class _ExploreResultPageState extends State<ExploreResultPage>
           // 书籍列表
           final results = RefreshIndicator(
             onRefresh: provider.refresh,
-            child: _isGridMode
-                ? _buildGridView(provider)
-                : _buildListView(provider),
+            child: _buildResults(provider),
           );
           if (verification == null) return results;
           return Column(
@@ -193,49 +194,91 @@ class _ExploreResultPageState extends State<ExploreResultPage>
           );
         },
       ),
-      floatingActionButton: _buildFloatingActionButtons(),
+      floatingActionButton:
+          context.select<ExploreProvider, bool>(
+            (provider) =>
+                widget.isActive &&
+                provider.currentRule == widget.rule &&
+                provider.books.isNotEmpty,
+          )
+          ? _buildFloatingActionButtons()
+          : null,
     );
   }
 
-  /// 构建网格视图
-  Widget _buildGridView(ExploreProvider provider) {
-    return LayoutBuilder(
-      builder: (context, constraints) => GridView.builder(
-        controller: _scrollController,
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
-        gridDelegate: BookCoverCard.gridDelegate(
-          context,
-          constraints.maxWidth - 40,
-          reserveStatus: true,
-        ),
-        itemCount: provider.books.length + (provider.isLoadingMore ? 1 : 0),
-        itemBuilder: (context, index) => _buildResultItem(provider, index),
-      ),
+  Widget _buildResults(ExploreProvider provider) {
+    final error = provider.needsLoginException == null
+        ? provider.errorMessage
+        : null;
+    final retry = error == null
+        ? null
+        : SliverToBoxAdapter(
+            child: Center(
+              child: Semantics(
+                liveRegion: true,
+                child: TextButton.icon(
+                  onPressed: provider.retryFailedPage,
+                  icon: const Icon(Icons.refresh),
+                  label: Text(
+                    '$error，点击重试',
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+          );
+    final children = SliverChildBuilderDelegate(
+      (_, index) => _buildResultItem(provider, index),
+      childCount: provider.books.length,
     );
-  }
-
-  /// 构建列表视图
-  Widget _buildListView(ExploreProvider provider) {
-    return ListView.builder(
+    return CustomScrollView(
       controller: _scrollController,
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 112),
-      itemCount: provider.books.length + (provider.isLoadingMore ? 1 : 0),
-      itemBuilder: (context, index) => _buildResultItem(provider, index),
+      slivers: [
+        if (retry != null && provider.refreshFailed) retry,
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          sliver: _isGridMode
+              ? SliverLayoutBuilder(
+                  builder: (context, constraints) => SliverGrid(
+                    delegate: children,
+                    gridDelegate: BookCoverCard.gridDelegate(
+                      context,
+                      constraints.crossAxisExtent,
+                      reserveStatus: true,
+                    ),
+                  ),
+                )
+              : SliverList(delegate: children),
+        ),
+        if (retry != null && !provider.refreshFailed) retry,
+        if (provider.needsLoginException == null)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+              child: Center(
+                child: provider.isLoadingMore
+                    ? const CircularProgressIndicator(semanticsLabel: '正在加载下一页')
+                    : error != null || provider.isLoading
+                    ? const SizedBox.shrink()
+                    : provider.hasMore
+                    ? TextButton(
+                        onPressed: provider.loadMore,
+                        child: const Text('加载更多'),
+                      )
+                    : Text(
+                        '已显示全部 ${provider.books.length} 本',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 
   Widget _buildResultItem(ExploreProvider provider, int index) {
-    if (index >= provider.books.length) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(16),
-          child: CircularProgressIndicator(),
-        ),
-      );
-    }
-
     final book = provider.books[index];
     return ExploreBookItem(
       book: book,
@@ -314,35 +357,38 @@ class _ExploreResultPageState extends State<ExploreResultPage>
     final theme = Theme.of(context);
 
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.search_off,
-            size: 64,
-            color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '暂无内容',
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.search_off,
+              size: 64,
+              color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '下拉刷新或点击重试',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+            const SizedBox(height: 16),
+            Text(
+              '暂无内容',
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
-          ),
-          const SizedBox(height: 24),
-          TextButton.icon(
-            onPressed: _loadData,
-            icon: const Icon(Icons.refresh),
-            label: const Text('重试'),
-          ),
-        ],
+            const SizedBox(height: 8),
+            Text(
+              '这个分类暂无书籍，可切换分类或重试',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 24),
+            TextButton.icon(
+              onPressed: _loadData,
+              icon: const Icon(Icons.refresh),
+              label: const Text('重试'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -376,6 +422,10 @@ class _ExploreResultPageState extends State<ExploreResultPage>
           mini: true,
           onPressed: () {
             if (!_scrollController.hasClients) return;
+            if (MediaQuery.disableAnimationsOf(context)) {
+              _scrollController.jumpTo(0);
+              return;
+            }
             _scrollController.animateTo(
               0,
               duration: const Duration(milliseconds: 300),

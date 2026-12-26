@@ -642,7 +642,10 @@ class _VideoFixtureRepository extends RssRepository {
     String origin, {
     int? limit,
     int? offset,
-  }) async => origin == article.origin ? [article] : [];
+    String? sort,
+  }) async => origin == article.origin && (sort == null || article.sort == sort)
+      ? [article]
+      : [];
 
   @override
   Future<void> markArticleAsRead({

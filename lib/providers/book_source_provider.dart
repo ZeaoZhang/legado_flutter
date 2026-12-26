@@ -7,6 +7,7 @@ import 'package:legado_ios/utils/logger.dart';
 import 'package:legado_ios/apis/source/book_source_import_export_service.dart';
 import 'package:legado_ios/apis/source/book_source_validation_service.dart';
 import 'package:legado_ios/models/book_source.dart';
+import 'package:legado_ios/utils/book_source_groups.dart';
 import 'package:legado_ios/services/book_source_change_notifier.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 
@@ -31,6 +32,7 @@ class BookSourceProvider extends ChangeNotifier {
   BookSourceProvider.forTest(this._databaseService, this._importExportService);
 
   List<BookSource> _sources = [];
+  List<String>? _groupNames;
   bool _isLoading = false;
   String? _error;
 
@@ -65,6 +67,7 @@ class BookSourceProvider extends ChangeNotifier {
     _setLoading(true);
     try {
       _sources = await _databaseService.getAllBookSources();
+      _groupNames = null;
       _error = null;
     } catch (e) {
       _error = e.toString();
@@ -83,6 +86,7 @@ class BookSourceProvider extends ChangeNotifier {
     try {
       await _databaseService.insertBookSource(source);
       _sources.add(source);
+      _groupNames = null;
       notifyListeners();
     } catch (e) {
       _error = e.toString();
@@ -97,6 +101,7 @@ class BookSourceProvider extends ChangeNotifier {
       for (final source in sources) {
         await _databaseService.insertBookSource(source);
         _sources.add(source);
+        _groupNames = null;
       }
       notifyListeners();
     } catch (e) {
@@ -111,6 +116,7 @@ class BookSourceProvider extends ChangeNotifier {
     try {
       await _databaseService.deleteBookSource(sourceUrl);
       _sources.removeWhere((source) => source.bookSourceUrl == sourceUrl);
+      _groupNames = null;
       notifyListeners();
     } catch (e) {
       _error = e.toString();
@@ -127,6 +133,9 @@ class BookSourceProvider extends ChangeNotifier {
         (s) => s.bookSourceUrl == source.bookSourceUrl,
       );
       if (index != -1) {
+        if (_sources[index].bookSourceGroup != source.bookSourceGroup) {
+          _groupNames = null;
+        }
         _sources[index] = source;
         notifyListeners();
       }
@@ -174,6 +183,7 @@ class BookSourceProvider extends ChangeNotifier {
 
   /// 排序书源
   void sortSources(String sortType) {
+    _groupNames = null; // First spelling wins when names differ only in case.
     switch (sortType) {
       case 'name':
         _sources.sort((a, b) => a.bookSourceName.compareTo(b.bookSourceName));
@@ -358,15 +368,11 @@ class BookSourceProvider extends ChangeNotifier {
   /// 按分组获取书源
   List<BookSource> getSourcesByGroup(String? group) {
     if (group == null || group.isEmpty) {
-      return _sources
-          .where(
-            (source) =>
-                source.bookSourceGroup == null ||
-                source.bookSourceGroup!.isEmpty,
-          )
+      return sources
+          .where((source) => sourceGroupNames(source.bookSourceGroup).isEmpty)
           .toList();
     }
-    return _sources.where((source) => source.bookSourceGroup == group).toList();
+    return searchSources('', group: group);
   }
 
   /// 搜索书源
@@ -375,7 +381,10 @@ class BookSourceProvider extends ChangeNotifier {
     if (keyword.isEmpty && group == null && enabled == null) return sources;
 
     return sources.where((source) {
-      if (group != null && source.bookSourceGroup != group) return false;
+      if (group != null &&
+          !belongsToSourceGroup(source.bookSourceGroup, group)) {
+        return false;
+      }
       if (enabled != null && source.enabled != enabled) return false;
       return keyword.isEmpty ||
           source.bookSourceName.toLowerCase().contains(keyword) ||
@@ -386,14 +395,15 @@ class BookSourceProvider extends ChangeNotifier {
 
   /// 获取所有分组
   List<String> getAllGroups() {
-    final groups = <String>{};
+    final cached = _groupNames;
+    if (cached != null) return cached;
+    final names = <String, String>{};
     for (final source in sources) {
-      if (source.bookSourceGroup != null &&
-          source.bookSourceGroup!.isNotEmpty) {
-        groups.add(source.bookSourceGroup!);
+      for (final name in sourceGroupNames(source.bookSourceGroup)) {
+        names.putIfAbsent(sourceGroupKey(name), () => name);
       }
     }
-    return groups.toList()..sort();
+    return _groupNames = List.unmodifiable(names.values.toList()..sort());
   }
 
   void _setLoading(bool loading) {
@@ -446,6 +456,7 @@ class BookSourceProvider extends ChangeNotifier {
         await removeSource(sourceUrl);
       }
       _sources.clear();
+      _groupNames = null;
       notifyListeners();
     } catch (e) {
       _error = e.toString();

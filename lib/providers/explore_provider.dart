@@ -84,6 +84,8 @@ class ExploreProvider extends ChangeNotifier {
   // 新增：需要登录的异常
   NeedsLoginException? _needsLoginException;
   int? _verificationPage;
+  int? _failedPage;
+  bool get refreshFailed => _failedPage == 1 && _books.isNotEmpty;
   NeedsLoginException? get needsLoginException => _needsLoginException;
 
   // 当前页码
@@ -93,6 +95,8 @@ class ExploreProvider extends ChangeNotifier {
   // 是否有更多数据
   bool _hasMore = true;
   bool get hasMore => _hasMore;
+  bool _lastPageRepeated = false;
+  bool get canAutoLoadMore => _hasMore && !_lastPageRepeated;
 
   // 搜索关键词（用于筛选书源）
   String _searchKeyword = '';
@@ -386,6 +390,7 @@ class ExploreProvider extends ChangeNotifier {
       _currentRules = _exploreService.getExploreKinds(source);
       _needsLoginException = null;
       _verificationPage = null;
+      _failedPage = null;
       _currentRule = null;
       _currentResult = null;
       _books = [];
@@ -497,18 +502,20 @@ class ExploreProvider extends ChangeNotifier {
 
     // 创建新的取消令牌，自动取消同 key 的旧请求
     final cancelToken = _cancellation.createToken(
-      'explore_${source.bookSourceUrl}_${rule.title}',
+      'active-category',
       scope: 'explore',
     );
 
     try {
       _isLoading = targetPage == 1;
+      _isRefreshing = _isLoading && _books.isNotEmpty;
       _isLoadingMore = targetPage > 1;
       _errorMessage = null;
       _userFriendlyError = null;
       _emptyStateType = null;
       _needsLoginException = null;
       _verificationPage = null;
+      _failedPage = null;
       notifyListeners();
 
       final startTime = DateTime.now();
@@ -543,9 +550,10 @@ class ExploreProvider extends ChangeNotifier {
 
         _currentResult = result;
 
+        final previousCount = _books.length;
         if (targetPage == 1) {
           // 第一页：替换所有结果
-          _books = result.books;
+          _books = List.of(result.books);
           developer.log(
             '[EXPLORE_PROVIDER] Replaced books with ${_books.length} items',
             name: 'ExploreProvider',
@@ -554,7 +562,7 @@ class ExploreProvider extends ChangeNotifier {
           // 后续页：去重并添加
           final existingKeys = _books.map((b) => b.fullBookKey).toSet();
           final newBooks = result.books
-              .where((b) => !existingKeys.contains(b.fullBookKey))
+              .where((b) => existingKeys.add(b.fullBookKey))
               .toList();
 
           developer.log(
@@ -566,7 +574,10 @@ class ExploreProvider extends ChangeNotifier {
         }
 
         _currentPage = result.currentPage;
+        // A repeated page may be a sticky last page or just a temporary overlap.
+        // Stop automatic requests, but keep the source's manual next page.
         _hasMore = result.hasMore;
+        _lastPageRepeated = targetPage > 1 && _books.length == previousCount;
 
         developer.log(
           '[EXPLORE_PROVIDER] Total books: ${_books.length}',
@@ -618,77 +629,56 @@ class ExploreProvider extends ChangeNotifier {
           );
           _emptyStateType = EmptyStateType.error;
         }
-        // 其他错误类型（ruleMismatch/unknown）静默处理，显示空状态
-
-        if (targetPage == 1) {
-          _books = [];
-        }
-        _hasMore = false;
+        _recordFailure(
+          targetPage,
+          ruleMismatch: result.errorType == ExploreErrorType.ruleMismatch,
+        );
       }
-
-      _isLoading = false;
-      _isLoadingMore = false;
-      notifyListeners();
     } on NeedsLoginException catch (e) {
       if (_disposed || cancelToken.isCancelled) return;
-      // 认证失败作为当前发现结果的内联错误状态展示，不中断后台请求弹窗。
-      _isLoading = false;
-      _isLoadingMore = false;
       _needsLoginException = e;
       _verificationPage = targetPage;
       _errorMessage = e.message;
       _emptyStateType = EmptyStateType.error;
-      developer.log(
-        '[EXPLORE_PROVIDER] Login required: ${e.message}',
-        name: 'ExploreProvider',
-      );
-      developer.log(
-        '[EXPLORE_PROVIDER] Domain: ${e.domain}, Cookie: ${e.cookieKey}',
-        name: 'ExploreProvider',
-      );
-      notifyListeners();
-    } on DioException catch (e) {
-      if (_disposed || cancelToken.isCancelled) return;
-      // 处理请求取消异常
-      if (e.type == DioExceptionType.cancel) {
-        developer.log(
-          '[EXPLORE_PROVIDER] Explore request cancelled',
-          name: 'ExploreProvider',
-        );
-        _isLoading = false;
-        _isLoadingMore = false;
+    } catch (e, stackTrace) {
+      if (_disposed ||
+          cancelToken.isCancelled ||
+          (e is DioException && e.type == DioExceptionType.cancel)) {
         return;
       }
-      // 其他 Dio 异常静默处理，记录日志，返回空列表
-      _isLoading = false;
-      _isLoadingMore = false;
       developer.log(
-        '[EXPLORE_PROVIDER] Dio error (silent): $e',
-        name: 'ExploreProvider',
-        error: e,
-      );
-      if (targetPage == 1) {
-        _books = [];
-      }
-      _hasMore = false;
-      notifyListeners();
-    } catch (e, stackTrace) {
-      if (_disposed || cancelToken.isCancelled) return;
-      // 其他异常静默处理，记录日志，返回空列表
-      _isLoading = false;
-      _isLoadingMore = false;
-      developer.log(
-        '[EXPLORE_PROVIDER] Error (silent): $e',
+        'Explore failed',
         name: 'ExploreProvider',
         error: e,
         stackTrace: stackTrace,
       );
-      if (targetPage == 1) {
-        _books = [];
+      _userFriendlyError = UserFriendlyError.fromException(e);
+      _recordFailure(targetPage);
+    } finally {
+      if (!_disposed && !cancelToken.isCancelled) {
+        _isLoading = false;
+        _isLoadingMore = false;
+        _isRefreshing = false;
+        notifyListeners();
       }
-      _hasMore = false;
-      notifyListeners();
     }
+  }
+
+  void _recordFailure(int page, {bool ruleMismatch = false}) {
+    // Do not advance or clear the last successful page on a failed refresh.
+    _failedPage = page;
+    _emptyStateType = EmptyStateType.error;
+    _errorMessage = _books.isEmpty
+        ? (ruleMismatch ? '无法解析书单，请检查书源规则。' : '未能加载书单，请稍后重试。')
+        : page == 1
+        ? '刷新失败，已保留当前书单'
+        : '下一页加载失败';
+  }
+
+  Future<void> retryFailedPage() async {
+    final page = _failedPage;
+    if (page == null || _currentRule == null || _currentSource == null) return;
+    await explore(_currentSource!, _currentRule!, page: page);
   }
 
   /// Resume the request that produced this verification prompt.
@@ -707,7 +697,9 @@ class ExploreProvider extends ChangeNotifier {
 
   /// 加载更多（下一页）
   Future<void> loadMore() async {
-    if (_needsLoginException != null || _isLoading) return;
+    if (_failedPage != null || _needsLoginException != null || _isLoading) {
+      return;
+    }
     developer.log(
       '[EXPLORE_PROVIDER] Loading more (next page)',
       name: 'ExploreProvider',
@@ -743,52 +735,18 @@ class ExploreProvider extends ChangeNotifier {
 
   /// 刷新当前发现结果
   Future<void> refresh() async {
-    developer.log(
-      '[EXPLORE_PROVIDER] === Refreshing ===',
-      name: 'ExploreProvider',
-    );
-
-    if (_currentSource == null || _currentRule == null) {
-      developer.log(
-        '[EXPLORE_PROVIDER] Source or rule not selected, cannot refresh',
-        name: 'ExploreProvider',
-        level: 1000, // Warning
-      );
+    if (_isLoading ||
+        _isLoadingMore ||
+        _currentSource == null ||
+        _currentRule == null) {
       return;
     }
-
-    try {
-      _isRefreshing = true;
-      _errorMessage = null;
-      _userFriendlyError = null;
-      _emptyStateType = null;
-      _needsLoginException = null;
-      notifyListeners();
-
-      _currentPage = 1;
-      await explore(_currentSource!, _currentRule!, page: 1);
-
-      _isRefreshing = false;
-      developer.log(
-        '[EXPLORE_PROVIDER] Refresh completed',
-        name: 'ExploreProvider',
-      );
-      notifyListeners();
-    } catch (e, stackTrace) {
-      _isRefreshing = false;
-      // 静默处理错误，只记录日志
-      developer.log(
-        '[EXPLORE_PROVIDER] Error refreshing (silent): $e',
-        name: 'ExploreProvider',
-        error: e,
-        stackTrace: stackTrace,
-      );
-      notifyListeners();
-    }
+    await explore(_currentSource!, _currentRule!, page: 1);
   }
 
   /// 清除当前选择
   void clearSelection() {
+    cancelAllRequests(silent: true);
     developer.log(
       '[EXPLORE_PROVIDER] Clearing selection',
       name: 'ExploreProvider',
@@ -803,6 +761,7 @@ class ExploreProvider extends ChangeNotifier {
     _hasMore = true;
     _needsLoginException = null;
     _verificationPage = null;
+    _failedPage = null;
     _errorMessage = null;
     notifyListeners();
   }
@@ -812,6 +771,7 @@ class ExploreProvider extends ChangeNotifier {
     developer.log('[EXPLORE_PROVIDER] Clearing error', name: 'ExploreProvider');
 
     _errorMessage = null;
+    _failedPage = null;
     _userFriendlyError = null;
     _emptyStateType = null;
     _needsLoginException = null;

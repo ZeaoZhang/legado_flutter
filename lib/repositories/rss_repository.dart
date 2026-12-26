@@ -698,6 +698,7 @@ class RssRepository extends BaseRepository {
     String origin, {
     int? limit,
     int? offset,
+    String? sort,
   }) async {
     final result = await rawQuery(
       '''
@@ -708,12 +709,12 @@ class RssRepository extends BaseRepository {
         CASE WHEN t2.read_time IS NOT NULL THEN 1 ELSE 0 END as read
       FROM $rssArticleTable as t1
       LEFT JOIN $rssReadRecordTable as t2 ON ${RssReadRecordKey.sqlExpression('t1')} = t2.record
-      WHERE t1.origin = ?
-      ORDER BY t1.order_num DESC
+      WHERE t1.origin = ? ${sort == null ? '' : 'AND t1.sort = ?'}
+      ORDER BY t1.order_num DESC, t1.link ASC
       ${limit != null ? 'LIMIT $limit' : ''}
       ${offset != null && offset > 0 ? 'OFFSET $offset' : ''}
       ''',
-      [origin],
+      [origin, ?sort],
     );
 
     return result

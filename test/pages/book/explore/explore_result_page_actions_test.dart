@@ -260,6 +260,8 @@ class _Results extends ChangeNotifier implements ExploreProvider {
   bool get isLoadingMore => false;
   @override
   bool get hasMore => false;
+  @override
+  bool get canAutoLoadMore => false;
 
   @override
   Future<void> selectSource(BookSource source) async {}

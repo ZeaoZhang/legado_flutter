@@ -4,6 +4,9 @@ import 'package:legado_ios/models/cache_info.dart';
 import 'package:legado_ios/pages/book/cache/widgets/task_list_item.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/pages/book/cache/cache_list_page.dart';
+import 'package:legado_ios/providers/cache_provider.dart';
+import 'package:legado_ios/services/database/database_service.dart';
+import 'package:provider/provider.dart';
 
 void main() {
   testWidgets('only checked books are submitted for offline reading', (
@@ -34,6 +37,28 @@ void main() {
     await tester.pumpAndSettle();
     expect(chosen, [b]);
   });
+
+  testWidgets(
+    'cache page keeps the failed task when its range cannot be retried',
+    (tester) async {
+      // The shared JS runtime starts a periodic timer on first construction.
+      final provider = (await tester.runAsync(() async => _FailedDownload()))!;
+      addTearDown(provider.dispose);
+      await tester.pumpWidget(
+        ChangeNotifierProvider<CacheProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: CacheListPage(autoInitialize: false)),
+        ),
+      );
+      await tester.tap(find.text('缓存任务'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重试未缓存章节'));
+      await tester.pump();
+      expect(provider.retried, same(provider.tasks.single));
+      expect(find.text('目录已变化，请重新选择范围。'), findsOneWidget);
+      expect(find.text('重试未缓存章节'), findsOneWidget);
+    },
+  );
 
   testWidgets('partial cache failure offers retry at large text in dark mode', (
     tester,
@@ -79,4 +104,31 @@ void main() {
     expect(retries, 1);
     expect(tester.takeException(), isNull);
   });
+}
+
+class _FailedDownload extends CacheProvider {
+  _FailedDownload() : super(databaseService: DatabaseService.instance);
+
+  @override
+  final tasks = [
+    CacheTask(
+      taskId: 'failed',
+      bookUrl: 'https://example.invalid/book',
+      bookName: '测试书',
+      chapterIndexes: [0, 1],
+      completedIndexes: [0],
+      failedIndexes: [1],
+      status: CacheTaskStatus.completed,
+      createTime: DateTime(2026),
+    ),
+  ];
+  CacheTask? retried;
+  @override
+  String? get error => retried == null ? null : '目录已变化，请重新选择范围。';
+
+  @override
+  Future<CacheTask?> retryTask(CacheTask task) async {
+    retried = task;
+    return null;
+  }
 }

@@ -22,6 +22,82 @@ import 'package:legado_ios/utils/app_router.dart';
 import 'package:provider/provider.dart';
 
 void main() {
+  testWidgets('重复页暂停自动翻页，仍可手动到达有新书的下一页', (tester) async {
+    final source = BookSource(
+      bookSourceUrl: 'https://example.invalid',
+      bookSourceName: '重复页',
+    );
+    final service = _PagedService(source)
+      ..verified = true
+      ..repeatSecondPage = true;
+    final provider = ExploreProvider(_Repository([source]), service);
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => provider,
+        child: MaterialApp(
+          home: ExploreResultPage(source: source, rule: _PagedService.rule),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(provider.books.single.name, 'Book 1');
+    expect(provider.canAutoLoadMore, isFalse);
+    expect(service.pages, [1, 2]);
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(service.pages, [1, 2, 3]);
+    expect(find.text('Book 3'), findsOneWidget);
+    expect(find.text('加载更多'), findsNothing);
+    await provider.refresh();
+    await tester.pumpAndSettle();
+    expect(provider.canAutoLoadMore, isTrue);
+  });
+
+  testWidgets('短书单可继续加载，翻页和刷新失败均保留已有内容并重试对应页', (tester) async {
+    final source = BookSource(
+      bookSourceUrl: 'https://example.invalid',
+      bookSourceName: '短书单',
+    );
+    final service = _PagedService(source)..verified = true;
+    final provider = ExploreProvider(_Repository([source]), service);
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => provider,
+        child: MaterialApp(
+          home: ExploreResultPage(source: source, rule: _PagedService.rule),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    service.failPage = 2;
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('Book 1'), findsOneWidget);
+    await provider.loadMore();
+    expect(service.pages, [1, 2]);
+    service.failPage = null;
+    await tester.tap(find.text('下一页加载失败，点击重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('Book 2'), findsOneWidget);
+    service.failPage = 1;
+    await provider.refresh();
+    await tester.pumpAndSettle();
+    expect(provider.currentPage, 2);
+    expect(find.text('Book 2'), findsOneWidget);
+    service.failPage = null;
+    await tester.tap(find.text('刷新失败，已保留当前书单，点击重试'));
+    await tester.pumpAndSettle();
+    expect(service.pages, [1, 2, 2, 1, 1]);
+    expect(find.text('Book 2'), findsNothing);
+    await tester.tap(find.byTooltip('封面视图'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('Book 2'), findsOneWidget);
+  });
+
   testWidgets('verification keeps page one and retries only the blocked page', (
     tester,
   ) async {
@@ -183,6 +259,55 @@ void main() {
       expect(find.text('搜书入口'), findsOneWidget);
     },
   );
+
+  testWidgets('窄屏大字可搜索超长分组，取消保留筛选，全部恢复所有来源', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final longName = 'Alpha${'长分组' * 40}';
+    final sources = [
+      BookSource(
+        bookSourceName: '甲源',
+        bookSourceUrl: 'https://a.example',
+        bookSourceGroup: 'A，B, C, $longName',
+        exploreUrl: '/books',
+      ),
+      BookSource(
+        bookSourceName: '乙源',
+        bookSourceUrl: 'https://b.example',
+        bookSourceGroup: 'B',
+        exploreUrl: '/books',
+      ),
+    ];
+    final provider = await _pumpExplore(
+      tester,
+      imported: sources,
+      discoverable: sources,
+    );
+    final picker = find.byTooltip('按分组筛选');
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(CupertinoSearchTextField), 'alpha');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, longName));
+    await tester.pumpAndSettle();
+    provider.updateExploreKindCount(sources.first, 2);
+    await tester.pumpAndSettle();
+    expect(find.text('甲源'), findsOneWidget);
+    expect(find.text('乙源'), findsNothing);
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('关闭分组筛选'));
+    await tester.pumpAndSettle();
+    expect(find.text('乙源'), findsNothing);
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, '全部书源'));
+    await tester.pumpAndSettle();
+    expect(find.text('乙源'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'category group and type filters combine and survive mode changes',
@@ -463,6 +588,8 @@ class _PagedService extends _Service {
   final NeedsLoginException challenge;
   final pages = <int>[];
   bool verified = false;
+  int? failPage;
+  bool repeatSecondPage = false;
 
   @override
   List<ExploreKind> getExploreKinds(BookSource source) => [rule];
@@ -477,16 +604,24 @@ class _PagedService extends _Service {
     CancelToken? cancelToken,
   }) async {
     pages.add(page);
+    if (page == failPage) {
+      return ExploreResult.error(
+        error: 'timeout',
+        errorType: ExploreErrorType.networkError,
+      );
+    }
     if (page == 2 && !verified) throw challenge;
+    final repeated = repeatSecondPage && page == 2;
+    final book = repeated ? 1 : page;
     return ExploreResult.success(
       books: [
         SearchBook(
-          bookUrl: '${source.bookSourceUrl}/books/$page',
-          name: 'Book $page',
+          bookUrl: '${source.bookSourceUrl}/books/$book',
+          name: 'Book $book',
         ),
       ],
       currentPage: page,
-      nextPageUrl: page == 1 ? '/books/2' : null,
+      nextPageUrl: page == 1 || repeated ? '/books/${page + 1}' : null,
     );
   }
 }

@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/cache_info.dart';
-import 'package:legado_ios/repositories/book_repository.dart';
 import 'package:legado_ios/providers/cache_provider.dart';
 import 'package:legado_ios/pages/book/cache/widgets/book_cache_item.dart';
 import 'package:legado_ios/pages/book/cache/widgets/cache_statistics_card.dart';
@@ -137,27 +136,13 @@ class _CacheListPageState extends State<CacheListPage>
     if (!_retryingTasks.add(task.taskId)) return;
     final provider = context.read<CacheProvider>();
     try {
-      final book = await BookRepository().getBookByUrl(task.bookUrl);
-      if (!mounted) return;
-      final completed = task.completedIndexes.toSet();
-      final retry = book == null
-          ? null
-          : await provider.cacheSelectedChapters(
-              book,
-              task.chapterIndexes
-                  .where((index) => !completed.contains(index))
-                  .toList(),
-            );
+      final retry = await provider.retryTask(task);
       if (!mounted) return;
       if (retry != null) provider.deleteTask(task.taskId);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            book == null
-                ? '书籍已不存在，无法重试缓存'
-                : retry == null
-                ? '缓存重试未能启动'
-                : '已创建缓存重试任务',
+            retry == null ? provider.error ?? '缓存重试未能启动' : '已创建缓存重试任务',
           ),
         ),
       );

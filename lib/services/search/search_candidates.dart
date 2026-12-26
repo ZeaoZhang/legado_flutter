@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:legado_ios/services/book_source_change_notifier.dart';
 import 'package:legado_ios/models/book_source.dart';
+import 'package:legado_ios/utils/book_source_groups.dart';
 import 'package:legado_ios/models/search_options.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
 
@@ -129,11 +130,9 @@ class SearchCandidates {
         SearchScope.singleSource => url.isNotEmpty && url == options.sourceUrl,
         SearchScope.customList when options.groupNames == null =>
           urls?.contains(url) == true,
-        _ =>
-          source.bookSourceGroup
-                  ?.split(',')
-                  .any((g) => groups.contains(g.trim().toLowerCase())) ==
-              true,
+        _ => sourceGroupNames(
+          source.bookSourceGroup,
+        ).any((name) => groups.contains(sourceGroupKey(name))),
       };
       if (!included) {
         excluded++;

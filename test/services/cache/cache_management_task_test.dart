@@ -20,15 +20,17 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late _Downloads downloads;
+  late _Chapters chapters;
   late CacheManagementService service;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     downloads = _Downloads();
+    chapters = _Chapters();
     service = CacheManagementService(
       databaseService: DatabaseService.instance,
       bookRepository: _Books(),
-      chapterRepository: _Chapters(),
+      chapterRepository: chapters,
       chapterCacheService: downloads,
     );
   });
@@ -57,6 +59,141 @@ void main() {
     expect(done.completedIndexes, [0]);
     expect(done.failedIndexes, [2]);
     expect(done.progress, 50);
+  });
+
+  test(
+    'URL selection preserves display order and skips volume positions',
+    () async {
+      chapters.order = ['chapter-0', 'volume', 'chapter-1', 'chapter-2'];
+      final task = await service.cacheChapterUrls(_book, [
+        'chapter-2',
+        'chapter-1',
+      ]);
+      expect(task.chapterIndexes, [3, 2]);
+      if (!service.getTask(task.taskId)!.isCompleted) {
+        await service
+            .getTaskStream(task.taskId)!
+            .firstWhere((t) => t.isCompleted);
+      }
+      expect(downloads.urls, {3: null, 2: 'chapter-2'});
+      await expectLater(
+        service.cacheChapterUrls(_book, ['volume']),
+        throwsStateError,
+      );
+    },
+  );
+
+  test(
+    'retry follows the failed URL after insertion, not its old index',
+    () async {
+      final task = await service.createCacheTask(
+        book: _book,
+        chapterIndexes: [2, 0],
+      );
+      await service.startCacheTask(task.taskId);
+      final failed = CacheTask.fromJson(service.getTask(task.taskId)!.toJson());
+      chapters.order = [
+        'new',
+        'chapter-0',
+        'chapter-1',
+        'chapter-2',
+        'chapter-3',
+      ];
+      downloads.urls.clear();
+
+      final retry = await service.retryTask(failed);
+      if (!service.getTask(retry.taskId)!.isCompleted) {
+        await service
+            .getTaskStream(retry.taskId)!
+            .firstWhere((t) => t.isCompleted);
+      }
+      expect(downloads.urls, {3: 'chapter-3'});
+      expect(service.getTask(retry.taskId)!.isSuccess, isTrue);
+    },
+  );
+
+  test('resume skips a successful URL even when its index is reused', () async {
+    final task = await service.createCacheTask(
+      book: _book,
+      chapterIndexes: [0, 1],
+    );
+    downloads.blockedIndex = 1;
+    downloads.release = Completer<void>();
+    final run = service.startCacheTask(task.taskId);
+    await service
+        .getTaskStream(task.taskId)!
+        .firstWhere((t) => t.completedCount == 1);
+    service.pauseTask(task.taskId);
+    downloads.release!.complete();
+    await run;
+    chapters.order = ['chapter-1', 'chapter-2'];
+    downloads.urls.clear();
+    await service.startCacheTask(task.taskId);
+    expect(downloads.urls, {0: 'chapter-2'});
+    expect(service.getTask(task.taskId)!.isSuccess, isTrue);
+  });
+
+  for (final order in [
+    ['chapter-0', 'chapter-2'],
+    ['chapter-0', 'chapter-1', 'chapter-1'],
+  ]) {
+    test(
+      'missing or ambiguous target refuses the whole range: $order',
+      () async {
+        final task = await service.createCacheTask(
+          book: _book,
+          chapterIndexes: [0, 1],
+        );
+        downloads.blockedIndex = 1;
+        downloads.release = Completer<void>();
+        final run = service.startCacheTask(task.taskId);
+        await service
+            .getTaskStream(task.taskId)!
+            .firstWhere((t) => t.completedCount == 1);
+        service.pauseTask(task.taskId);
+        downloads.release!.complete();
+        await run;
+        chapters.order = order;
+        downloads.urls.clear();
+        await service.startCacheTask(task.taskId);
+        final failed = service.getTask(task.taskId)!;
+        expect(failed.status, CacheTaskStatus.failed);
+        expect(failed.error, contains('重新选择范围'));
+        await expectLater(service.retryTask(failed), throwsStateError);
+        expect(downloads.urls, isEmpty);
+        expect(service.getAllTasks(), hasLength(1));
+      },
+    );
+  }
+
+  test(
+    'the initial directory must identify each selected chapter uniquely',
+    () async {
+      for (final order in [
+        ['chapter-0', 'chapter-0'],
+        ['chapter-0', ' '],
+      ]) {
+        chapters.order = order;
+        await expectLater(
+          service.createCacheTask(book: _book, chapterIndexes: [1]),
+          throwsStateError,
+        );
+      }
+      expect(service.getAllTasks(), isEmpty);
+    },
+  );
+
+  test('legacy tasks without chapter URLs cannot retry by position', () async {
+    final legacy = CacheTask(
+      taskId: 'old',
+      bookUrl: _book.bookUrl,
+      bookName: _book.name,
+      chapterIndexes: [1],
+      status: CacheTaskStatus.failed,
+      createTime: DateTime(2026),
+    );
+    await expectLater(service.retryTask(legacy), throwsStateError);
+    expect(downloads.urls, isEmpty);
   });
 
   test(
@@ -317,6 +454,7 @@ class _Downloads extends Fake implements ChapterCacheService {
   final Map<int, String?> urls = {};
   final started = Completer<void>();
   Completer<void>? release;
+  int? blockedIndex;
   CancelToken? token;
 
   @override
@@ -332,7 +470,9 @@ class _Downloads extends Fake implements ChapterCacheService {
     urls[chapter.index] = nextChapterUrl;
     token = cancelToken;
     if (urls.length == 10) started.complete();
-    await release?.future;
+    if (blockedIndex == null || chapter.index == blockedIndex) {
+      await release?.future;
+    }
     return chapter.index != 2;
   }
 }
@@ -344,6 +484,8 @@ class _Books extends Fake implements BookRepository {
 }
 
 class _Chapters extends Fake implements ChapterRepository {
+  List<String> order = List.generate(11, (i) => 'chapter-$i');
+
   @override
   Future<int> updateChapterCacheStatus(
     String bookUrl,
@@ -358,10 +500,11 @@ class _Chapters extends Fake implements ChapterRepository {
     String bookUrl, {
     String? orderBy,
   }) async => List.generate(
-    11,
+    order.length,
     (i) => BookChapter(
       bookUrl: bookUrl,
-      url: 'chapter-$i',
+      url: order[i],
+      isVolume: order[i] == 'volume',
       title: 'Chapter $i',
       index: i,
     ),
@@ -394,10 +537,15 @@ class _TrackedCache extends Fake implements ChapterCacheRepository {
   final writes = <int>[];
 
   @override
-  Future<String?> readOnlineChapter(Book book, BookChapter chapter) async => null;
+  Future<String?> readOnlineChapter(Book book, BookChapter chapter) async =>
+      null;
 
   @override
-  Future<void> writeOnlineChapter(Book book, BookChapter chapter, String body) async {
+  Future<void> writeOnlineChapter(
+    Book book,
+    BookChapter chapter,
+    String body,
+  ) async {
     writes.add(chapter.index);
   }
 }

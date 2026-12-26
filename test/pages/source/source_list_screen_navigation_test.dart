@@ -134,7 +134,7 @@ void main() {
     final byUrl = BookSource(
       bookSourceName: '地址命中',
       bookSourceUrl: 'https://needle.example',
-      bookSourceGroup: '目标组',
+      bookSourceGroup: '其他组， 目标组, 目标组',
     );
     final byComment = BookSource(
       bookSourceName: '备注命中',
@@ -162,6 +162,9 @@ void main() {
     addTearDown(uiProvider.dispose);
     await _pumpSourceList(tester, uiProvider);
 
+    expect(uiProvider.getAllGroups(), unorderedEquals(['其他组', '目标组']));
+    expect(uiProvider.getSourcesByGroup('目标组'), hasLength(3));
+    expect(uiProvider.getSourcesByGroup('目标'), isEmpty);
     await tester.enterText(find.byType(EditableText), '  nEeDlE  ');
     tester.testTextInput.hide();
     await tester.pumpAndSettle();
@@ -172,7 +175,11 @@ void main() {
 
     await tester.tap(find.text('分组'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(CupertinoActionSheetAction, '目标组'));
+    await tester.enterText(find.byType(CupertinoSearchTextField).last, '目标');
+    await tester.pumpAndSettle();
+    expect(find.text('3 个书源'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, '其他组'), findsNothing);
+    await tester.tap(find.widgetWithText(ListTile, '目标组'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('已启用 3'));
     await tester.pumpAndSettle();

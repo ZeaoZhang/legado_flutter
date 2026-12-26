@@ -408,15 +408,9 @@ class _ExportTabState extends State<ExportTab> {
   }
 
   List<BookSource> _getFilteredSources(BookSourceProvider provider) {
-    var sources = provider.sources;
-
-    if (_selectedGroup != null) {
-      sources = sources
-          .where((source) => source.bookSourceGroup == _selectedGroup)
-          .toList();
-    }
-
-    return sources;
+    return _selectedGroup == null
+        ? provider.sources
+        : provider.getSourcesByGroup(_selectedGroup);
   }
 
   List<BookSource> _getSelectedSources(List<BookSource> visibleSources) {

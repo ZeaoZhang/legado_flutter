@@ -16,10 +16,12 @@ import 'package:legado_ios/utils/app_router.dart';
 import 'package:legado_ios/utils/book_reading_label.dart';
 import 'package:legado_ios/utils/navigation_utils.dart';
 import 'package:legado_ios/pages/book/info/validated_shelf.dart';
+import 'package:legado_ios/services/book_source_change_notifier.dart';
 import 'package:legado_ios/services/search/search_candidates.dart';
 import 'package:legado_ios/models/book_source_candidate.dart';
 import 'package:legado_ios/utils/share_helper.dart';
 import 'package:legado_ios/pages/book/search/widgets/search_book_item.dart';
+import 'package:legado_ios/pages/book/search/widgets/search_scope_sheet.dart';
 import 'package:legado_ios/pages/book/search/widgets/search_history_widget.dart';
 import 'package:legado_ios/pages/book/search/widgets/search_progress_indicator.dart';
 import 'package:legado_ios/pages/book/search/widgets/search_sort_menu.dart';
@@ -50,10 +52,13 @@ class _BookSearchPageState extends State<BookSearchPage> {
   late BookSearchProvider _searchProvider;
   bool _didResetSearchState = false;
   bool _didTriggerE2eAutoSearch = false;
+  bool _scopeOpen = false;
   Timer? _bookshelfSuggestionDebounce;
 
   /// 当前搜索选项
   BookSearchOptions _searchOptions = const BookSearchOptions.all();
+  // Only a fresh picker result describes group membership at this revision.
+  ({int revision, int count})? _groupCount;
 
   bool _opening = false;
 
@@ -521,256 +526,84 @@ class _BookSearchPageState extends State<BookSearchPage> {
 
   /// 显示搜索范围菜单，支持单源、多组并集和类型交集。
   Future<void> _showScopeSelector() async {
-    final sources = await _searchProvider.getAvailableSearchSources();
-    if (!mounted) return;
-    final enabledSources = sources.where((source) => source.enabled).toList();
-    final sourceTypeStats = <int, int>{};
-    String groupKey(String group) => group.trim().toLowerCase();
-
-    final availableGroupNames = <String, String>{};
-    for (final source in enabledSources) {
-      sourceTypeStats.update(
-        source.bookSourceType,
-        (count) => count + 1,
-        ifAbsent: () => 1,
+    if (_scopeOpen) return;
+    _searchFocusNode.unfocus();
+    setState(() => _scopeOpen = true);
+    try {
+      final revision = BookSourceChangeNotifier.instance.revision;
+      final sources = await _searchProvider.getAvailableSearchSources();
+      if (!mounted) return;
+      final options = await showModalBottomSheet<BookSearchOptions>(
+        context: context,
+        useSafeArea: true,
+        isScrollControlled: true,
+        constraints: const BoxConstraints(maxWidth: _contentWidth),
+        builder: (_) => SearchScopeSheet(
+          sources: sources,
+          initial: _searchOptions,
+          hasKeyword: _searchController.text.trim().isNotEmpty,
+        ),
       );
-      for (final group
-          in source.bookSourceGroup?.split(',') ?? const <String>[]) {
-        final trimmed = group.trim();
-        if (trimmed.isNotEmpty) {
-          availableGroupNames.putIfAbsent(groupKey(trimmed), () => trimmed);
-        }
+      if (!mounted || options == null) return;
+      setState(() {
+        _searchOptions = options;
+        _groupCount = options.groupNames == null
+            ? null
+            : (revision: revision, count: options.sourceUrls!.length);
+      });
+      if (_searchController.text.trim().isNotEmpty) _performSearch();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('无法加载书源'),
+            action: SnackBarAction(label: '重试', onPressed: _showScopeSelector),
+          ),
+        );
       }
+    } finally {
+      if (mounted) setState(() => _scopeOpen = false);
     }
-    final groups = availableGroupNames.values.toList()..sort();
-    var selectedType = _searchOptions.sourceType;
-    final selectedSourceUrl = _searchOptions.sourceUrl;
-    final selectedGroups = (_searchOptions.groupNames ?? const <String>[])
-        .map(groupKey)
-        .where(availableGroupNames.containsKey)
-        .toSet();
-    if (_searchOptions.scope == SearchScope.group &&
-        _searchOptions.groupName != null) {
-      selectedGroups.add(groupKey(_searchOptions.groupName!));
-    }
-    final selectedUrls =
-        _searchOptions.scope == SearchScope.customList &&
-            _searchOptions.groupNames == null
-        ? _searchOptions.sourceUrls?.toSet() ?? <String>{}
-        : <String>{};
-
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      isScrollControlled: true,
-      constraints: const BoxConstraints(maxWidth: _contentWidth),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setSheetState) {
-          final theme = Theme.of(context);
-          final singleSources = selectedType == null
-              ? sources
-              : sources
-                    .where(
-                      (source) => source.bookSourceType == selectedType!.value,
-                    )
-                    .toList();
-          final groupSourceUrls = enabledSources
-              .where((source) {
-                final sourceGroups = source.bookSourceGroup?.split(',') ?? [];
-                return sourceGroups.any(
-                  (group) => selectedGroups.contains(groupKey(group)),
-                );
-              })
-              .where(
-                (source) =>
-                    selectedType == null ||
-                    source.bookSourceType == selectedType!.value,
-              )
-              .map((source) => source.bookSourceUrl)
-              .toSet();
-
-          void applyScope(BookSearchOptions options) {
-            setState(() => _searchOptions = options);
-            Navigator.pop(sheetContext);
-            if (_searchController.text.trim().isNotEmpty) _performSearch();
-          }
-
-          Widget sectionTitle(String title) => Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-            child: Semantics(
-              header: true,
-              child: Text(title, style: theme.textTheme.titleSmall),
-            ),
-          );
-
-          final controls = <Widget>[
-            sectionTitle('书源类型'),
-            RadioListTile<BookSourceType?>(
-              title: const Text('不限类型'),
-              value: null,
-            ),
-            ...BookSourceType.values
-                .where((type) => (sourceTypeStats[type.value] ?? 0) > 0)
-                .map(
-                  (type) => RadioListTile<BookSourceType?>(
-                    title: Text(type.label),
-                    subtitle: Text(
-                      '${sourceTypeStats[type.value] ?? 0} 个可用书源 · ${type.description}',
-                    ),
-                    value: type,
-                  ),
-                ),
-            ListTile(
-              leading: const Icon(CupertinoIcons.globe),
-              title: const Text('全部书源'),
-              subtitle: Text(
-                selectedType == null
-                    ? '${enabledSources.length} 个已启用书源'
-                    : '${sourceTypeStats[selectedType!.value] ?? 0} 个已启用书源',
-              ),
-              trailing: _searchOptions.scope == SearchScope.all
-                  ? const Icon(Icons.check)
-                  : null,
-              onTap: () =>
-                  applyScope(BookSearchOptions.all(type: selectedType)),
-            ),
-            if (groups.isNotEmpty) ...[
-              sectionTitle('选中任一分组'),
-              ...groups.map(
-                (group) => CheckboxListTile(
-                  title: Text(group),
-                  value: selectedGroups.contains(groupKey(group)),
-                  onChanged: (value) => setSheetState(() {
-                    final key = groupKey(group);
-                    if (value == true) {
-                      selectedGroups.add(key);
-                    } else {
-                      selectedGroups.remove(key);
-                    }
-                  }),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: groupSourceUrls.isEmpty
-                        ? null
-                        : () => applyScope(
-                            BookSearchOptions.customList(
-                              groupSourceUrls.toList(),
-                              type: selectedType,
-                              groupNames: selectedGroups.toList(),
-                            ),
-                          ),
-                    icon: const Icon(Icons.check),
-                    label: Text(
-                      selectedGroups.isEmpty
-                          ? '请先选择分组'
-                          : '搜索所选分组 · ${groupSourceUrls.length} 个书源',
-                    ),
-                  ),
-                ),
-              ),
-            ],
-            if (selectedUrls.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: OutlinedButton(
-                  onPressed: () =>
-                      applyScope(_searchOptions.copyWithType(selectedType)),
-                  child: Text('保留当前自定义范围 · ${selectedUrls.length} 个书源'),
-                ),
-              ),
-            sectionTitle('单个书源'),
-          ];
-
-          return SafeArea(
-            child: FractionallySizedBox(
-              heightFactor: 0.88,
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      _gutter,
-                      12,
-                      _gutter,
-                      16,
-                    ),
-                    child: Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: Semantics(
-                        header: true,
-                        child: Text('搜索范围', style: theme.textTheme.titleLarge),
-                      ),
-                    ),
-                  ),
-                  const Divider(height: 1),
-                  Expanded(
-                    child: RadioGroup<BookSourceType?>(
-                      groupValue: selectedType,
-                      onChanged: (value) => setSheetState(() {
-                        selectedType = value;
-                      }),
-                      child: ListView.builder(
-                        itemCount: controls.length + singleSources.length,
-                        itemBuilder: (context, index) {
-                          if (index < controls.length) return controls[index];
-                          final source = singleSources[index - controls.length];
-                          return ListTile(
-                            leading: Icon(
-                              source.enabled
-                                  ? CupertinoIcons.book
-                                  : CupertinoIcons.bookmark,
-                            ),
-                            title: Text(source.bookSourceName),
-                            subtitle: Text(
-                              '${Uri.tryParse(source.bookSourceUrl)?.host ?? source.bookSourceUrl}'
-                              '${source.enabled ? '' : ' · 已停用（仅单源调试）'}',
-                            ),
-                            trailing: selectedSourceUrl == source.bookSourceUrl
-                                ? const Icon(Icons.check)
-                                : null,
-                            onTap: () => applyScope(
-                              BookSearchOptions.singleSource(
-                                source.bookSourceUrl,
-                                type: selectedType,
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
   }
 
   /// 构建搜索范围标签
   Widget _buildScopeChip() {
     final theme = Theme.of(context);
+    final groups = _searchOptions.groupNames;
+    final changes = BookSourceChangeNotifier.instance;
+    return ListenableBuilder(
+      listenable: changes,
+      builder: (context, _) {
+        final count = _groupCount;
+        final label = groups == null || groups.isEmpty
+            ? _searchOptions.scopeDescription
+            : [
+                ?_searchOptions.sourceType?.label,
+                groups.length > 2 ? '${groups.length} 个分组' : groups.join('、'),
+                if (count != null && count.revision == changes.revision)
+                  '${count.count} 个书源',
+              ].join(' · ');
 
-    return TextButton(
-      key: const ValueKey('book-search-scope-selector'),
-      style: _filterButtonStyle(theme),
-      onPressed: _showScopeSelector,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(child: Text('范围：${_searchOptions.scopeDescription}')),
-          const SizedBox(width: 4),
-          const Icon(Icons.keyboard_arrow_down, size: 18),
-        ],
-      ),
+        return TextButton(
+          key: const ValueKey('book-search-scope-selector'),
+          style: _filterButtonStyle(theme),
+          onPressed: _showScopeSelector,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  '范围：$label',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 4),
+              const Icon(Icons.keyboard_arrow_down, size: 18),
+            ],
+          ),
+        );
+      },
     );
   }
 

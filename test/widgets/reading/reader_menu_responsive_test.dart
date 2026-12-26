@@ -4,6 +4,9 @@ import 'package:flutter/cupertino.dart' show CupertinoButton;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_ios/models/book.dart';
+import 'package:legado_ios/models/book_chapter.dart';
+import 'package:legado_ios/models/cache_info.dart';
+import 'package:legado_ios/providers/cache_provider.dart';
 import 'package:legado_ios/models/bookmark.dart';
 import 'package:legado_ios/models/book_source.dart';
 import 'package:legado_ios/models/read_config.dart';
@@ -35,6 +38,102 @@ void main() {
   final readingService = BookReadingService();
 
   final networkReadingService = _NetworkReadingService();
+  final downloadService = _DownloadReadingService();
+
+  testWidgets('直接下载正文，跳过卷标题，失败只重试未完成的章节', (tester) async {
+    final provider = await _createProvider(downloadService);
+    addTearDown(provider.dispose);
+    final cache = _Downloads();
+    addTearDown(cache.dispose);
+    await _pumpReaderMenu(
+      tester,
+      provider: provider,
+      cache: cache,
+      size: const Size(375, 667),
+      textScale: 1,
+    );
+    final button = find.byKey(const ValueKey('reader-menu-action-download'));
+    expect(tester.getSize(button).width, greaterThanOrEqualTo(48));
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载全书'));
+    await tester.pumpAndSettle();
+    expect(cache.tasks.single.chapterIndexes, [0, 2, 3]);
+    expect(find.text('下载全书'), findsNothing);
+    await tester.tap(find.byTooltip('关闭下载面板'));
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.text('暂停下载'), findsOneWidget);
+    cache.failLast();
+    cache.directory.insert(0, '/new');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重试未完成章节'));
+    await tester.pumpAndSettle();
+    expect(cache.tasks.single.chapterIndexes, [4]);
+    expect(cache.tasks.single.chapterUrls.values, ['/3']);
+    expect(provider.currentChapterIndex, 0);
+  });
+
+  testWidgets('下载面板在窄屏大字下限制长书名并提示重新选择失效范围', (tester) async {
+    final title = '很长的书名' * 40;
+    final reading = _DownloadReadingService()..title = title;
+    final provider = await _createProvider(reading);
+    addTearDown(provider.dispose);
+    final cache = _Downloads();
+    addTearDown(cache.dispose);
+    await _pumpReaderMenu(
+      tester,
+      provider: provider,
+      cache: cache,
+      size: const Size(320, 568),
+      textScale: 2,
+    );
+    await tester.tap(find.text('下载'));
+    await tester.pumpAndSettle();
+    final heading = find.text('《$title》 · 3 章');
+    expect(tester.getSize(heading).height, lessThan(110));
+    final all = find.text('下载全书');
+    await tester.ensureVisible(all);
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    cache.failLast();
+    cache.directory.remove('/3');
+    await tester.pumpAndSettle();
+    final retry = find.text('重试未完成章节');
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('重新选择范围'), findsOneWidget);
+    expect(find.text('下载全书'), findsOneWidget);
+    expect(cache.tasks.single.failedIndexes, [3]);
+    expect(tester.takeException(), isNull);
+  });
+
+  final reversedService = _ReversedReadingService();
+  testWidgets('倒序目录从当前章下载时使用书源原始索引，跳过分卷', (tester) async {
+    final provider = await _createProvider(reversedService);
+    addTearDown(provider.dispose);
+    final cache = _Downloads();
+    addTearDown(cache.dispose);
+    await _pumpReaderMenu(
+      tester,
+      provider: provider,
+      cache: cache,
+      size: const Size(320, 568),
+      textScale: 1.6,
+    );
+    await tester.tap(find.text('下载'));
+    await tester.pumpAndSettle();
+    final remaining = find.text('从本章到结尾 · 2 章');
+    await tester.ensureVisible(remaining);
+    await tester.tap(remaining);
+    await tester.pumpAndSettle();
+    expect(cache.tasks.single.chapterIndexes, [1, 0]);
+    expect(cache.tasks.single.chapterUrls.values, ['/1', '/0']);
+    expect(provider.currentChapterIndex, 2);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('网络书在窄屏大字下仍可直接点击换源入口', (tester) async {
     final provider = await _createProvider(networkReadingService);
@@ -481,6 +580,7 @@ Future<void> _pumpReaderMenu(
   required double textScale,
   bool disableAnimations = false,
   ChangeSourceProvider? changeSourceProvider,
+  CacheProvider? cache,
   VoidCallback? onShowChapterList,
   VoidCallback? onClose,
 }) async {
@@ -490,6 +590,8 @@ Future<void> _pumpReaderMenu(
     MultiProvider(
       providers: [
         ChangeNotifierProvider<ReadBookProvider>.value(value: provider),
+        if (cache != null)
+          ChangeNotifierProvider<CacheProvider>.value(value: cache),
         if (changeSourceProvider != null)
           ChangeNotifierProvider<ChangeSourceProvider>.value(
             value: changeSourceProvider,
@@ -679,4 +781,86 @@ class _StubBrightnessControlService implements BrightnessControlService {
 
   @override
   Future<void> smoothSetBrightness(double target, {Duration? duration}) async {}
+}
+
+class _DownloadReadingService extends _NetworkReadingService {
+  String? title;
+  @override
+  Book get currentBook => title == null
+      ? super.currentBook
+      : super.currentBook.copyWith(name: title);
+
+  @override
+  List<BookChapter> get chapters => List.generate(
+    4,
+    (i) => BookChapter(
+      bookUrl: currentBook.bookUrl,
+      url: '/$i',
+      title: '第$i章',
+      index: i,
+      isVolume: i == 1,
+    ),
+  );
+}
+
+class _Downloads extends CacheProvider {
+  _Downloads() : super(databaseService: DatabaseService.instance);
+  @override
+  final List<CacheTask> tasks = [];
+  final directory = ['/0', '/1', '/2', '/3'];
+  @override
+  String? error;
+
+  @override
+  Future<CacheTask?> retryTask(CacheTask task) => cacheChapterUrls(
+    Book(bookUrl: task.bookUrl, name: task.bookName),
+    task.unfinishedIndexes.map((i) => task.chapterUrls[i]!).toList(),
+  );
+
+  @override
+  Future<CacheTask?> cacheChapterUrls(Book book, List<String> urls) async {
+    final selected = {for (final url in urls) directory.indexOf(url): url};
+    if (selected.containsKey(-1)) {
+      error = '目录已变化，请重新选择范围。';
+      return null;
+    }
+    tasks
+      ..clear()
+      ..add(
+        CacheTask(
+          taskId: '1',
+          bookUrl: book.bookUrl,
+          bookName: book.name,
+          chapterIndexes: selected.keys.toList(),
+          chapterUrls: selected,
+          status: CacheTaskStatus.running,
+          createTime: DateTime.now(),
+        ),
+      );
+    notifyListeners();
+    return tasks.single;
+  }
+
+  void failLast() {
+    tasks[0] = tasks.single.copyWith(
+      status: CacheTaskStatus.completed,
+      completedIndexes: [0, 2],
+      failedIndexes: [3],
+    );
+    notifyListeners();
+  }
+}
+
+class _ReversedReadingService extends _DownloadReadingService {
+  @override
+  List<BookChapter> get chapters => [
+    for (final chapter in super.chapters.reversed)
+      chapter.copyWith(index: 3 - chapter.index, isVolume: chapter.index == 2),
+  ];
+
+  @override
+  ReadConfig get readConfig =>
+      ReadConfig.defaultConfig.copyWith(reverseToc: true);
+  @override
+  int get currentChapterIndex => 2;
 }
