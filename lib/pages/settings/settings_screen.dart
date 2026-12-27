@@ -72,13 +72,6 @@ class SettingsScreen extends StatelessWidget {
                       title: '存储与缓存',
                       onTap: () => context.goToSettingsStorage(),
                     ),
-                    IOSListTile(
-                      leading: const SettingRowIcon(
-                        CupertinoIcons.square_arrow_up,
-                      ),
-                      title: '导出/导入设置',
-                      onTap: () => context.goToSettingsExportImport(),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 16),

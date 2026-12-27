@@ -5,9 +5,10 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:legado_ios/pages/settings/settings_export_import_page.dart';
+import 'package:legado_ios/pages/settings/backup_settings_page.dart';
+import 'package:legado_ios/services/database/database_service.dart';
+import 'package:sqflite/sqflite.dart';
 import 'package:legado_ios/providers/settings_provider.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
 import 'package:legado_ios/repositories/rule_subscription_repository.dart';
@@ -87,7 +88,8 @@ class _RecordingAutoUpdateService extends SubscriptionAutoUpdateService {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
+  late Database db;
+  final database = DatabaseService.instance;
   late TestEnvironment env;
   late SettingsProvider provider;
   late _FakeFilePicker picker;
@@ -97,12 +99,17 @@ void main() {
     env = await TestEnvironment.setup(separateApplicationSupport: true);
     final prefs = await SharedPreferences.getInstance();
     provider = SettingsProvider(settingsService: SettingsService(prefs));
+    db = await openDatabase(inMemoryDatabasePath, version: 3);
+    await database.recreateSchemaForTest(db);
+    await database.setTestDatabase(db);
     picker = _FakeFilePicker();
     FilePicker.platform = picker;
     autoUpdate = _RecordingAutoUpdateService();
   });
 
   tearDown(() async {
+    database.clearTestDatabase();
+    await db.close();
     provider.dispose();
     autoUpdate.dispose();
     await env.tearDown();
@@ -113,10 +120,11 @@ void main() {
     await tester.pumpWidget(
       MultiProvider(
         providers: [
+          Provider<DatabaseService>.value(value: database),
           ChangeNotifierProvider.value(value: provider),
           Provider<SubscriptionAutoUpdateService>.value(value: autoUpdate),
         ],
-        child: const MaterialApp(home: SettingsExportImportPage()),
+        child: const MaterialApp(home: BackupSettingsPage()),
       ),
     );
     await tester.pumpAndSettle();
@@ -142,68 +150,16 @@ void main() {
     expect(expected, findsWidgets);
   }
 
-  testWidgets('导出区分取消、分享失败与成功，不误报已发送', (tester) async {
-    final messenger = tester.binding.defaultBinaryMessenger;
-    var raw = '';
-    var throwShare = false;
-    messenger.setMockMethodCallHandler(shareChannel, (_) async {
-      if (throwShare) throw PlatformException(code: 'failed');
-      return raw;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(shareChannel, null));
-    await pumpPage(tester);
-
-    await pumpTask(
-      tester,
-      find.text('设置文件已生成，已取消分享'),
-      action: () => tester.tap(find.text('导出设置')),
-    );
-    expect(find.text('设置文件已生成，已取消分享'), findsWidgets);
-    expect(find.text('设置已导出并分享'), findsNothing);
-    final exported = File('${env.docsDir.path}/legado_config.json');
-    await tester.runAsync(() async {
-      expect(await exported.exists(), isTrue);
-      expect(
-        json.decode(await exported.readAsString()),
-        containsPair('general', isA<Map>()),
-      );
-    });
-
-    throwShare = true;
-    await pumpTask(
-      tester,
-      find.text('设置文件已生成，但分享失败或系统未返回结果'),
-      action: () => tester.tap(find.text('导出设置')),
-    );
-    expect(find.text('设置已导出并分享'), findsNothing);
-    expect(find.text('导出失败，未生成设置文件'), findsNothing);
-    await tester.runAsync(() async {
-      expect(
-        json.decode(await exported.readAsString()),
-        containsPair('general', isA<Map>()),
-      );
-    });
-    throwShare = false;
-
-    raw = 'ok';
-    await pumpTask(
-      tester,
-      find.text('设置已导出并分享'),
-      action: () => tester.tap(find.text('导出设置')),
-    );
-    expect(find.text('设置已导出并分享'), findsWidgets);
-  });
-
-  testWidgets('导入区分未选择、无效文件、取消覆盖和成功', (tester) async {
+  testWidgets('统一导入入口区分未选择、无效文件、取消覆盖和旧设置导入成功', (tester) async {
     await pumpPage(tester);
 
     picker.result = null;
     await pumpTask(
       tester,
-      find.text('未选择设置文件，当前设置未变更'),
-      action: () => tester.tap(find.text('导入设置')),
+      find.text('未选择文件，当前数据未变更'),
+      action: () => tester.tap(find.text('导入数据')),
     );
-    expect(find.text('未选择设置文件，当前设置未变更'), findsWidgets);
+    expect(find.text('未选择文件，当前数据未变更'), findsWidgets);
 
     final invalid = File('${env.tempDir.path}/invalid.json');
     await tester.runAsync(() => invalid.writeAsString('{not-json'));
@@ -212,10 +168,10 @@ void main() {
     ]);
     await pumpTask(
       tester,
-      find.text('设置文件无效或已损坏，当前设置未变更'),
-      action: () => tester.tap(find.text('导入设置')),
+      find.text('备份文件损坏或版本不兼容，当前数据未变更'),
+      action: () => tester.tap(find.text('导入数据')),
     );
-    expect(find.text('设置文件无效或已损坏，当前设置未变更'), findsWidgets);
+    expect(find.text('备份文件损坏或版本不兼容，当前数据未变更'), findsWidgets);
 
     final importedConfig = provider.config.copyWith(
       general: provider.general.copyWith(
@@ -236,7 +192,7 @@ void main() {
     await pumpTask(
       tester,
       find.text('确认导入设置'),
-      action: () => tester.tap(find.text('导入设置')),
+      action: () => tester.tap(find.text('导入数据')),
     );
     expect(find.text('确认导入设置'), findsOneWidget);
     await pumpTask(
@@ -250,7 +206,7 @@ void main() {
     await pumpTask(
       tester,
       find.text('确认导入设置'),
-      action: () => tester.tap(find.text('导入设置')),
+      action: () => tester.tap(find.text('导入数据')),
     );
     await pumpTask(
       tester,
@@ -282,7 +238,7 @@ void main() {
     await pumpTask(
       tester,
       find.text('确认导入设置'),
-      action: () => tester.tap(find.text('导入设置')),
+      action: () => tester.tap(find.text('导入数据')),
     );
 
     await tester.runAsync(() async {
@@ -321,23 +277,11 @@ void main() {
     expect(service.validateConfig('[]'), isFalse);
     expect(service.validateConfig('{"books":[{"name":"book"}]}'), isFalse);
     expect(service.validateConfig('{"backup":{"books":[]}}'), isFalse);
-    expect(
-      service.validateConfig('{"general":{"threadCount":999}}'),
-      isFalse,
-    );
-    expect(
-      service.validateConfig('{"general":{"showUnread":"yes"}}'),
-      isFalse,
-    );
-    expect(
-      service.validateConfig('{"webService":{"webPort":70000}}'),
-      isFalse,
-    );
+    expect(service.validateConfig('{"general":{"threadCount":999}}'), isFalse);
+    expect(service.validateConfig('{"general":{"showUnread":"yes"}}'), isFalse);
+    expect(service.validateConfig('{"webService":{"webPort":70000}}'), isFalse);
     expect(service.validateConfig('{"general":{}}'), isFalse);
-    expect(
-      service.validateConfig('{"general":{"showUnread":false}}'),
-      isTrue,
-    );
+    expect(service.validateConfig('{"general":{"showUnread":false}}'), isTrue);
 
     expect(
       await provider.updateGeneral(

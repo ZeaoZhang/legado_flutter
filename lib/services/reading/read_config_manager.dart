@@ -5,7 +5,7 @@ import 'package:legado_ios/models/read_config.dart';
 
 /// Service for loading and saving ReadConfig
 class ReadConfigManager {
-  static const String _configKey = 'read_config';
+  static const String configKey = 'read_config';
 
   final SharedPreferences _prefs; // Injected
   ReadConfig? _cachedConfig;
@@ -20,7 +20,7 @@ class ReadConfigManager {
     }
 
     try {
-      final jsonString = _prefs.getString(_configKey);
+      final jsonString = _prefs.getString(configKey);
       if (jsonString != null) {
         final json = jsonDecode(jsonString) as Map<String, dynamic>;
         _cachedConfig = ReadConfig.fromJson(json);
@@ -39,7 +39,7 @@ class ReadConfigManager {
   Future<bool> saveReadConfig(ReadConfig config) async {
     try {
       final jsonString = jsonEncode(config.toJson());
-      if (!await _prefs.setString(_configKey, jsonString)) return false;
+      if (!await _prefs.setString(configKey, jsonString)) return false;
       _cachedConfig = config;
       AppLogger.instance.debug('[ReadConfigManager] Config saved successfully');
       return true;

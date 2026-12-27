@@ -1,7 +1,17 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_ios/services/backup/transfer_archive.dart';
+import 'package:legado_ios/models/read_config.dart';
+import 'package:legado_ios/models/settings/app_config.dart';
+import 'package:legado_ios/repositories/config_repository.dart';
+import 'package:legado_ios/services/purchase/reading_presets.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -23,6 +33,7 @@ void main() {
   }
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     root = await Directory.systemTemp.createTemp('transfer-test-');
@@ -79,9 +90,32 @@ void main() {
       'note': '批注',
     });
     await db.insert('servers', {'id': 1, 'password': 'SECRET_TRANSFER_CANARY'});
+    await db.insert('config', {
+      'key': 'webdav_config',
+      'value': 'PRIVATE_WEBDAV_CANARY',
+    });
+    await ReadingPresets(
+      ConfigRepository(),
+    ).save('通勤', ReadConfig.defaultConfig);
+    await db.insert('rss_sources', {
+      'source_url': 'https://feed.example/rss',
+      'source_name': '日报',
+      'header': 'PRIVATE_RSS_CANARY',
+      'rule_title': 'title@text',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final config = AppConfig.defaults();
+    await SettingsService(prefs).saveConfig(
+      config.copyWith(general: config.general.copyWith(showUnread: false)),
+    );
     await source.create(archive);
     await db.close();
+    SharedPreferences.setMockInitialValues({});
     db = await open('target.db');
+    await db.insert('config', {
+      'key': 'webdav_config',
+      'value': 'receiver-only',
+    });
     final existing = await File(p.join(to.path, book)).create(recursive: true);
     await existing.writeAsString('接收设备同名文件');
     await db.insert('books', {'book_url': book, 'name': '本机书'});
@@ -98,12 +132,21 @@ void main() {
     final preview = await target.prepare(archive);
     addTearDown(preview.dispose);
     expect(preview.originals, 1);
+    expect(preview.includesSettings, isTrue);
+    expect(preview.rssSources, 1);
+    expect(await db.query('rss_sources'), isEmpty);
+    final settings = SettingsService(await SharedPreferences.getInstance());
+    expect((await settings.loadConfig()).general.showUnread, isTrue);
     expect(preview.missingSourceCount, 0);
     expect(preview.booksWithMissingSources, 0);
-    expect(
-      String.fromCharCodes(await File(archive).readAsBytes()),
-      isNot(contains('SECRET_TRANSFER_CANARY')),
-    );
+    final contents = String.fromCharCodes(await File(archive).readAsBytes());
+    for (final marker in [
+      'SECRET_TRANSFER_CANARY',
+      'PRIVATE_WEBDAV_CANARY',
+      'PRIVATE_RSS_CANARY',
+    ]) {
+      expect(contents, isNot(contains(marker)));
+    }
     expect(preview.covers, 1);
     expect((await db.query('books')).single['name'], '本机书');
     await File(archive).delete();
@@ -135,9 +178,13 @@ void main() {
     expect((await db.query('text_annotations')).single['book_url'], restored);
     expect((await db.query('text_annotations')).single['note'], '批注');
     expect((await db.query('servers')).single['password'], 'local credential');
+    expect((await db.query('rss_sources')).single['rule_title'], 'title@text');
+    expect((await settings.loadConfig()).general.showUnread, isFalse);
+    expect((await ReadingPresets(ConfigRepository()).load()).single.name, '通勤');
+    expect(await ConfigRepository().getValue('webdav_config'), 'receiver-only');
   });
 
-  test('预览按接收端书源标识统计缺失依赖，不复制书源或登录信息', () async {
+  test('单文件补齐缺失书源，同地址保留本机规则和凭据', () async {
     const missing = 'https://missing.example';
     const installed = 'https://installed.example';
     final onlineArchive = p.join(root.path, 'online.legado');
@@ -147,7 +194,13 @@ void main() {
       await sender.insert('book_sources', {
         'book_source_url': missing,
         'book_source_name': '同名书源',
-        'header': 'SOURCE_LOGIN_CANARY',
+        'header': '{"User-Agent":"Reader/1.0","Cookie":"SOURCE_LOGIN_CANARY"}',
+        'variable': 'SOURCE_VARIABLE_CANARY',
+        'rule_search': '{"bookList":".book"}',
+      });
+      await sender.insert('book_sources', {
+        'book_source_url': installed,
+        'book_source_name': '归档内的同地址书源',
       });
       for (final (index, origin) in [missing, missing, installed].indexed) {
         await sender.insert('books', {
@@ -170,26 +223,78 @@ void main() {
 
     final preview = await target.prepare(onlineArchive);
     addTearDown(preview.dispose);
-    expect(preview.missingSourceCount, 1);
-    expect(preview.booksWithMissingSources, 2);
-    expect(
-      String.fromCharCodes(await File(onlineArchive).readAsBytes()),
-      isNot(contains('SOURCE_LOGIN_CANARY')),
-    );
+    expect(preview.bookSources, 2);
+    expect(preview.missingSourceCount, 0);
+    expect(preview.booksWithMissingSources, 0);
+    final bytes = String.fromCharCodes(await File(onlineArchive).readAsBytes());
+    expect(bytes, isNot(contains('SOURCE_LOGIN_CANARY')));
+    expect(bytes, isNot(contains('SOURCE_VARIABLE_CANARY')));
+    expect(await db.query('book_sources'), hasLength(1));
     await preview.restore();
+    final rows = await db.query('book_sources');
     expect(
-      (await db.query('book_sources')).single['header'],
+      rows.singleWhere((r) => r['book_source_url'] == installed)['header'],
       'receiver header',
     );
+    expect(
+      rows.singleWhere((r) => r['book_source_url'] == missing)['rule_search'],
+      '{"bookList":".book"}',
+    );
+    expect(
+      rows.singleWhere((r) => r['book_source_url'] == missing)['header'],
+      '{"User-Agent":"Reader/1.0"}',
+    );
+  });
 
-    await db.insert('book_sources', {
-      'book_source_url': missing,
-      'book_source_name': '接收端导入的书源',
+  test('旧版书库归档仍可导入，提示缺少的书源且不更改本机设置', () async {
+    final sender = await open('legacy.db');
+    await sender.insert('books', {
+      'book_url': 'https://legacy.example/book',
+      'origin': 'https://legacy.example',
+      'name': '旧版在线书',
     });
-    final afterImport = await target.prepare(onlineArchive);
-    addTearDown(afterImport.dispose);
-    expect(afterImport.missingSourceCount, 0);
-    expect(afterImport.booksWithMissingSources, 0);
+    await sender.close();
+    await service.setTestDatabase(db);
+    final bytes = await File(p.join(root.path, 'legacy.db')).readAsBytes();
+    final manifest = utf8.encode(
+      jsonEncode({
+        'version': 1,
+        'files': [
+          {
+            'name': 'library.db',
+            'size': bytes.length,
+            'sha256': sha256.convert(bytes).toString(),
+          },
+        ],
+      }),
+    );
+    await File(archive).writeAsBytes([
+      ...ascii.encode('LEGADO\u0000\u0001'),
+      ...(ByteData(4)..setUint32(0, manifest.length)).buffer.asUint8List(),
+      ...manifest,
+      ...bytes,
+    ]);
+    final preview = await target.prepare(archive);
+    addTearDown(preview.dispose);
+    expect(preview.includesSettings, isFalse);
+    expect(preview.missingSourceCount, 1);
+    expect(preview.booksWithMissingSources, 1);
+    await preview.restore();
+    expect((await db.query('books')).single['name'], '旧版在线书');
+    expect(await ConfigRepository().getValue('webdav_config'), 'receiver-only');
+  });
+
+  test('含登录凭据的订阅地址不生成可分享文件', () async {
+    await db.insert('rss_sources', {
+      'source_url': 'https://feed.example/rss?access_token=private',
+    });
+    final file = File(p.join(root.path, 'sensitive.legado'));
+    await expectLater(target.create(file.path), throwsFormatException);
+    expect(await file.exists(), isFalse);
+    expect(
+      (await db.query('rss_sources')).single['source_url'],
+      'https://feed.example/rss?access_token=private',
+    );
   });
 
   test('载荷损坏拒绝预览，不触碰接收端', () async {
@@ -226,6 +331,10 @@ void main() {
     final preview = await target.prepare(archive);
     addTearDown(preview.dispose);
     await expectLater(preview.restore(), throwsA(isA<DatabaseException>()));
+    expect(await db.query('rss_sources'), isEmpty);
+    expect(await ReadingPresets(ConfigRepository()).load(), isEmpty);
+    final settings = SettingsService(await SharedPreferences.getInstance());
+    expect((await settings.loadConfig()).general.showUnread, isTrue);
     expect((await db.query('books')).single['name'], '本机书');
     final files = await Directory(
       p.join(root.path, 'to'),

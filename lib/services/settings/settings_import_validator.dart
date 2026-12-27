@@ -153,6 +153,48 @@ class SettingsImportValidator {
     'privacy': {'recordLog': _Rule.boolValue, 'recordHeapDump': _Rule.boolValue},
   };
 
+  // Migration is a complete snapshot, unlike a partial settings import.
+  // Never include backup/sync paths, web service identity or diagnostics.
+  static const _portableSections = {
+    'general',
+    'source',
+    'reading',
+    'interface',
+    'network',
+    'cache',
+    'performance',
+  };
+
+  static Map<String, dynamic> portableSettings(AppConfig config) {
+    final json = config.toJson();
+    return {
+      for (final section in _portableSections)
+        section: {
+          for (final key in _sections[section]!.keys)
+            key: (json[section] as Map<String, dynamic>)[key],
+        },
+    };
+  }
+
+  static AppConfig parsePortable(Map<String, dynamic> document) {
+    if (document.length != _portableSections.length) {
+      throw const FormatException('迁移应用设置无效');
+    }
+    for (final section in _portableSections) {
+      final values = document[section];
+      final fields = _sections[section]!;
+      if (values is! Map<String, dynamic> ||
+          values.length != fields.length ||
+          !fields.keys.every(values.containsKey)) {
+        throw const FormatException('迁移应用设置字段无效');
+      }
+    }
+    if (!validateMap(document)) {
+      throw const FormatException('迁移应用设置值无效');
+    }
+    return AppConfig.fromJson(document);
+  }
+
   /// Returns true only for a settings document with at least one recognized
   /// section and valid types/ranges for every recognized field it contains.
   static bool validateMap(Map<String, dynamic> document) {

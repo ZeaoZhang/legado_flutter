@@ -5,18 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:legado_ios/models/custom_theme.dart';
 import 'package:legado_ios/models/theme_preset.dart';
+import 'package:legado_ios/services/theme/stored_themes.dart';
 import 'package:legado_ios/services/theme/theme_builder_service.dart';
 import 'package:legado_ios/services/theme/theme_scheduler_service.dart';
 import 'package:dio/dio.dart';
 
 /// Enhanced theme provider with preview, undo/redo, and scheduling support
 class ThemeProvider extends ChangeNotifier {
-  static const String _currentThemeIdKey = 'current_theme_id';
-  static const String _customThemesKey = 'custom_themes';
-  static const String _followSystemKey = 'follow_system_brightness';
-  // 保存当前主题的完整配置（用于持久化用户对预设主题的颜色修改）
-  static const String _currentThemeConfigKey = 'current_theme_config';
-
   // Current active theme
   CustomTheme? _currentTheme;
   bool _isDarkMode = false;
@@ -101,54 +96,23 @@ class ThemeProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Load settings from storage
+  /// Refresh after replacing persisted themes without restarting the scheduler.
+  Future<void> reloadSettings() async {
+    _undoStack.clear();
+    _redoStack.clear();
+    _previewTheme = null;
+    _isPreviewMode = false;
+    await _loadSettings();
+    notifyListeners();
+  }
+
   Future<void> _loadSettings() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-
-      // Load custom themes
-      final customThemesJson = prefs.getString(_customThemesKey);
-      if (customThemesJson != null) {
-        final List<dynamic> themesList = jsonDecode(customThemesJson);
-        _customThemes = themesList
-            .map((json) => CustomTheme.fromJson(json as Map<String, dynamic>))
-            .toList();
-      }
-
-      // 优先从完整配置加载当前主题（支持用户对预设主题的颜色修改）
-      final currentThemeConfigJson = prefs.getString(_currentThemeConfigKey);
-      if (currentThemeConfigJson != null) {
-        try {
-          final configMap =
-              jsonDecode(currentThemeConfigJson) as Map<String, dynamic>;
-          _currentTheme = ThemePresets.upgradeDefault(
-            CustomTheme.fromJson(configMap),
-          );
-        } catch (e) {
-          AppLogger.instance.debug(
-            'Failed to load theme config, falling back to ID: $e',
-          );
-          _currentTheme = null;
-        }
-      }
-
-      // 如果完整配置加载失败，回退到按 ID 查找
-      if (_currentTheme == null) {
-        final currentThemeId = prefs.getString(_currentThemeIdKey);
-        if (currentThemeId != null) {
-          _currentTheme = allThemes.firstWhere(
-            (theme) => theme.id == currentThemeId,
-            orElse: () => ThemePresets.defaultLight,
-          );
-        } else {
-          _currentTheme = ThemePresets.defaultLight;
-        }
-      }
-
-      _isDarkMode = _currentTheme?.isDark ?? false;
-
-      // Load system brightness setting
-      _followSystemBrightness = prefs.getBool(_followSystemKey) ?? false;
+      final themes = StoredThemes.load(await SharedPreferences.getInstance());
+      _customThemes = themes.custom;
+      _currentTheme = themes.current;
+      _isDarkMode = _currentTheme!.isDark;
+      _followSystemBrightness = themes.followSystem;
     } catch (e) {
       AppLogger.instance.debug('Failed to load theme settings: $e');
       _currentTheme = ThemePresets.defaultLight;
@@ -156,28 +120,22 @@ class ThemeProvider extends ChangeNotifier {
     }
   }
 
-  /// Save settings to storage
   Future<void> _saveSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-
-      // Save current theme ID
-      if (_currentTheme != null) {
-        await prefs.setString(_currentThemeIdKey, _currentTheme!.id);
-
-        // 保存当前主题的完整配置（支持用户对预设主题的颜色修改持久化）
-        final themeConfigJson = jsonEncode(_currentTheme!.toJson());
-        await prefs.setString(_currentThemeConfigKey, themeConfigJson);
-      }
-
-      // Save custom themes
-      final customThemesJson = jsonEncode(
-        _customThemes.map((theme) => theme.toJson()).toList(),
+      final themes = StoredThemes(
+        current: _currentTheme,
+        custom: _customThemes,
+        followSystem: _followSystemBrightness,
       );
-      await prefs.setString(_customThemesKey, customThemesJson);
-
-      // Save system brightness setting
-      await prefs.setBool(_followSystemKey, _followSystemBrightness);
+      for (final entry in themes.toStorage().entries) {
+        final value = entry.value;
+        if (value is bool) {
+          await prefs.setBool(entry.key, value);
+        } else {
+          await prefs.setString(entry.key, value as String);
+        }
+      }
     } catch (e) {
       AppLogger.instance.debug('Failed to save theme settings: $e');
     }

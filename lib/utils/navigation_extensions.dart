@@ -274,9 +274,6 @@ extension AppNavigation on BuildContext {
     go(AppRouter.home);
   }
 
-  /// 跳转到设置导入/导出页面
-  void goToSettingsExportImport() => push(AppRouter.settingsExportImport);
-
   /// 跳转到 TTS 配置页面
   void goToTtsConfig() => push(AppRouter.ttsConfig);
 

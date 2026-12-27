@@ -9,10 +9,14 @@ import 'package:file_picker/file_picker.dart';
 
 import 'package:legado_ios/providers/book_group_provider.dart';
 import 'package:legado_ios/providers/bookshelf_provider.dart';
+import 'package:legado_ios/providers/rss_management_provider.dart';
+import 'package:legado_ios/providers/settings_provider.dart';
+import 'package:legado_ios/providers/theme_provider.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_row_icon.dart';
 import 'package:legado_ios/services/backup/backup_service.dart';
 import 'package:legado_ios/services/backup/transfer_archive.dart';
 import 'package:legado_ios/services/database/database_service.dart';
+import 'package:legado_ios/services/subscription/subscription_auto_update_service.dart';
 import 'package:legado_ios/repositories/config_repository.dart';
 import 'package:legado_ios/utils/logger.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_section.dart';
@@ -164,9 +168,6 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
         }
       },
       onRefresh: _loadBackupFiles,
-      onCreateBackup: _createBackup,
-      onCreateTransfer: _createTransfer,
-      onRestoreFromFile: _restoreFromFile,
       onExportData: _exportData,
       onImportData: _importData,
       onAutoBackupEnabledChanged: _saveAutoBackupEnabled,
@@ -187,117 +188,29 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
 
   // ============ 操作方法 ============
 
-  Future<void> _createBackup() async {
-    setState(() {
-      _isLoading = true;
-      _statusMessage = '正在创建备份...';
-    });
-
-    try {
-      final backupDir = await _backupService.backupDirectory();
-      final backupPath = await _backupService.createAutoBackup(backupDir);
-      if (!mounted) return;
-
-      setState(() {
-        _statusMessage = '备份创建成功';
-      });
-
-      await _loadBackupFiles();
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('备份已保存: ${backupPath.split('/').last}')),
-        );
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _statusMessage = '备份失败: $e';
-      });
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  Future<void> _createTransfer() async {
+  Future<void> _exportData() async {
     if (_isLoading) return;
     setState(() {
       _isLoading = true;
-      _statusMessage = '正在创建换机归档…';
+      _statusMessage = '正在导出数据...';
     });
     try {
       final dir = await getApplicationDocumentsDirectory();
       final stamp = DateTime.now().microsecondsSinceEpoch;
       final name = 'legado_transfer_$stamp.${TransferArchive.extension}';
-      await _backupService.transferArchive.create(
+      final path = await _backupService.transferArchive.create(
         p.join(dir.path, 'backups', name),
       );
-      if (mounted) {
-        setState(
-          () => _statusMessage = '换机归档已保存：在「文件」App 的 Legado/backups 中找到 $name',
-        );
-      }
-      await _loadBackupFiles();
-    } catch (e) {
-      if (mounted) {
-        setState(
-          () => _statusMessage = e is FormatException ? e.message : '创建换机归档失败',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  Future<void> _restoreFromFile() =>
-      _pickBackup([TransferArchive.extension, 'db', 'json']);
-
-  Future<void> _pickBackup(List<String> extensions) async {
-    try {
-      final result = await FilePicker.platform.pickFiles(
-        type: extensions.contains(TransferArchive.extension)
-            ? FileType.any
-            : FileType.custom,
-        allowedExtensions: extensions.contains(TransferArchive.extension)
-            ? null
-            : extensions,
-      );
-      final path = result?.files.single.path;
-      if (path != null &&
-          !extensions.contains(
-            p.extension(path).toLowerCase().replaceFirst('.', ''),
-          )) {
-        if (mounted) setState(() => _statusMessage = '请选择支持的备份文件');
-        return;
-      }
-      if (!mounted || path == null) return;
-      await _confirmRestore(path);
-    } catch (e) {
-      if (mounted) setState(() => _statusMessage = '无法打开备份文件：$e');
-    }
-  }
-
-  Future<void> _exportData() async {
-    setState(() {
-      _isLoading = true;
-      _statusMessage = '正在导出数据...';
-    });
-
-    try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final exportPath = '${appDir.path}/exports/legado_export_$timestamp.json';
-
-      await _backupService.exportToJsonFile(exportPath);
       if (!mounted) return;
       final outcome = await ShareHelper.shareFileOutcome(
-        exportPath,
+        path,
         context: context,
         subject: 'Legado 数据导出',
         reportFailure: false,
       );
       if (!mounted) return;
-
+      await _loadBackupFiles();
+      if (!mounted) return;
       setState(() {
         _statusMessage = switch (outcome) {
           ShareOutcome.success => '导出成功',
@@ -306,35 +219,74 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
         };
       });
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _statusMessage = '导出失败: $e';
-      });
+      if (mounted) {
+        final message = e is FormatException ? e.message : e;
+        setState(() => _statusMessage = '导出失败：$message');
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
-  Future<void> _importData() => _pickBackup(['json']);
+  Future<void> _importData() async {
+    if (_isLoading) return;
+    setState(() => _isLoading = true);
+    String? path;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+      );
+      if (!mounted) return;
+      path = result?.files.single.path;
+      if (path == null) {
+        setState(() => _statusMessage = '未选择文件，当前数据未变更');
+        return;
+      }
+      final extension = p.extension(path).toLowerCase();
+      const supported = {'.${TransferArchive.extension}', '.db', '.json'};
+      if (!supported.contains(extension)) {
+        setState(() => _statusMessage = '请选择 .legado、DB 或 JSON 文件');
+        return;
+      }
+    } catch (e) {
+      if (mounted) setState(() => _statusMessage = '无法打开备份文件：$e');
+      return;
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+    await _confirmRestore(path);
+  }
 
   Future<void> _restoreBackup(Map<String, dynamic> backup) =>
       _confirmRestore(backup['path'] as String);
 
   Future<void> _confirmRestore(String path) async {
     if (_isLoading) return;
-    final json = path.endsWith('.json');
+    final json = path.toLowerCase().endsWith('.json');
     final transfer = path.toLowerCase().endsWith(
       '.${TransferArchive.extension}',
     );
-    final action = json ? '导入' : '恢复';
+    var action = json ? '导入' : '恢复';
     setState(() {
       _isLoading = true;
       _statusMessage = '正在检查备份…';
     });
     PreparedTransferArchive? prepared;
+    var snapshotCreated = false;
     try {
+      final settings = context.read<SettingsProvider?>();
+      if (json && settings != null) {
+        final document = await settings.readSettingsFile(path);
+        if (!mounted) return;
+        if (document != null) {
+          await _importSettings(settings, document);
+          return;
+        }
+      }
       if (transfer) {
         prepared = await _backupService.transferArchive.prepare(path);
+        if (prepared.includesSettings) action = '导入';
       }
       final valid = transfer || await _backupService.validateBackupFile(path);
       if (!mounted) return;
@@ -354,24 +306,42 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
           bytes: preview.bytes,
           missingSourceCount: preview.missingSourceCount,
           booksWithMissingSources: preview.booksWithMissingSources,
+          includesSettings: preview.includesSettings,
+          bookSources: preview.bookSources,
+          rssSources: preview.rssSources,
         );
       } else {
+        final details = json
+            ? 'JSON 数据将与现有记录合并，同名记录可能被覆盖。'
+            : '将用快照替换当前数据库，不会恢复本地书籍文件。';
         confirmed = await SettingConfirmDialog.show(
           context,
           title: '确认$action',
-          content: json
-              ? 'JSON 数据将与现有记录合并，同名记录可能被覆盖。导入前将自动备份当前数据库。'
-              : '将用快照替换当前数据库，不会恢复本地书籍文件。恢复前将自动备份当前数据库。',
+          content:
+              '${p.basename(path)}\n\n'
+              '请仅导入可信文件，来源规则可能执行脚本。\n\n'
+              '$details$action前将自动备份当前数据库。',
           confirmText: action,
           isDangerous: true,
         );
       }
-      if (!confirmed || !mounted) return;
+      if (!mounted) return;
+      if (!confirmed) {
+        setState(() => _statusMessage = '已取消$action，当前数据未变更');
+        return;
+      }
       setState(() => _statusMessage = '正在$action…');
       final books = context.read<BookshelfProvider?>();
       final groups = context.read<BookGroupProvider?>();
+      final rss = context.read<RSSManagementProvider?>();
+      final refreshSettings = preview?.includesSettings == true;
+      final theme = refreshSettings ? context.read<ThemeProvider?>() : null;
+      final subscriptions = refreshSettings
+          ? context.read<SubscriptionAutoUpdateService?>()
+          : null;
       final dir = await _backupService.backupDirectory();
       await _backupService.createAutoBackup(dir);
+      snapshotCreated = true;
       if (preview != null) {
         await preview.restore();
       } else if (json) {
@@ -379,16 +349,26 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
       } else {
         await _backupService.restoreDatabase(path);
       }
-      await groups?.loadGroups();
-      await books?.loadBooks();
-      if (!mounted) return;
-      await _loadSettings();
-      if (mounted) setState(() => _statusMessage = '$action成功');
+      final refreshed = await _refreshAfterRestore(
+        settings: refreshSettings ? settings : null,
+        theme: theme,
+        subscriptions: subscriptions,
+        books: books,
+        groups: groups,
+        rss: rss,
+      );
+      if (mounted) {
+        setState(() {
+          _statusMessage = refreshed
+              ? '$action成功'
+              : '$action成功，但部分数据刷新失败，请重启应用';
+        });
+      }
     } catch (e) {
       if (mounted) {
         setState(
           () => _statusMessage = transfer
-              ? (e is FormatException ? e.message : '无法恢复换机归档')
+              ? (e is FormatException ? e.message : '无法$action换机归档')
               : '$action失败：$e',
         );
       }
@@ -398,9 +378,100 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
       } catch (_) {
         AppLogger.instance.warning('无法清理换机归档预览');
       }
-      if (mounted) await _loadBackupFiles();
+      if (mounted && snapshotCreated) await _loadBackupFiles();
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  Future<void> _importSettings(
+    SettingsProvider settings,
+    String document,
+  ) async {
+    setState(() => _statusMessage = null);
+    final confirmed = await SettingConfirmDialog.show(
+      context,
+      title: '确认导入设置',
+      content:
+          '仅导入文件中的受支持设置项，未包含的设置保持不变。'
+          '不会恢复主题配色、书籍、阅读进度、购买记录、书源或订阅源。'
+          '网络、日志和订阅自动更新立即应用；Web 服务自动启动与端口将在下次启动应用时生效。',
+      confirmText: '导入',
+    );
+    if (!mounted) return;
+    if (!confirmed) {
+      setState(() => _statusMessage = '已取消导入，当前设置未变更');
+      return;
+    }
+    final subscriptions = context.read<SubscriptionAutoUpdateService?>();
+    final success = await settings.importConfig(document);
+    if (!mounted) return;
+    if (!success) {
+      setState(() {
+        _statusMessage = settings.lastSaveMayHaveChanged
+            ? '设置导入失败，部分设置可能已变更，请重启应用后检查'
+            : '设置导入失败，当前设置未变更';
+      });
+      return;
+    }
+    final refreshed = _refreshSubscriptions(settings, subscriptions);
+    setState(() {
+      _statusMessage = refreshed ? '设置导入成功' : '设置导入成功，但订阅自动更新未刷新，请重启应用';
+    });
+  }
+
+  bool _refreshSubscriptions(
+    SettingsProvider settings,
+    SubscriptionAutoUpdateService? subscriptions,
+  ) {
+    if (subscriptions == null) return true;
+    try {
+      final general = settings.general;
+      if (general.autoUpdateSubscription) {
+        subscriptions.start(checkInterval: general.subscriptionUpdateInterval);
+      } else {
+        subscriptions.stop();
+      }
+      return true;
+    } catch (e) {
+      AppLogger.instance.error('刷新订阅自动更新失败', e);
+      return false;
+    }
+  }
+
+  Future<bool> _refreshAfterRestore({
+    required SettingsProvider? settings,
+    required ThemeProvider? theme,
+    required SubscriptionAutoUpdateService? subscriptions,
+    required BookshelfProvider? books,
+    required BookGroupProvider? groups,
+    required RSSManagementProvider? rss,
+  }) async {
+    var refreshed = true;
+    Future<void> refresh(Future<void> Function() load) async {
+      try {
+        await load();
+      } catch (e) {
+        refreshed = false;
+        AppLogger.instance.error('恢复后刷新数据失败', e);
+      }
+    }
+
+    if (settings != null) {
+      await refresh(settings.initialize);
+      if (settings.error != null ||
+          !_refreshSubscriptions(settings, subscriptions)) {
+        refreshed = false;
+      }
+    }
+    if (theme != null) await refresh(theme.reloadSettings);
+    if (groups != null) await refresh(groups.loadGroups);
+    if (books != null) await refresh(books.loadBooks);
+    if (rss != null) await refresh(rss.refresh);
+    await _loadSettings();
+    return refreshed &&
+        groups?.error == null &&
+        books?.error == null &&
+        rss?.error == null;
   }
 
   Future<void> _deleteBackup(Map<String, dynamic> backup) async {
@@ -494,8 +565,6 @@ class BackupSettingsView extends StatelessWidget {
     required this.autoBackupInterval,
     required this.maxBackupCount,
     required this.onRefresh,
-    required this.onCreateBackup,
-    required this.onRestoreFromFile,
     required this.onExportData,
     required this.onImportData,
     required this.onAutoBackupEnabledChanged,
@@ -506,7 +575,6 @@ class BackupSettingsView extends StatelessWidget {
     required this.onDeleteBackup,
     required this.onCleanOldBackups,
     this.onBack,
-    this.onCreateTransfer,
   });
 
   final bool isLoading;
@@ -517,9 +585,6 @@ class BackupSettingsView extends StatelessWidget {
   final int maxBackupCount;
   final VoidCallback? onBack;
   final VoidCallback onRefresh;
-  final VoidCallback onCreateBackup;
-  final VoidCallback? onCreateTransfer;
-  final VoidCallback onRestoreFromFile;
   final VoidCallback onExportData;
   final VoidCallback onImportData;
   final ValueChanged<bool> onAutoBackupEnabledChanged;
@@ -585,42 +650,17 @@ class BackupSettingsView extends StatelessWidget {
                 if (statusMessage != null) const SizedBox(height: 16),
                 SettingSection(
                   title: '快捷操作',
+                  subtitle:
+                      '一个 .legado 文件包含书库、原书、封面、来源和设置。'
+                      '自定义规则中手写的敏感信息可能一并导出，请妥善保管。',
                   children: [
-                    if (onCreateTransfer != null)
-                      SettingActionTile(
-                        title: '创建换机归档',
-                        subtitle: '包含原书、封面和阅读记录，仅保存到本机文件',
-                        leading: const SettingRowIcon(
-                          CupertinoIcons.archivebox,
-                        ),
-                        onTap: isLoading ? null : onCreateTransfer,
-                      ),
-                    SettingActionTile(
-                      title: '立即备份',
-                      subtitle: '创建数据库快照，不含本地书籍文件',
-                      leading: const SettingRowIcon(
-                        CupertinoIcons.arrow_up_doc,
-                      ),
-                      onTap: isLoading ? null : onCreateBackup,
-                    ),
-                    SettingActionTile(
-                      title: '从文件恢复',
-                      subtitle: '预览换机归档，或恢复旧版 DB / JSON 备份',
-                      leading: SettingRowIcon(
-                        CupertinoIcons.arrow_down_doc,
-                        color: tokens.warning,
-                      ),
-                      onTap: isLoading ? null : onRestoreFromFile,
-                    ),
                     SettingActionTile(
                       title: '导出数据',
-                      subtitle: '分享书架、分组、来源与配置（JSON）',
                       leading: const SettingRowIcon(CupertinoIcons.share),
                       onTap: isLoading ? null : onExportData,
                     ),
                     SettingActionTile(
                       title: '导入数据',
-                      subtitle: '从JSON文件导入数据',
                       leading: const SettingRowIcon(
                         CupertinoIcons.tray_arrow_down,
                       ),
@@ -634,7 +674,7 @@ class BackupSettingsView extends StatelessWidget {
                   children: [
                     SettingSwitch(
                       title: '启用自动备份',
-                      subtitle: '应用切换前后台时检查备份间隔',
+                      subtitle: '切换前后台时检查数据库备份间隔，不含原书文件',
                       leading: const SettingRowIcon(CupertinoIcons.clock),
                       value: autoBackupEnabled,
                       onChanged: onAutoBackupEnabledChanged,
@@ -709,7 +749,8 @@ class BackupSettingsView extends StatelessWidget {
                     if (backupFiles.length > 1)
                       SettingActionTile(
                         title: '清理旧备份',
-                        subtitle: '保留最新的 $maxBackupCount 个备份',
+                        subtitle:
+                            '保留最新的 $maxBackupCount 个 DB / JSON 备份，不清理 .legado 文件',
                         leading: SettingRowIcon(
                           CupertinoIcons.trash,
                           color: tokens.error,
@@ -737,12 +778,11 @@ class BackupSettingsView extends StatelessWidget {
           value: 'restore',
           icon: CupertinoIcons.arrow_counterclockwise,
         ),
-        if (backup['type'] != 'transfer')
-          IOSActionSheetAction(
-            label: '分享备份文件',
-            value: 'share',
-            icon: CupertinoIcons.share,
-          ),
+        IOSActionSheetAction(
+          label: '分享备份文件',
+          value: 'share',
+          icon: CupertinoIcons.share,
+        ),
         IOSActionSheetAction(
           label: '删除此备份',
           value: 'delete',
@@ -771,20 +811,32 @@ Future<bool> showTransferRestoreConfirmation(
   required int bytes,
   required int missingSourceCount,
   required int booksWithMissingSources,
+  required bool includesSettings,
+  required int bookSources,
+  required int rssSources,
 }) {
   final sourceWarning = missingSourceCount == 0
       ? ''
-      : '\n\n本机缺少 $missingSourceCount 个书源，可能影响 $booksWithMissingSources 本在线书籍阅读。'
-            '归档不包含书源规则或登录凭据。请前往「我的 → 书源管理 → … → 导入/导出」导入原书源，必要时重新登录。';
+      : '\n\n缺少 $missingSourceCount 个书源，可能影响 $booksWithMissingSources 本在线书籍阅读。'
+            '请前往「我的 → 书源管理 → … → 导入/导出」导入原书源，必要时重新登录。';
+  final sourceCounts = includesSettings
+      ? '$bookSources 个书源 · $rssSources 个订阅源\n'
+      : '';
+  final details = includesSettings
+      ? '仅导入可信归档，来源规则可能执行脚本。\n\n'
+            '将替换本机书库和阅读记录，恢复应用偏好和排版预设。'
+            '书源和订阅源将合并，同地址保留本机来源。'
+      : '将替换本机书库记录（包括目录、进度、书签和批注），保留本机配置及来源。'
+            '旧版归档不包含书源规则。';
   return SettingConfirmDialog.show(
     context,
-    title: '换机归档预览',
+    title: includesSettings ? '数据导入预览' : '换机归档预览',
     content:
         '$books 本书 · $originals 份原书 · $covers 张封面\n'
-        '${(bytes / 1048576).toStringAsFixed(2)} MB\n\n'
-        '将替换本机书库记录（包括目录、进度、书签和批注），保留本机配置、来源及已有原书文件。'
-        '同名文件不会被覆盖，恢复前会自动创建数据库快照。$sourceWarning',
-    confirmText: '恢复书库',
+        '$sourceCounts${(bytes / 1048576).toStringAsFixed(2)} MB\n\n'
+        '$details\n\n'
+        '不含登录凭据。已有原书文件不会被覆盖，恢复前会自动创建数据库快照。$sourceWarning',
+    confirmText: includesSettings ? '确认导入' : '恢复书库',
     isDangerous: true,
   );
 }

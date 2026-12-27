@@ -13,7 +13,6 @@ import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/utils/routes/settings_routes.dart';
 import 'package:legado_ios/widgets/common/ios_style_widgets.dart';
 import 'package:provider/provider.dart';
-import 'package:legado_ios/pages/settings/settings_export_import_page.dart';
 import 'package:legado_ios/pages/settings/settings_screen.dart';
 import 'package:legado_ios/pages/settings/siri_shortcuts_settings_page.dart';
 import 'package:siri_shortcuts/siri_shortcuts.dart';
@@ -60,7 +59,6 @@ void main() {
       '网络设置',
       '代理设置',
       '存储与缓存',
-      '导出/导入设置',
       '预下载设置',
       '书源监控',
       '高级设置',
@@ -73,6 +71,7 @@ void main() {
       'Web 服务',
       '云同步',
       '备份与恢复',
+      '导出/导入设置',
       '替换规则',
       '隐私与安全',
     ]) {
@@ -278,24 +277,6 @@ void main() {
     router.pop();
     await tester.pumpAndSettle();
     expect(find.byType(MyMainPage), findsOneWidget);
-  });
-
-  testWidgets('settings export import page uses iOS grouped layout', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      const MaterialApp(home: SettingsExportImportPage()),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.byType(CupertinoSliverNavigationBar), findsOneWidget);
-    expect(find.text('导出/导入设置'), findsWidgets);
-    expect(find.text('导出设置'), findsOneWidget);
-    expect(find.text('导入设置'), findsOneWidget);
-    expect(
-      find.textContaining('不包含主题配色与自定义主题、书籍数据、阅读进度、购买记录、书源或 RSS 规则'),
-      findsOneWidget,
-    );
   });
 
   testWidgets('performance monitor page uses iOS grouped layout', (

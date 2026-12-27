@@ -49,7 +49,6 @@ class AppRouter {
   static const String rssAutoRefreshSettings = '/rss-auto-refresh-settings';
   static const String rssSplitView = '/rss-split-view';
   static const String bookGroup = '/book-group';
-  static const String settingsExportImport = '/settings/export-import';
   static const String ttsConfig = '/tts/config';
   static const String themeGallery = '/theme/gallery';
   static const String themeSchedule = '/theme/schedule';

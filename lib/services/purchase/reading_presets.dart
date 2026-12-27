@@ -25,7 +25,7 @@ class ReadingPresetNameConflict extends StateError {
 class ReadingPresets {
   ReadingPresets(this._repository);
 
-  static const _key = 'reading_typography_presets';
+  static const storageKey = 'reading_typography_presets';
   static final _writeLock = Lock();
   static const maxNameLength = 40;
   static const _fields = {
@@ -52,8 +52,11 @@ class ReadingPresets {
   }
 
   Future<List<ReadingPreset>> load() async {
-    final raw = await _repository.getValue(_key);
-    if (raw == null) return [];
+    final raw = await _repository.getValue(storageKey);
+    return raw == null ? [] : decode(raw);
+  }
+
+  static List<ReadingPreset> decode(String raw) {
     final json = jsonDecode(raw);
     if (json is! Map || json['version'] != 1 || json['presets'] is! List) {
       throw const FormatException('Unsupported reading presets format');
@@ -101,7 +104,7 @@ class ReadingPresets {
       });
 
   Future<void> _write(List<ReadingPreset> presets) => _repository.setValue(
-    _key,
+    storageKey,
     jsonEncode({'version': 1, 'presets': presets}),
   );
 }

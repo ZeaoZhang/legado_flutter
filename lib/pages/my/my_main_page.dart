@@ -377,7 +377,8 @@ class MyMainPage extends StatelessWidget {
             '• WebDAV 同步：阅读进度、书签、批注和配置\n'
             '• 替换规则: 净化内容\n'
             '• 主题定制: 个性化界面\n\n'
-            '换机时请使用「备份与恢复」中的换机归档。',
+            '换机时，在「备份与恢复」中选择「导出数据」，将 .legado 文件传到新设备，'
+            '再选择「导入数据」预览并确认。归档不含登录凭据，请仅导入可信文件。',
             textAlign: TextAlign.left,
           ),
         ),

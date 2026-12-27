@@ -18,7 +18,6 @@ import 'package:legado_ios/pages/settings/backup_settings_page.dart';
 import 'package:legado_ios/pages/settings/reading_settings_page.dart';
 import 'package:legado_ios/pages/settings/proxy_settings_page.dart';
 import 'package:legado_ios/pages/settings/book_source_monitor_dashboard.dart';
-import 'package:legado_ios/pages/settings/settings_export_import_page.dart';
 import 'package:legado_ios/pages/settings/logs_viewer_page.dart';
 import 'package:legado_ios/pages/settings/performance_monitor_page.dart';
 import 'package:legado_ios/pages/settings/config_qr_scanner_page.dart';
@@ -135,11 +134,6 @@ List<RouteBase> getSettingsRoutes() {
           builder: (context, state) => const ChangelogPage(),
         ),
       ],
-    ),
-    GoRoute(
-      path: AppRouter.settingsExportImport,
-      name: 'settingsExportImport',
-      builder: (context, state) => const SettingsExportImportPage(),
     ),
     GoRoute(
       path: AppRouter.themeGallery,

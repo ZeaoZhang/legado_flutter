@@ -4,6 +4,10 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:legado_ios/constants/app_constants.dart';
+import 'package:legado_ios/repositories/config_repository.dart';
+import 'package:legado_ios/services/backup/transfer_preferences.dart';
+import 'package:legado_ios/services/book_source_change_notifier.dart';
+import 'package:legado_ios/services/purchase/reading_presets.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/services/file/file_service.dart';
 import 'package:path/path.dart' as p;
@@ -45,6 +49,19 @@ class TransferArchive {
     'reading_stats',
     'read_records',
   };
+  static const _sources = {'book_sources', 'rss_sources'};
+  static const _sourceKeys = [
+    ('book_sources', 'book_source_url'),
+    ('rss_sources', 'source_url'),
+  ];
+  static const _fullTables = {..._libraryTables, ..._sources, 'config'};
+  static const _preferencesKey = 'transfer_preferences';
+  static const _portableKeys = {
+    ReadingPresets.storageKey,
+    ConfigRepository.keyAutoBackup,
+    'auto_backup_interval',
+    'max_backup_count',
+  };
   static const _linked = {
     'book_chapters',
     'reading_progress',
@@ -62,6 +79,114 @@ class TransferArchive {
   static Never _invalid() => throw const FormatException('换机归档损坏或包含不支持的文件');
   static String _id(String value) => '"${value.replaceAll('"', '""')}"';
 
+  // Opaque scripts and custom headers can carry account state. Retain only
+  // ordinary, static request metadata and never evaluate rules during backup.
+  static final _dynamicHeader = RegExp(
+    r'[\r\n]|\{\{|@js:|<js>',
+    caseSensitive: false,
+  );
+  static final _credentialParam = RegExp(
+    r'^(?:access[_-]?token|refresh[_-]?token|token|password|passwd|api[_-]?key|authorization|cookie|session[_-]?id)$',
+    caseSensitive: false,
+  );
+
+  static void _checkSourceUrl(Object? url) {
+    if (url is! String || url.trim().isEmpty) _invalid();
+    final uri = Uri.tryParse(url);
+    if (uri == null) {
+      return; // Some sources use rule expressions as identifiers.
+    }
+    if (uri.userInfo.isNotEmpty ||
+        uri.queryParameters.keys.any(_credentialParam.hasMatch)) {
+      throw const FormatException('书源或订阅源地址含登录信息，请移除地址中的凭据后再导出');
+    }
+  }
+
+  static String? _portableHeader(String? value) {
+    if (value == null || value.isEmpty) return null;
+    const allowed = {'user-agent', 'accept', 'accept-language', 'content-type'};
+    try {
+      final fields = jsonDecode(value);
+      if (fields is! Map<String, dynamic>) return null;
+      fields.removeWhere(
+        (key, v) =>
+            !allowed.contains(key.toLowerCase()) ||
+            v is! String ||
+            _dynamicHeader.hasMatch(v),
+      );
+      return fields.isEmpty ? null : jsonEncode(fields);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  // Only copy portable values. In particular, the config table can contain
+  // WebDAV credentials, local paths, and unrelated plugin state.
+  static Future<void> _prepareSettings(
+    Transaction tx,
+    String preferences,
+  ) async {
+    await tx.delete(
+      'config',
+      where:
+          'key IS NULL OR key NOT IN (${List.filled(_portableKeys.length, '?').join(',')})',
+      whereArgs: _portableKeys.toList(),
+    );
+    await tx.insert('config', {'key': _preferencesKey, 'value': preferences});
+    for (final table in ['books', 'book_chapters', 'book_sources']) {
+      await tx.update(table, {'variable': null}, where: 'variable IS NOT NULL');
+    }
+    for (final (table, url) in _sourceKeys) {
+      final batch = tx.batch();
+      for (final row in await tx.query(table, columns: [url, 'header'])) {
+        _checkSourceUrl(row[url]);
+        final raw = row['header'] as String?;
+        if (raw == null) continue;
+        final header = _portableHeader(raw);
+        if (raw != header) {
+          batch.update(
+            table,
+            {'header': header},
+            where: '$url = ?',
+            whereArgs: [row[url]],
+          );
+        }
+      }
+      if (batch.length > 0) await batch.commit(noResult: true);
+    }
+  }
+
+  static Future<(TransferPreferences, Map<String, String>)> _readSettings(
+    Database db,
+  ) async {
+    final rows = await db.query('config', limit: _portableKeys.length + 2);
+    final config = <String, String>{};
+    TransferPreferences? preferences;
+    for (final row in rows) {
+      final key = row['key'];
+      final value = row['value'];
+      if (key is! String || value is! String) _invalid();
+      if (key == _preferencesKey) {
+        preferences = TransferPreferences.parse(value);
+        continue;
+      }
+      if (!_portableKeys.contains(key)) _invalid();
+      switch (key) {
+        case ReadingPresets.storageKey:
+          ReadingPresets.decode(value);
+        case ConfigRepository.keyAutoBackup:
+          if (value != 'true' && value != 'false') _invalid();
+        case 'auto_backup_interval':
+          if (!const {'6', '12', '24', '48', '72'}.contains(value)) _invalid();
+        case 'max_backup_count':
+          if (!const {'3', '5', '10', '20'}.contains(value)) _invalid();
+      }
+      config[key] = value;
+    }
+    if (preferences == null) _invalid();
+    return (preferences, config);
+  }
+
   Future<String> create(String destination) async {
     final target = File(destination);
     await target.parent.create(recursive: true);
@@ -69,6 +194,7 @@ class TransferArchive {
     final stage = await (await _temporary()).createTemp('.legado-transfer-');
     Directory? publish;
     try {
+      final preferences = await TransferPreferences.capture();
       final raw = p.join(stage.path, 'raw.db');
       await _service.writeSnapshot(raw);
       final roots = [await _appData(), await _documents(), await _temporary()];
@@ -105,9 +231,10 @@ class TransferArchive {
         final tables = await _tables(db);
         await db.transaction((tx) async {
           for (final table
-              in tables.difference(_libraryTables).toList().reversed) {
+              in tables.difference(_fullTables).toList().reversed) {
             await tx.delete(_id(table));
           }
+          await _prepareSettings(tx, preferences);
           await _rewrite(tx, (book, local) async {
             if (!local) {
               if (!_remote(book)) _invalid();
@@ -123,6 +250,7 @@ class TransferArchive {
             return add(file, name);
           }, cover);
         });
+        await _readSettings(db);
         // Repack instead of shipping deleted pages containing private rows.
         await db.execute('VACUUM INTO ?', [snapshot.path]);
       } finally {
@@ -136,7 +264,7 @@ class TransferArchive {
       final ordered = [dbEntry, ...entries];
       final manifest = utf8.encode(
         jsonEncode({
-          'version': 1,
+          'version': 2,
           'files': ordered.map((entry) => entry.toJson()).toList(),
         }),
       );
@@ -183,6 +311,7 @@ class TransferArchive {
     try {
       final input = await file.open();
       late final List<_Payload> files;
+      late final int version;
       try {
         if (ascii.decode(await input.read(_magic.length), allowInvalid: true) !=
             _magic) {
@@ -194,10 +323,9 @@ class TransferArchive {
         if (size == 0 || size > _maxManifest) _invalid();
         final bytes = await input.read(size);
         if (bytes.length != size) _invalid();
-        files = _manifest(
-          jsonDecode(utf8.decode(bytes)),
-          length - _magic.length - 4 - size,
-        );
+        final manifest = jsonDecode(utf8.decode(bytes));
+        files = _manifest(manifest, length - _magic.length - 4 - size);
+        version = manifest['version'] as int;
         for (final payload in files) {
           final output = await File(
             p.join(stage.path, payload.name),
@@ -226,10 +354,15 @@ class TransferArchive {
         await input.close();
       }
       final snapshot = p.join(stage.path, _database);
+      if (!await _service.isCompatibleSnapshot(snapshot)) _invalid();
       final db = await openReadOnlyDatabase(snapshot, singleInstance: false);
       final names = files.skip(1).map((file) => file.name).toSet();
       final used = <String>{};
       int books;
+      TransferPreferences? preferences;
+      Map<String, String> config = const {};
+      var bookSources = 0;
+      var rssSources = 0;
       final booksBySource = <String, int>{};
       try {
         final schema = await db.rawQuery('SELECT type, sql FROM sqlite_master');
@@ -243,7 +376,8 @@ class TransferArchive {
         )) {
           _invalid();
         }
-        for (final table in (await _tables(db)).difference(_libraryTables)) {
+        final allowed = version == 1 ? _libraryTables : _fullTables;
+        for (final table in (await _tables(db)).difference(allowed)) {
           if ((await db.rawQuery(
             'SELECT 1 FROM ${_id(table)} LIMIT 1',
           )).isNotEmpty) {
@@ -286,10 +420,36 @@ class TransferArchive {
           }
         });
         if (used.length != names.length) _invalid();
+        if (version == 2) {
+          (preferences, config) = await _readSettings(db);
+          for (final (table, url) in _sourceKeys) {
+            final rows = await db.query(table, columns: [url, 'header']);
+            for (final row in rows) {
+              _checkSourceUrl(row[url]);
+              final header = row['header'];
+              if (header != null &&
+                  (header is! String || _portableHeader(header) != header)) {
+                _invalid();
+              }
+              if (table == 'book_sources') booksBySource.remove(row[url]);
+            }
+            if (table == 'book_sources') {
+              bookSources = rows.length;
+            } else {
+              rssSources = rows.length;
+            }
+          }
+          for (final table in ['books', 'book_chapters', 'book_sources']) {
+            if ((await db.rawQuery(
+              'SELECT 1 FROM $table WHERE variable IS NOT NULL LIMIT 1',
+            )).isNotEmpty) {
+              _invalid();
+            }
+          }
+        }
       } finally {
         await db.close();
       }
-      if (!await _service.isCompatibleSnapshot(snapshot)) _invalid();
       if (booksBySource.isNotEmpty) {
         // Compare source identities only; never read source rules or credentials.
         final receiver = await _service.database;
@@ -308,6 +468,10 @@ class TransferArchive {
         length,
         booksBySource.length,
         booksBySource.values.fold(0, (total, count) => total + count),
+        preferences,
+        config,
+        bookSources,
+        rssSources,
       );
     } catch (_) {
       await stage.delete(recursive: true);
@@ -315,7 +479,9 @@ class TransferArchive {
     }
   }
 
-  Future<void> _restore(Directory stage, List<_Payload> files) async {
+  Future<void> _restore(PreparedTransferArchive preview) async {
+    final stage = preview._stage;
+    final files = preview._files;
     final root = await _appData();
     final books = Directory(p.join(root.path, AppConstants.booksPath));
     await root.create(recursive: true);
@@ -368,15 +534,29 @@ class TransferArchive {
       } finally {
         await db.close();
       }
+      final preferences = preview._preferences;
       final preserve = (await _tables(
         await _service.database,
       )).difference(_libraryTables);
-      await _service.restoreSnapshot(
+      if (preferences != null) preserve.removeAll(_sources);
+      Future<void> commit() => _service.restoreSnapshot(
         snapshot,
         localConfigKeys: const {},
         preserveTables: preserve,
+        mergeTables: _sources,
+        configOverrides: preview._config,
       );
+      if (preferences == null) {
+        await commit();
+      } else {
+        await preferences.restoreWith(commit);
+      }
       committed = true;
+      if (preview.bookSources > 0) {
+        BookSourceChangeNotifier.instance.notifyChanged(
+          reason: 'transferArchive',
+        );
+      }
     } finally {
       if (!committed && assets != null) await assets.delete(recursive: true);
     }
@@ -565,7 +745,7 @@ class TransferArchive {
   static List<_Payload> _manifest(Object? manifest, int payloadSize) {
     if (manifest is! Map<String, dynamic> ||
         manifest.length != 2 ||
-        manifest['version'] != 1 ||
+        !const {1, 2}.contains(manifest['version']) ||
         manifest['version'] is! int) {
       _invalid();
     }
@@ -664,6 +844,10 @@ class PreparedTransferArchive {
     this.bytes,
     this.missingSourceCount,
     this.booksWithMissingSources,
+    this._preferences,
+    this._config,
+    this.bookSources,
+    this.rssSources,
   );
 
   final TransferArchive _owner;
@@ -673,6 +857,11 @@ class PreparedTransferArchive {
   final int bytes;
   final int missingSourceCount;
   final int booksWithMissingSources;
+  final TransferPreferences? _preferences;
+  final Map<String, String> _config;
+  bool get includesSettings => _preferences != null;
+  final int bookSources;
+  final int rssSources;
   int get originals => _files
       .where((entry) => TransferArchive._validBookName(entry.name))
       .length;
@@ -686,7 +875,7 @@ class PreparedTransferArchive {
   Future<void> restore() {
     if (_consumed) throw StateError('此归档预览已关闭');
     _consumed = true;
-    return _restore = _owner._restore(_stage, _files);
+    return _restore = _owner._restore(this);
   }
 
   Future<void> dispose() => _dispose ??= _discard();

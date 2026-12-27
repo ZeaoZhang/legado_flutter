@@ -269,6 +269,8 @@ class DatabaseService {
     String file, {
     required Set<String> localConfigKeys,
     Set<String> preserveTables = const {},
+    Set<String> mergeTables = const {},
+    Map<String, String> configOverrides = const {},
   }) => _snapshotLock.synchronized(() async {
     final db = await database;
     final source = await _openSnapshot(file);
@@ -300,7 +302,7 @@ class DatabaseService {
               );
         await txn.execute('PRAGMA defer_foreign_keys = ON');
         for (final table in tables.toList().reversed) {
-          if (table != cacheFence) {
+          if (table != cacheFence && !mergeTables.contains(table)) {
             await txn.execute('DELETE FROM main.${_identifier(table)}');
           }
         }
@@ -318,8 +320,9 @@ class DatabaseService {
               batch.insert(
                 _identifier(table),
                 cursor.current,
-                conflictAlgorithm:
-                    table == cacheFence ? ConflictAlgorithm.ignore : null,
+                conflictAlgorithm: table == cacheFence || mergeTables.contains(table)
+                    ? ConflictAlgorithm.ignore
+                    : null,
               );
               if (++count == 100) {
                 await batch.commit(noResult: true);
@@ -337,6 +340,12 @@ class DatabaseService {
         }
         for (final row in localSettings) {
           await txn.insert('config', row);
+        }
+        for (final entry in configOverrides.entries) {
+          await txn.insert('config', {
+            'key': entry.key,
+            'value': entry.value,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
       });
     } finally {

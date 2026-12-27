@@ -49,8 +49,6 @@ void main() {
 
   group('发布剩余入口与控件验证', () {
     testWidgets('备份导出和恢复入口可见且按钮回调有效', (tester) async {
-      var createCount = 0;
-      var restoreFileCount = 0;
       var exportCount = 0;
       var importCount = 0;
       var refreshCount = 0;
@@ -70,11 +68,11 @@ void main() {
           'path': '/tmp/legado_auto.db',
         },
         <String, dynamic>{
-          'name': 'legado_export.json',
-          'type': 'json',
+          'name': 'legado_export.legado',
+          'type': 'transfer',
           'size_mb': 0.8,
           'modified': DateTime(2026, 5, 21, 11, 45).millisecondsSinceEpoch,
-          'path': '/tmp/legado_export.json',
+          'path': '/tmp/legado_export.legado',
         },
       ];
 
@@ -90,8 +88,6 @@ void main() {
                 autoBackupInterval: autoBackupInterval,
                 maxBackupCount: maxBackupCount,
                 onRefresh: () => refreshCount++,
-                onCreateBackup: () => createCount++,
-                onRestoreFromFile: () => restoreFileCount++,
                 onExportData: () => exportCount++,
                 onImportData: () => importCount++,
                 onAutoBackupEnabledChanged: (value) {
@@ -116,23 +112,20 @@ void main() {
 
       expect(find.text('备份与恢复'), findsOneWidget);
       expect(find.text('备份创建成功'), findsOneWidget);
-      expect(find.text('立即备份'), findsOneWidget);
-      expect(find.textContaining('不含本地书籍文件'), findsOneWidget);
-      expect(find.text('从文件恢复'), findsOneWidget);
+      expect(find.text('立即备份'), findsNothing);
+      expect(find.text('创建换机归档'), findsNothing);
+      expect(find.text('从文件恢复'), findsNothing);
+      expect(find.textContaining('敏感信息'), findsOneWidget);
       expect(find.text('导出数据'), findsOneWidget);
       expect(find.text('导入数据'), findsOneWidget);
       expect(find.text('启用自动备份'), findsOneWidget);
       expect(find.text('备份间隔'), findsOneWidget);
       expect(find.text('保留备份数量'), findsOneWidget);
       expect(find.text('legado_auto.db'), findsOneWidget);
-      expect(find.text('legado_export.json'), findsOneWidget);
+      expect(find.text('legado_export.legado'), findsOneWidget);
       expect(find.text('清理旧备份'), findsOneWidget);
 
       await tester.tap(find.byIcon(CupertinoIcons.refresh));
-      await tester.pump();
-      await tester.tap(find.text('立即备份'));
-      await tester.pump();
-      await tester.tap(find.text('从文件恢复'));
       await tester.pump();
       await tester.tap(find.text('导出数据'));
       await tester.pump();
@@ -144,8 +137,6 @@ void main() {
       await tester.pump();
 
       expect(refreshCount, 1);
-      expect(createCount, 1);
-      expect(restoreFileCount, 1);
       expect(exportCount, 1);
       expect(importCount, 1);
       expect(cleanCount, 1);
@@ -185,21 +176,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(restoredBackup?['name'], 'legado_auto.db');
 
-      await tester.ensureVisible(find.text('legado_export.json'));
+      await tester.ensureVisible(find.text('legado_export.legado'));
       await tester.pump();
-      await tester.tap(find.text('legado_export.json'));
+      await tester.tap(find.text('legado_export.legado'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('分享备份文件'));
       await tester.pumpAndSettle();
-      expect(sharedBackup?['name'], 'legado_export.json');
+      expect(sharedBackup?['name'], 'legado_export.legado');
 
-      await tester.ensureVisible(find.text('legado_export.json'));
+      await tester.ensureVisible(find.text('legado_export.legado'));
       await tester.pump();
-      await tester.tap(find.text('legado_export.json'));
+      await tester.tap(find.text('legado_export.legado'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('删除此备份'));
       await tester.pumpAndSettle();
-      expect(deletedBackup?['name'], 'legado_export.json');
+      expect(deletedBackup?['name'], 'legado_export.legado');
     });
 
     test('自动备份配置保存后可重新读取', () async {

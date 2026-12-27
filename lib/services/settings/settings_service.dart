@@ -75,52 +75,95 @@ class SettingsService {
   /// verified. If that verification fails the result is
   /// [SettingsSaveResult.failedStateUncertain] so callers never claim the
   /// settings are unchanged.
-  Future<SettingsSaveResult> saveConfigResult(AppConfig config) async {
-    final previous = <String, String?>{};
+  Future<SettingsSaveResult> saveConfigResult(AppConfig config) =>
+      _saveEntries(_entries(config));
+
+  /// Keep the exact previous values (including absent compatibility keys)
+  /// until the library transaction has committed.
+  Future<void> saveTransferWith(
+    AppConfig config,
+    Map<String, Object> preferences,
+    Future<void> Function() commit,
+  ) async {
+    final entries = _entries(config, portableOnly: true)..addAll(preferences);
+    final result = await _saveEntries(entries, commit: commit);
+    if (result != SettingsSaveResult.saved) {
+      throw StateError(
+        result == SettingsSaveResult.failedUnchanged
+            ? '迁移设置保存失败'
+            : '迁移设置保存失败，无法确认设置已还原',
+      );
+    }
+  }
+
+  Map<String, Object> _entries(AppConfig config, {bool portableOnly = false}) {
+    final timestampedConfig = config.withTimestamp();
+    return {
+      _generalKey: json.encode(timestampedConfig.general.toJson()),
+      _sourceKey: json.encode(timestampedConfig.source.toJson()),
+      _readingKey: json.encode(timestampedConfig.reading.toJson()),
+      _interfaceKey: json.encode(timestampedConfig.interface.toJson()),
+      if (!portableOnly)
+        _backupKey: json.encode(timestampedConfig.backup.toJson()),
+      if (!portableOnly)
+        _webServiceKey: json.encode(timestampedConfig.webService.toJson()),
+      _networkKey: json.encode(timestampedConfig.network.toJson()),
+      _cacheKey: json.encode(timestampedConfig.cache.toJson()),
+      _performanceKey: json.encode(timestampedConfig.performance.toJson()),
+      if (!portableOnly)
+        _privacyKey: json.encode(timestampedConfig.privacy.toJson()),
+      _configKey: json.encode(timestampedConfig.toJson()),
+    };
+  }
+
+  Future<bool> _write(String key, Object? value) => switch (value) {
+    null => _prefs.remove(key),
+    bool flag => _prefs.setBool(key, flag),
+    String text => _prefs.setString(key, text),
+    _ => throw StateError('Unsupported settings value: $key'),
+  };
+
+  Future<SettingsSaveResult> _saveEntries(
+    Map<String, Object> entries, {
+    Future<void> Function()? commit,
+  }) async {
+    final previous = <String, Object?>{};
     final written = <String>[];
     try {
-      final timestampedConfig = config.withTimestamp();
-      final entries = <String, String>{
-        _generalKey: json.encode(timestampedConfig.general.toJson()),
-        _sourceKey: json.encode(timestampedConfig.source.toJson()),
-        _readingKey: json.encode(timestampedConfig.reading.toJson()),
-        _interfaceKey: json.encode(timestampedConfig.interface.toJson()),
-        _backupKey: json.encode(timestampedConfig.backup.toJson()),
-        _webServiceKey: json.encode(timestampedConfig.webService.toJson()),
-        _networkKey: json.encode(timestampedConfig.network.toJson()),
-        _cacheKey: json.encode(timestampedConfig.cache.toJson()),
-        _performanceKey: json.encode(timestampedConfig.performance.toJson()),
-        _privacyKey: json.encode(timestampedConfig.privacy.toJson()),
-        _configKey: json.encode(timestampedConfig.toJson()),
-      };
-
       for (final entry in entries.entries) {
         final key = entry.key;
-        previous[key] = _prefs.getString(key);
-        final saved = await _prefs.setString(key, entry.value);
-        if (!saved) {
+        previous[key] = _prefs.get(key);
+        if (!await _write(key, entry.value)) {
           return await _rollback(previous, written);
         }
         written.add(key);
       }
-      return SettingsSaveResult.saved;
     } catch (e) {
       AppLogger.instance.debug('Error saving config: $e');
       return await _rollback(previous, written);
     }
+    if (commit != null) {
+      try {
+        await commit();
+      } catch (_) {
+        if (await _rollback(previous, written) ==
+            SettingsSaveResult.failedStateUncertain) {
+          AppLogger.instance.warning('迁移失败，无法确认设置已还原');
+        }
+        rethrow;
+      }
+    }
+    return SettingsSaveResult.saved;
   }
 
   Future<SettingsSaveResult> _rollback(
-    Map<String, String?> previous,
+    Map<String, Object?> previous,
     List<String> written,
   ) async {
     var restoreOk = true;
     for (final key in written.reversed) {
-      final oldValue = previous[key];
       try {
-        final restored = oldValue == null
-            ? await _prefs.remove(key)
-            : await _prefs.setString(key, oldValue);
+        final restored = await _write(key, previous[key]);
         if (!restored) restoreOk = false;
       } catch (e) {
         AppLogger.instance.debug('Error restoring settings key $key: $e');
@@ -132,7 +175,7 @@ class SettingsService {
       return SettingsSaveResult.failedStateUncertain;
     }
     for (final entry in previous.entries) {
-      if (_prefs.getString(entry.key) != entry.value) {
+      if (_prefs.get(entry.key) != entry.value) {
         return SettingsSaveResult.failedStateUncertain;
       }
     }
