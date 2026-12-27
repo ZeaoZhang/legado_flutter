@@ -21,7 +21,7 @@ class ReadingPresetNameConflict extends StateError {
   ReadingPresetNameConflict() : super('A preset with this name already exists');
 }
 
-/// Local named snapshots, independent of StoreKit and the active config.
+/// Local named snapshots of typography, independent of the active config.
 class ReadingPresets {
   ReadingPresets(this._repository);
 

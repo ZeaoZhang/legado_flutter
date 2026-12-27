@@ -108,78 +108,98 @@ class ExploreProvider extends ChangeNotifier {
   int _lastSeenRevision = -1;
   bool _reloadQueued = false;
 
-  // ========================================================================
-  // JS 动态发现分类数量缓存（对齐 Android：按需加载 + 持久化缓存）
-  // ========================================================================
-
-  /// JS 动态书源的分类数量缓存（key = md5(bookSourceUrl + exploreUrl)）
-  final Map<String, int> _jsExploreKindCounts = {};
-
-  /// JS 动态书源的分类数量加载中标记
-  final Set<String> _jsExploreKindCountLoadingKeys = {};
-
-  /// JS 动态书源的分类数量加载失败（避免反复重试刷屏）
-  final Map<String, String> _jsExploreKindCountErrors = {};
-
+  // 只处理列表实际构建的行。null 表示加载失败，0 表示成功但没有分类。
+  final Map<String, ({int? count, DateTime? expires})> _categoryCounts = {};
+  final Map<String, BookSource> _pendingCounts = {};
+  final Map<String, Object> _loadingCounts = {};
+  int _runningCounts = 0;
   bool _disposed = false;
 
-  int? getJsExploreKindCount(BookSource source) {
+  ({int? count, DateTime? expires})? exploreKindStatus(BookSource source) =>
+      _categoryCounts[_exploreService.buildExploreKindsKey(source)];
+
+  void requestExploreKindCount(BookSource source) {
     final key = _exploreService.buildExploreKindsKey(source);
-    return _jsExploreKindCounts[key];
+    if (_disposed || _loadingCounts.containsKey(key)) return;
+    final status = _categoryCounts[key];
+    if (status != null) {
+      final expires = status.expires;
+      if (expires == null || expires.isAfter(DateTime.now())) return;
+      _categoryCounts.remove(key);
+      notifyListeners();
+    }
+    _pendingCounts[key] = source;
+    _startPendingCounts();
   }
 
-  bool isJsExploreKindCountLoading(BookSource source) {
-    final key = _exploreService.buildExploreKindsKey(source);
-    return _jsExploreKindCountLoadingKeys.contains(key);
+  void cancelPendingExploreKindCount(BookSource source) {
+    _pendingCounts.remove(_exploreService.buildExploreKindsKey(source));
   }
 
-  bool hasJsExploreKindCountError(BookSource source) {
-    final key = _exploreService.buildExploreKindsKey(source);
-    return _jsExploreKindCountErrors.containsKey(key);
+  void _startPendingCounts() {
+    while (_runningCounts < 2 && _pendingCounts.isNotEmpty) {
+      final key = _pendingCounts.keys.first;
+      final source = _pendingCounts.remove(key)!;
+      final token = Object();
+      _loadingCounts[key] = token;
+      _runningCounts++;
+      unawaited(_loadCount(key, source, token));
+    }
+  }
+
+  Future<void> _loadCount(String key, BookSource source, Object token) async {
+    int? count;
+    try {
+      final rules = await _exploreService.getExploreKindsAsync(source);
+      count = rules.length;
+    } catch (error, stack) {
+      developer.log(
+        '加载分类失败: ${source.bookSourceName}',
+        name: 'ExploreProvider',
+        error: error,
+        stackTrace: stack,
+      );
+    } finally {
+      _runningCounts--;
+      // 刷新、退出或详情页更新后，旧结果不能覆盖新状态。
+      if (_loadingCounts[key] == token) {
+        _setCount(key, count);
+      }
+      _startPendingCounts();
+    }
+  }
+
+  void _resetCounts() {
+    _pendingCounts.clear();
+    _loadingCounts.clear();
+    _categoryCounts.clear();
   }
 
   void updateExploreKindCount(BookSource source, int count) {
-    final key = _exploreService.buildExploreKindsKey(source);
-    _jsExploreKindCounts[key] = count;
-    _jsExploreKindCountErrors.remove(key);
-    notifyListeners();
+    _setCount(_exploreService.buildExploreKindsKey(source), count);
   }
 
   void rememberCategoryLoadError(BookSource source, String message) {
-    final key = _exploreService.buildExploreKindsKey(source);
-    _jsExploreKindCounts.remove(key);
-    _jsExploreKindCountErrors[key] = message;
+    _setCount(_exploreService.buildExploreKindsKey(source), null);
+  }
+
+  void _setCount(String key, int? count) {
+    _pendingCounts.remove(key);
+    _loadingCounts.remove(key);
+    _categoryCounts[key] = (
+      count: count,
+      expires: count == null ? null : _exploreService.exploreKindsExpiry(key),
+    );
     notifyListeners();
   }
 
   Future<void> clearExploreKindCountCache(BookSource source) async {
     final key = _exploreService.buildExploreKindsKey(source);
-    _jsExploreKindCounts.remove(key);
-    _jsExploreKindCountLoadingKeys.remove(key);
-    _jsExploreKindCountErrors.remove(key);
+    _pendingCounts.remove(key);
+    _loadingCounts.remove(key);
+    _categoryCounts.remove(key);
     await _exploreService.clearExploreKindsCache(source);
-    notifyListeners();
-  }
-
-  Future<void> _warmupJsExploreKindCountsFromCache(
-    List<BookSource> sources,
-  ) async {
-    final jsSources = sources
-        .where(_exploreService.requiresJsExecution)
-        .toList();
-    if (jsSources.isEmpty) return;
-
-    for (final source in jsSources) {
-      final key = _exploreService.buildExploreKindsKey(source);
-      if (_jsExploreKindCounts.containsKey(key)) continue;
-
-      final cachedRules = await _exploreService.getExploreKindsFromCacheOnly(
-        source,
-      );
-      if (cachedRules != null) {
-        _jsExploreKindCounts[key] = cachedRules.length;
-      }
-    }
+    if (!_disposed) notifyListeners();
   }
 
   /// 加载有发现功能的书源（增强版）
@@ -197,6 +217,7 @@ class ExploreProvider extends ChangeNotifier {
     );
 
     try {
+      _resetCounts();
       _isLoadingSources = true;
       _sourceListError = null;
       notifyListeners();
@@ -237,13 +258,6 @@ class ExploreProvider extends ChangeNotifier {
 
       _isLoadingSources = false;
       notifyListeners();
-
-      // 对 JS 动态发现规则：仅从持久化缓存回填分类数量（对齐 Android：按需展开/进入时再执行 JS）
-      // 避免在“书源很多且很大”时进入发现页就触发大量 JS/网络请求，导致卡顿与超时刷屏。
-      await _warmupJsExploreKindCountsFromCache(_exploreSources);
-      if (!_disposed) {
-        notifyListeners();
-      }
     } catch (e, stackTrace) {
       _isLoadingSources = false;
       _sourceListError = '加载书源失败，请重试。';
@@ -274,6 +288,7 @@ class ExploreProvider extends ChangeNotifier {
     }
 
     try {
+      _resetCounts();
       _isLoadingSources = true;
       _sourceListError = null;
       notifyListeners();
@@ -306,12 +321,6 @@ class ExploreProvider extends ChangeNotifier {
 
       _isLoadingSources = false;
       notifyListeners();
-
-      // 搜索结果：同样只做“持久化缓存回填”，不做后台 JS 预取
-      await _warmupJsExploreKindCountsFromCache(_exploreSources);
-      if (!_disposed) {
-        notifyListeners();
-      }
     } catch (e, stackTrace) {
       _isLoadingSources = false;
       _sourceListError = '搜索书源失败，请重试。';
@@ -863,12 +872,12 @@ class ExploreProvider extends ChangeNotifier {
     // 取消所有进行中的请求
     _cancellation.cancelAll(reason: 'Provider disposed');
 
-    // 停止 JS 分类数量预取任务（不可强制中断正在运行的 Future，只标记并清空队列）
+    // 已发出的请求可能稍后完成，不再回写状态。
     _disposed = true;
     if (_lastSeenRevision != -1) {
       _changeNotifier.removeListener(_onBookSourceChanged);
     }
-    _jsExploreKindCountLoadingKeys.clear();
+    _resetCounts();
 
     _exploreSources = [];
     _currentSource = null;

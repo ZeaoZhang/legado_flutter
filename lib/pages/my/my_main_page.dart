@@ -99,7 +99,7 @@ class MyMainPage extends StatelessWidget {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      isRunning ? '服务运行中' : '默认仅本机可访问',
+                      isRunning ? '服务运行中' : '服务已停止',
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -137,7 +137,6 @@ class MyMainPage extends StatelessWidget {
               IOSListTile(
                 leading: _buildIcon(context, CupertinoIcons.doc_on_clipboard),
                 title: '复制服务地址',
-                subtitle: webService.fullAddress,
                 showChevron: false,
                 onTap: () {
                   Clipboard.setData(
@@ -180,13 +179,11 @@ class MyMainPage extends StatelessWidget {
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.bookmark),
           title: '全部书签',
-
           onTap: () => context.goToBookmark(),
         ),
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.chart_bar_fill),
           title: '阅读统计',
-
           onTap: () {
             Navigator.of(context).push(
               CupertinoPageRoute(
@@ -198,7 +195,6 @@ class MyMainPage extends StatelessWidget {
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.textformat_size),
           title: '阅读排版预设',
-          subtitle: '预览排版、管理预设与恢复购买',
           onTap: () => Navigator.of(context).push(
             CupertinoPageRoute<void>(
               builder: (_) => const ReadingPresetsPage(),
@@ -217,7 +213,6 @@ class MyMainPage extends StatelessWidget {
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.book),
           title: '书源管理',
-
           onTap: () => context.goToSourceList(),
         ),
         IOSListTile(
@@ -226,19 +221,16 @@ class MyMainPage extends StatelessWidget {
             CupertinoIcons.antenna_radiowaves_left_right,
           ),
           title: '订阅源管理',
-          subtitle: '管理 RSS 订阅与分组',
           onTap: () => context.goToRssSourceManagement(),
         ),
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.arrow_swap),
           title: '替换规则',
-          subtitle: '内容替换和净化规则',
           onTap: () => context.goToReplaceRuleManagement(),
         ),
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.wand_stars),
           title: 'AI 书源分析',
-          subtitle: '使用 AI 智能生成书源',
           onTap: () => context.goToAiSourceAnalysis(),
         ),
       ],
@@ -253,25 +245,21 @@ class MyMainPage extends StatelessWidget {
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.tray_arrow_down),
           title: '备份与恢复',
-          subtitle: '数据库快照、换机归档与数据导出',
           onTap: () => context.goToSettingsBackup(),
         ),
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.arrow_down_circle),
           title: '离线缓存',
-          subtitle: '查看可读章节和下载任务',
           onTap: () => context.goToCacheList(),
         ),
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.cloud),
           title: 'WebDAV 设置',
-          subtitle: '同步进度、书签、批注与阅读配置',
           onTap: () => context.goToSettingsSync(),
         ),
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.folder),
           title: '文件管理',
-
           onTap: () => context.goToFileManagement(),
         ),
       ],
@@ -286,13 +274,11 @@ class MyMainPage extends StatelessWidget {
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.textformat),
           title: '阅读偏好',
-          subtitle: '排版、翻页与阅读操作',
           onTap: () => context.goToSettingsReading(),
         ),
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.paintbrush),
           title: '主题设置',
-          subtitle: '界面主题和配色',
           onTap: () => context.goToSettingsTheme(),
         ),
         IOSListTile(
@@ -316,7 +302,6 @@ class MyMainPage extends StatelessWidget {
         IOSListTile(
           leading: _buildIcon(context, CupertinoIcons.info),
           title: '关于',
-          subtitle: '版本信息和许可',
           onTap: () => context.goToAbout(),
         ),
       ],

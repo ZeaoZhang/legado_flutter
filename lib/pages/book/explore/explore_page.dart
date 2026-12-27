@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:legado_ios/models/book_source.dart';
@@ -16,6 +18,78 @@ class ExplorePage extends StatefulWidget {
 
   @override
   State<ExplorePage> createState() => _ExplorePageState();
+}
+
+class _CategoryRow extends StatefulWidget {
+  const _CategoryRow({required this.provider, required this.source});
+
+  final ExploreProvider provider;
+  final BookSource source;
+
+  @override
+  State<_CategoryRow> createState() => _CategoryRowState();
+}
+
+class _CategoryRowState extends State<_CategoryRow> {
+  Timer? _expiryTimer;
+  DateTime? _expiry;
+
+  @override
+  void initState() {
+    super.initState();
+    _requestCount();
+  }
+
+  @override
+  void didUpdateWidget(_CategoryRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.source, widget.source) ||
+        oldWidget.provider != widget.provider) {
+      oldWidget.provider.cancelPendingExploreKindCount(oldWidget.source);
+      _requestCount();
+    }
+  }
+
+  void _requestCount() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.provider.requestExploreKindCount(widget.source);
+    });
+  }
+
+  @override
+  void dispose() {
+    _expiryTimer?.cancel();
+    widget.provider.cancelPendingExploreKindCount(widget.source);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final source = widget.source;
+    final provider = widget.provider;
+    final result = provider.exploreKindStatus(source);
+    final expires = result?.expires;
+    if (_expiry != expires) {
+      _expiry = expires;
+      _expiryTimer?.cancel();
+      if (expires != null) {
+        _expiryTimer = Timer(expires.difference(DateTime.now()), () {
+          widget.provider.requestExploreKindCount(widget.source);
+        });
+      }
+    }
+    final status = switch (result) {
+      null => '正在加载分类',
+      (count: null, expires: _) => '分类加载失败，点击重试',
+      (count: 0, expires: _) => '暂无分类',
+      (count: final count?, expires: _) => '$count 个分类',
+    };
+    return ExploreSourceItem(
+      source: source,
+      status: status,
+      onTap: () => context.goToExploreSource(source),
+    );
+  }
 }
 
 class _ExplorePageState extends State<ExplorePage>
@@ -413,24 +487,10 @@ class _ExplorePageState extends State<ExplorePage>
         itemCount: sources.length,
         itemBuilder: (context, index) {
           final item = sources[index];
-          return ExploreSourceItem(
-            source: item,
-            status: _categoryStatus(provider, item),
-            onTap: () => context.goToExploreSource(item),
-          );
+          return _CategoryRow(provider: provider, source: item);
         },
       ),
     );
-  }
-
-  String _categoryStatus(ExploreProvider provider, BookSource source) {
-    if (provider.isJsExploreKindCountLoading(source)) return '正在加载分类';
-    if (provider.hasJsExploreKindCountError(source)) return '分类加载失败，点击重试';
-    return switch (provider.getJsExploreKindCount(source)) {
-      0 => '暂无分类',
-      final count? => '$count 个分类',
-      null => '分类尚未加载',
-    };
   }
 
   List<Widget> _buildSourceFinder() {

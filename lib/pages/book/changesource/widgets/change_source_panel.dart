@@ -59,6 +59,8 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   String _searchQuery = '';
+  Timer? _queryDebounce;
+  bool _loadedForScroll = false;
   String? _lastChangeAttemptSource;
   String? _lastChangeOutcome;
   bool _changePending = false;
@@ -80,6 +82,7 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
 
   @override
   void dispose() {
+    _queryDebounce?.cancel();
     _provider?.stopSearch();
     _searchController.dispose();
     _scrollController.dispose();
@@ -108,25 +111,6 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
     Book currentBook,
   ) {
     final normalizedQuery = _searchQuery.trim().toLowerCase();
-    return _baseResults(provider, currentBook).where((result) {
-      if (normalizedQuery.isEmpty) return true;
-      final haystacks = <String>[
-        result.originName,
-        result.name,
-        result.author,
-        result.intro ?? '',
-        result.latestChapterTitle ?? '',
-      ];
-      return haystacks.any(
-        (value) => value.toLowerCase().contains(normalizedQuery),
-      );
-    }).toList();
-  }
-
-  List<SearchBookResult> _baseResults(
-    ChangeSourceProvider provider,
-    Book currentBook,
-  ) {
     return provider.searchResults.where((result) {
       if ((widget.hideCurrentSourceResult || provider.hideSameSource) &&
           _matchesCurrentSource(currentBook, result)) {
@@ -136,7 +120,14 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
           !(result.tocLoaded || result.chapterCount > 0)) {
         return false;
       }
-      return true;
+      return normalizedQuery.isEmpty ||
+          result.originName.toLowerCase().contains(normalizedQuery) ||
+          result.origin.toLowerCase().contains(normalizedQuery) ||
+          result.name.toLowerCase().contains(normalizedQuery) ||
+          result.author.toLowerCase().contains(normalizedQuery) ||
+          result.intro?.toLowerCase().contains(normalizedQuery) == true ||
+          result.latestChapterTitle?.toLowerCase().contains(normalizedQuery) ==
+              true;
     }).toList();
   }
 
@@ -398,10 +389,41 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
     }
   }
 
-  void _updateQuery(String value) {
-    if (value == _searchQuery) return;
-    setState(() => _searchQuery = value);
-    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+  void _updateQuery(String value, {bool submitted = false}) {
+    _queryDebounce?.cancel();
+    if (value != _searchQuery) {
+      setState(() => _searchQuery = value);
+      if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    }
+    void apply() => _provider?.setSourceQuery(value);
+    if (submitted || value.trim().isEmpty) {
+      apply();
+    } else {
+      _queryDebounce = Timer(const Duration(milliseconds: 250), apply);
+    }
+  }
+
+  bool _onScroll(ScrollNotification event) {
+    if (event.depth != 0) return false;
+    if (event is ScrollStartNotification) {
+      _loadedForScroll = false;
+    }
+    final down = switch (event) {
+      ScrollUpdateNotification() => (event.scrollDelta ?? 0) > 0,
+      OverscrollNotification() => event.overscroll > 0,
+      _ => false,
+    };
+    final provider = _provider;
+    if (down &&
+        !_loadedForScroll &&
+        event.metrics.extentAfter <= 48 &&
+        provider != null &&
+        provider.hasMoreSources &&
+        !provider.isSearching) {
+      _loadedForScroll = true;
+      unawaited(provider.loadMoreSources());
+    }
+    return false;
   }
 
   @override
@@ -433,6 +455,8 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
                   showHideCurrentSourceToggle: !widget.hideCurrentSourceResult,
                   autofocusSearch: widget.autofocusSearch,
                   onSearchChanged: _updateQuery,
+                  onSearchSubmitted: (value) =>
+                      _updateQuery(value, submitted: true),
                   onSearchCleared: () {
                     _searchController.clear();
                     _updateQuery('');
@@ -454,135 +478,145 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
                     semanticsLabel: '搜索书源进度',
                   ),
                 Expanded(
-                  child: RefreshIndicator.adaptive(
-                    onRefresh: () => _refresh(provider),
-                    child: CustomScrollView(
-                      key: const ValueKey('change-source-list'),
-                      controller: _scrollController,
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      keyboardDismissBehavior:
-                          ScrollViewKeyboardDismissBehavior.onDrag,
-                      slivers: [
-                        SliverToBoxAdapter(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (provider.onlyShowValid ||
-                                  (provider.hideSameSource &&
-                                      !widget.hideCurrentSourceResult))
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 8),
-                                  child: Wrap(
-                                    spacing: 8,
-                                    runSpacing: 4,
-                                    children: [
-                                      if (provider.onlyShowValid)
-                                        _FilterChip(
-                                          label: '仅已校验',
-                                          onClear: () =>
-                                              provider.setOnlyShowValid(false),
-                                        ),
-                                      if (provider.hideSameSource &&
-                                          !widget.hideCurrentSourceResult)
-                                        _FilterChip(
-                                          label: '已隐藏当前结果',
-                                          onClear: () =>
-                                              provider.setHideSameSource(false),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              const SizedBox(height: 12),
-                              _CurrentSourceSummary(
-                                book: currentBook,
-                                compact: widget.compact,
-                              ),
-                              const SizedBox(height: 12),
-                              _CandidateHeading(
-                                count: results.length,
-                                isSearching: provider.isSearching,
-                                completed: provider.searchProgress,
-                                total: provider.totalSources,
-                                onLoadMore: provider.hasMoreSources
-                                    ? provider.loadMoreSources
-                                    : null,
-                              ),
-                              if (_isE2eMode &&
-                                  (_lastChangeAttemptSource != null ||
-                                      _lastChangeOutcome != null))
-                                Text(
-                                  'lastAttempt: ${_lastChangeAttemptSource ?? '-'}\n'
-                                  'lastOutcome: ${_lastChangeOutcome ?? '-'}',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontFamily: 'monospace',
-                                  ),
-                                ),
-                              if (provider.errorMessage case final error?)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    8,
-                                    8,
-                                    8,
-                                    10,
-                                  ),
-                                  child: Text(
-                                    error,
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: colors.error,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (results.isEmpty)
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _onScroll,
+                    child: RefreshIndicator.adaptive(
+                      onRefresh: () => _refresh(provider),
+                      child: CustomScrollView(
+                        key: const ValueKey('change-source-list'),
+                        controller: _scrollController,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        slivers: [
                           SliverToBoxAdapter(
-                            child: _EmptyResults(
-                              searching: provider.isSearching,
-                              hasActiveQuery: hasActiveQuery,
-                              onRefresh: () => _refresh(provider),
-                            ),
-                          )
-                        else
-                          SliverList.builder(
-                            itemCount: results.length,
-                            itemBuilder: (context, index) {
-                              final result = results[index];
-                              final isCurrent = _matchesCurrentSource(
-                                currentBook,
-                                result,
-                              );
-                              return Column(
-                                key: ValueKey((result.origin, result.bookUrl)),
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Divider(
-                                    height: 1,
-                                    color: colors.outlineVariant.withValues(
-                                      alpha: .5,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (provider.onlyShowValid ||
+                                    (provider.hideSameSource &&
+                                        !widget.hideCurrentSourceResult))
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: Wrap(
+                                      spacing: 8,
+                                      runSpacing: 4,
+                                      children: [
+                                        if (provider.onlyShowValid)
+                                          _FilterChip(
+                                            label: '仅已校验',
+                                            onClear: () => provider
+                                                .setOnlyShowValid(false),
+                                          ),
+                                        if (provider.hideSameSource &&
+                                            !widget.hideCurrentSourceResult)
+                                          _FilterChip(
+                                            label: '已隐藏当前结果',
+                                            onClear: () => provider
+                                                .setHideSameSource(false),
+                                          ),
+                                      ],
                                     ),
                                   ),
-                                  SourceComparisonCard(
-                                    result: result,
-                                    comparison: provider.compareSource(result),
-                                    currentBook: currentBook,
-                                    isCurrentSource: isCurrent,
-                                    compact: widget.compact,
-                                    onChangeTap: isCurrent
-                                        ? null
-                                        : () => _confirmChangeSource(
-                                            context,
-                                            provider,
-                                            result,
-                                          ),
+                                const SizedBox(height: 12),
+                                _CurrentSourceSummary(
+                                  book: currentBook,
+                                  compact: widget.compact,
+                                ),
+                                const SizedBox(height: 12),
+                                _CandidateHeading(
+                                  count: results.length,
+                                  isSearching: provider.isSearching,
+                                  completed: provider.searchProgress,
+                                  total: provider.totalSources,
+                                  onLoadMore: provider.hasMoreSources
+                                      ? provider.loadMoreSources
+                                      : null,
+                                ),
+                                if (_isE2eMode &&
+                                    (_lastChangeAttemptSource != null ||
+                                        _lastChangeOutcome != null))
+                                  Text(
+                                    'lastAttempt: ${_lastChangeAttemptSource ?? '-'}\n'
+                                    'lastOutcome: ${_lastChangeOutcome ?? '-'}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontFamily: 'monospace',
+                                    ),
                                   ),
-                                ],
-                              );
-                            },
+                                if (provider.errorMessage case final error?)
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      8,
+                                      8,
+                                      8,
+                                      10,
+                                    ),
+                                    child: Text(
+                                      error,
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(color: colors.error),
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
-                        const SliverToBoxAdapter(child: SizedBox(height: 12)),
-                      ],
+                          if (results.isEmpty)
+                            SliverToBoxAdapter(
+                              child: _EmptyResults(
+                                searching: provider.isSearching,
+                                hasActiveQuery: hasActiveQuery,
+                                onRefresh: () => _refresh(provider),
+                              ),
+                            )
+                          else
+                            SliverList.builder(
+                              itemCount: results.length,
+                              itemBuilder: (context, index) {
+                                final result = results[index];
+                                final isCurrent = _matchesCurrentSource(
+                                  currentBook,
+                                  result,
+                                );
+                                return Column(
+                                  key: ValueKey((
+                                    result.origin,
+                                    result.bookUrl,
+                                  )),
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Divider(
+                                      height: 1,
+                                      color: colors.outlineVariant.withValues(
+                                        alpha: .5,
+                                      ),
+                                    ),
+                                    SourceComparisonCard(
+                                      result: result,
+                                      comparison: provider.compareSource(
+                                        result,
+                                      ),
+                                      onRetryToc: () =>
+                                          provider.retryToc(result),
+                                      currentBook: currentBook,
+                                      isCurrentSource: isCurrent,
+                                      compact: widget.compact,
+                                      onChangeTap: isCurrent
+                                          ? null
+                                          : () => _confirmChangeSource(
+                                              context,
+                                              provider,
+                                              result,
+                                            ),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                          const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -605,6 +639,7 @@ class _ControlBar extends StatelessWidget {
     required this.showHideCurrentSourceToggle,
     required this.autofocusSearch,
     required this.onSearchChanged,
+    required this.onSearchSubmitted,
     required this.onSearchCleared,
     required this.onRefreshPressed,
     required this.onSortSelected,
@@ -620,6 +655,7 @@ class _ControlBar extends StatelessWidget {
   final bool showHideCurrentSourceToggle;
   final bool autofocusSearch;
   final ValueChanged<String> onSearchChanged;
+  final ValueChanged<String> onSearchSubmitted;
   final VoidCallback onSearchCleared;
   final VoidCallback onRefreshPressed;
   final ValueChanged<SourceSortType> onSortSelected;
@@ -706,7 +742,7 @@ class _ControlBar extends StatelessWidget {
       child: CupertinoSearchTextField(
         key: const ValueKey('change-source-filter-query'),
         controller: searchController,
-        placeholder: largeText ? '筛选' : '筛选书源',
+        placeholder: largeText ? '搜索' : '搜索书源',
         itemSize: 17,
         autofocus: autofocusSearch,
         backgroundColor: colors.surfaceContainerLow,
@@ -717,7 +753,7 @@ class _ControlBar extends StatelessWidget {
         itemColor: colors.onSurfaceVariant,
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 10),
         onChanged: onSearchChanged,
-        onSubmitted: onSearchChanged,
+        onSubmitted: onSearchSubmitted,
         onSuffixTap: onSearchCleared,
       ),
     );

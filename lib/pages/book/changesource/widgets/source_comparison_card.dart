@@ -15,6 +15,7 @@ class SourceComparisonCard extends StatelessWidget {
     this.compact = false,
     this.onTap,
     this.onChangeTap,
+    this.onRetryToc,
   });
 
   final SearchBookResult result;
@@ -24,6 +25,7 @@ class SourceComparisonCard extends StatelessWidget {
   final bool compact;
   final VoidCallback? onTap;
   final VoidCallback? onChangeTap;
+  final VoidCallback? onRetryToc;
 
   @override
   Widget build(BuildContext context) {
@@ -46,12 +48,14 @@ class SourceComparisonCard extends StatelessWidget {
     final metadata = <String>[
       if (result.chapterCount > 0)
         '${result.chapterCount} 章'
-      else if (!isCurrentSource)
-        isLoadingToc ? '正在读取目录' : '目录数量未知',
+      else if (!isCurrentSource && isLoadingToc)
+        '正在读取目录',
       if (!sameEdition && result.similarity > 0)
         '匹配 ${result.displaySimilarity}',
       if (result.respondTime > 0) '搜索用时 ${result.displayRespondTime}',
     ];
+    final unknown =
+        !isCurrentSource && result.chapterCount <= 0 && !isLoadingToc;
     final review = isCurrentSource ? null : onChangeTap ?? onTap;
     final actionLabel = MediaQuery.textScalerOf(context).scale(14) > 21
         ? '核对'
@@ -123,12 +127,24 @@ class SourceComparisonCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(identity, style: metaStyle),
                 ],
-                if (metadata.isNotEmpty) ...[
+                if (metadata.isNotEmpty || unknown) ...[
                   const SizedBox(height: 4),
                   Wrap(
                     spacing: 12,
                     runSpacing: 3,
                     children: [
+                      if (unknown)
+                        if (onRetryToc == null)
+                          Text('目录数量未知', style: metaStyle)
+                        else
+                          TextButton.icon(
+                            onPressed: onRetryToc,
+                            icon: const Icon(
+                              CupertinoIcons.arrow_clockwise,
+                              size: 15,
+                            ),
+                            label: const Text('重试读取目录'),
+                          ),
                       for (final metric in metadata)
                         Text(metric, style: metaStyle),
                     ],

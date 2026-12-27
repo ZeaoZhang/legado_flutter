@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -399,7 +401,7 @@ void main() {
   );
 
   testWidgets(
-    'source row distinguishes unloaded, failed and empty categories',
+    'source row loads categories and distinguishes failed and empty results',
     (tester) async {
       final source = BookSource(
         bookSourceName: '原始名称',
@@ -407,23 +409,25 @@ void main() {
         bookSourceGroup: '分组',
         exploreUrl: '@js: kinds()',
       );
+      final result = Completer<List<ExploreKind>>();
       final provider = await _pumpExplore(
         tester,
         imported: [source],
         discoverable: [source],
+        service: _Service()..load = (_) => result.future,
       );
       final row = find.bySemanticsLabel('原始名称');
       expect(row, findsOneWidget);
       final data = tester.getSemantics(row).getSemanticsData();
-      expect(data.value, '分类尚未加载，分组');
+      expect(data.value, '正在加载分类，分组');
       expect(data.hasAction(SemanticsAction.tap), isTrue);
-      provider.rememberCategoryLoadError(source, '加载失败');
+      result.completeError(StateError('加载失败'));
       await tester.pumpAndSettle();
       expect(
         tester.getSemantics(row).getSemanticsData().value,
         '分类加载失败，点击重试，分组',
       );
-      expect(find.text('分类尚未加载'), findsNothing);
+      expect(find.text('正在加载分类'), findsNothing);
       provider.updateExploreKindCount(source, 0);
       await tester.pumpAndSettle();
       expect(tester.getSemantics(row).getSemanticsData().value, '暂无分类，分组');
@@ -458,20 +462,54 @@ void main() {
     },
   );
 
+  testWidgets('仅预取已构建的行，限制并发，详情页更新不被旧请求覆盖', (tester) async {
+    final sources = List.generate(
+      200,
+      (index) => BookSource(
+        bookSourceName: '来源 $index',
+        bookSourceUrl: 'https://source$index.example',
+        exploreUrl: '@js: kinds()',
+      ),
+    );
+    final requests = <BookSource, Completer<List<ExploreKind>>>{};
+    final provider = await _pumpExplore(
+      tester,
+      imported: sources,
+      discoverable: sources,
+      service: _Service()
+        ..load = (source) =>
+            (requests[source] = Completer<List<ExploreKind>>()).future,
+    );
+    expect(find.text('来源 0'), findsOneWidget);
+    expect(requests.keys, sources.take(2));
+    provider.updateExploreKindCount(sources.first, 3);
+    requests[sources.first]!.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text('3 个分类'), findsOneWidget);
+    expect(requests.keys, sources.take(3));
+    await tester.tap(find.widgetWithText(ChoiceChip, '找书源'));
+    await tester.pumpAndSettle();
+    for (final request in requests.values.skip(1)) {
+      request.complete([]);
+    }
+    await tester.pumpAndSettle();
+    expect(requests.keys, sources.take(3));
+  });
+
   testWidgets('切回逛分类只更新书源分类数，不展示最近分类专栏', (tester) async {
     final source = BookSource(
       bookSourceName: '动态发现',
       bookSourceUrl: 'https://categories.example',
       exploreUrl: '@js: exploreKinds()',
     );
-    final provider = await _pumpExplore(
+    await _pumpExplore(
       tester,
       imported: [source],
       discoverable: [source],
+      service: _Service()..load = (_) async => [_PagedService.rule],
     );
     expect(find.textContaining('最近分类'), findsNothing);
-    provider.updateExploreKindCount(source, 1);
-    await tester.pumpAndSettle();
+    expect(find.text('1 个分类'), findsOneWidget);
     await tester.tap(find.widgetWithText(ChoiceChip, '找书源'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ChoiceChip, '逛分类'));
@@ -537,8 +575,12 @@ Future<ExploreProvider> _pumpExplore(
   WidgetTester tester, {
   required List<BookSource> imported,
   List<BookSource> discoverable = const [],
+  _Service? service,
 }) async {
-  final provider = ExploreProvider(_Repository(discoverable), _Service());
+  final provider = ExploreProvider(
+    _Repository(discoverable),
+    service ?? _Service(),
+  );
   final sourceProvider = _SourceProvider(imported);
   final router = GoRouter(
     routes: [
@@ -655,17 +697,18 @@ class _PagedService extends _Service {
 }
 
 class _Service extends Fake implements BookSourceExploreService {
-  @override
-  List<ExploreKind> getExploreKinds(BookSource source) => const [];
+  Future<List<ExploreKind>> Function(BookSource)? load;
 
   @override
-  bool requiresJsExecution(BookSource source) => true;
+  Future<List<ExploreKind>> getExploreKindsAsync(BookSource source) async =>
+      load?.call(source) ?? getExploreKinds(source);
+
+  @override
+  List<ExploreKind> getExploreKinds(BookSource source) => const [];
 
   @override
   String buildExploreKindsKey(BookSource source) => source.bookSourceUrl;
 
   @override
-  Future<List<ExploreKind>?> getExploreKindsFromCacheOnly(
-    BookSource source,
-  ) async => null;
+  DateTime? exploreKindsExpiry(String key) => null;
 }

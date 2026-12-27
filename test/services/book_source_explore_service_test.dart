@@ -5,9 +5,38 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_ios/models/book_source.dart';
 import 'package:legado_ios/services/book_source_explore_service.dart';
 import 'package:legado_ios/services/javascript/js_engine.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('静态分类按可用规则计数，忽略缺少标题或链接的条目', () async {
+    final service = BookSourceExploreService();
+    final source = BookSource(
+      bookSourceUrl: 'https://example.com',
+      bookSourceName: '静态书源',
+      exploreUrl: '新书::/recent&&无链接::\n热门::/popular',
+    );
+    final rules = await service.getExploreKindsAsync(source);
+    expect(rules.map((rule) => rule.title), ['新书', '热门']);
+  });
+
+  test('动态分类缓存过期或主动刷新后不再返回旧内容', () async {
+    final service = BookSourceExploreService();
+    final source = BookSource(
+      bookSourceUrl: 'https://example.com',
+      bookSourceName: '动态书源',
+      exploreUrl: '@js: kinds()',
+    );
+    final key = 'explore_kinds_${service.buildExploreKindsKey(source)}';
+    SharedPreferences.setMockInitialValues({key: '1\n旧分类::/old'});
+    expect(await service.getExploreKindsFromCacheOnly(source), isNull);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(key, '4102444800000\n新分类::/new');
+    expect((await service.getExploreKindsAsync(source)).single.title, '新分类');
+    await service.clearExploreKindsCache(source);
+    expect(await service.getExploreKindsFromCacheOnly(source), isNull);
+  });
 
   group('BookSourceExploreService - JS discover', () {
     tearDown(() async {

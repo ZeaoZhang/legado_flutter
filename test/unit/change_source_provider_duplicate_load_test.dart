@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_ios/exceptions/book_source_exception.dart';
 import 'package:legado_ios/exceptions/needs_login_exception.dart';
 import 'package:mockito/mockito.dart';
 import 'package:legado_ios/models/book.dart';
@@ -24,6 +25,7 @@ void main() {
   final targetSource = BookSource(
     bookSourceUrl: 'https://source.b.example',
     bookSourceName: '目标书源',
+    ruleBookInfo: BookInfoRule(tocUrl: 'a@href'),
   );
 
   const targetBookUrl = 'https://source.b.example/book/123';
@@ -241,6 +243,122 @@ void main() {
       searchBook: targetSearchResult.searchBook.copyWith(tocUrl: targetBookUrl),
     );
     expect(await provider.getChapterList(candidate), targetChapters);
+  });
+
+  test('搜索带来的目录地址解析为空，按详情新地址补全', () async {
+    final stale = targetSearchResult.copyWith(
+      searchBook: targetSearchResult.searchBook.copyWith(
+        tocUrl: '$targetBookUrl/stale',
+      ),
+    );
+    when(
+      mockBookSourceService.getChapterList(
+        targetSource,
+        any,
+        timeout: anyNamed('timeout'),
+        cancelToken: anyNamed('cancelToken'),
+      ),
+    ).thenAnswer((call) async {
+      final book = call.positionalArguments[1] as Book;
+      if (book.tocUrl == resolvedBook.tocUrl) return targetChapters;
+      throw const BookSourceParseException(message: '目录为空', phase: 'toc');
+    });
+    expect(await provider.getChapterList(stale), targetChapters);
+  });
+
+  test('详情解析失败时仍能从书籍地址直接读到目录', () async {
+    when(
+      mockBookSourceService.getBookInfo(
+        targetSource,
+        targetBookUrl,
+        timeout: anyNamed('timeout'),
+        cancelToken: anyNamed('cancelToken'),
+      ),
+    ).thenThrow(
+      const BookSourceParseException(message: '缺少书名', phase: 'bookInfo'),
+    );
+    expect(await provider.getChapterList(targetSearchResult), targetChapters);
+  });
+
+  test('连续加载长目录后保留所有数量，早期完整目录按需重取', () async {
+    sourceSettings = const SourceSettings(
+      searchResultBatchSize: 3,
+      maxSearchConcurrent: 1,
+    );
+    final sources = [
+      for (var i = 0; i < 30; i++)
+        BookSource(bookSourceUrl: 'https://$i.example', bookSourceName: '候选$i'),
+    ];
+    when(
+      mockBookSourceService.getEnabledSources(),
+    ).thenAnswer((_) async => sources);
+    when(mockBookSourceRepository.getBookSourceByUrl(any)).thenAnswer(
+      (call) async => sources.singleWhere(
+        (s) => s.bookSourceUrl == call.positionalArguments.first,
+      ),
+    );
+    when(
+      mockBookSourceService.searchBook(
+        any,
+        any,
+        author: anyNamed('author'),
+        timeout: anyNamed('timeout'),
+        cancelToken: anyNamed('cancelToken'),
+        maxResults: anyNamed('maxResults'),
+        page: anyNamed('page'),
+        searchId: anyNamed('searchId'),
+      ),
+    ).thenAnswer((call) async {
+      final source = call.positionalArguments.first as BookSource;
+      return [
+        targetSearchResult.searchBook.copyWith(
+          origin: source.bookSourceUrl,
+          originName: source.bookSourceName,
+          bookUrl: '${source.bookSourceUrl}/book',
+          tocUrl: '${source.bookSourceUrl}/toc',
+        ),
+      ];
+    });
+    final loads = <String>[];
+    when(
+      mockBookSourceService.getChapterList(
+        any,
+        any,
+        timeout: anyNamed('timeout'),
+        cancelToken: anyNamed('cancelToken'),
+      ),
+    ).thenAnswer((call) async {
+      final book = call.positionalArguments[1] as Book;
+      loads.add(book.origin);
+      return List.generate(
+        1500,
+        (i) => BookChapter(
+          bookUrl: book.bookUrl,
+          url: '${book.bookUrl}/$i',
+          title: '第$i章',
+          index: i,
+        ),
+      );
+    });
+    await provider.searchBook();
+    for (var batch = 1; batch < 10; batch++) {
+      await Future.wait([
+        provider.loadMoreSources(),
+        provider.loadMoreSources(),
+      ]);
+      expect(provider.searchProgress, (batch + 1) * 3);
+    }
+    await Future<void>.delayed(Duration.zero);
+    expect(loads, sources.map((s) => s.bookSourceUrl));
+    expect(
+      provider.searchResults.map((r) => r.chapterCount),
+      everyElement(1500),
+    );
+    final earliest = provider.searchResults.singleWhere(
+      (r) => r.origin == sources.first.bookSourceUrl,
+    );
+    expect(await provider.getChapterList(earliest), hasLength(1500));
+    expect(loads.where((origin) => origin == earliest.origin), hasLength(2));
   });
 
   test('已预加载目录后执行换源，不应重复请求目录', () async {

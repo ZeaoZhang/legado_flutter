@@ -425,7 +425,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
                     0.0,
                     defaultPanelHeight,
                   )
-                : defaultPanelHeight,
+                : space.maxHeight.clamp(0.0, defaultPanelHeight),
           ),
           child: GestureDetector(
             excludeFromSemantics: true,
@@ -433,12 +433,12 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
             child: _buildActiveBottomPanel(provider),
           ),
         );
-        if (!showStack) {
-          return Align(alignment: Alignment.bottomCenter, child: panel);
-        }
+        // 键盘升起时只移除快捷键，保留面板和输入焦点。
         return Column(
+          mainAxisAlignment: MainAxisAlignment.end,
           children: [
-            Expanded(child: _buildCenteredFloatingShortcuts(provider, palette)),
+            if (showStack)
+              Expanded(child: _buildCenteredFloatingShortcuts(provider, palette)),
             panel,
           ],
         );

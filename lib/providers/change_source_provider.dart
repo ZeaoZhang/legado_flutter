@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:legado_ios/utils/logger.dart';
 import 'dart:async';
+import 'dart:collection';
+import 'package:legado_ios/exceptions/book_source_exception.dart';
 import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:legado_ios/models/book.dart';
@@ -69,16 +71,16 @@ class ChangeSourceProvider extends ChangeNotifier {
   String get currentSearchingSource => _currentSearchingSource;
 
   // 流式并行搜索状态（对齐 Legado Android 和搜索模块）
-  int _currentSourceIndex = 0;
-  int _threadCount = 16; // 并发数（对齐 Android threadCount 默认值）
-  int _maxConcurrent = 9; // 并发上限（对齐 Android AppConst.MAX_THREAD）
-  bool _hasMoreSources = false;
-  List<BookSource> _searchableSources = [];
-  bool get hasMoreSources => _hasMoreSources;
+  // 已派发但未完成的书源在取消时仍可续搜。筛选只改变调度，不丢弃其他候选。
+  final _remainingSources = <BookSource>{};
+  final _activeSources = <BookSource>{};
+  final _searchQueue = Queue<BookSource>();
+  String _sourceQuery = '';
+  bool get hasMoreSources => _searchQueue.isNotEmpty;
 
   // 命中书源批次控制（每批达到指定新增命中书源数量后暂停）
   int _resultBatchSize = 20; // 每批加载的命中书源数量
-  int _lastBatchResultCount = 0;
+  int _batchHits = 0;
   // 暂停只结束本批调度；在途请求仍属于同一会话，占用续搜并发名额。
   int _activeWorkers = 0;
   Completer<void>? _batchDone;
@@ -92,6 +94,7 @@ class ChangeSourceProvider extends ChangeNotifier {
     _searchGeneration++;
     _isSearching = false;
     _activeWorkers = 0;
+    _activeSources.clear();
     _finishBatch();
     for (final token in _activeRequests) {
       if (!token.isCancelled) token.cancel('change-source session ended');
@@ -127,29 +130,27 @@ class ChangeSourceProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // 章节对齐缓存
+  // 列表只需数量。完整目录仅保留近期几份，超长单本仍可直接用于核对。
+  static const _maxCachedTocs = 4;
+  static const _maxCachedChapters = 12000;
   final Map<String, List<BookChapter>> _chapterCache = {};
   // 目录缓存对应的已解析书籍信息（含真实 tocUrl 等）
   final Map<String, Book> _resolvedBookCache = {};
   // 目录加载中的任务复用（避免同一书重复并发加载）
   final Map<String, Future<List<BookChapter>?>> _chapterLoadTasks = {};
 
-  // 异步章节数量更新缓存（避免回调早于结果入列表导致丢失）
-  final Map<String, SearchBookResult> _pendingResultUpdates = {};
-
   // 增量去重映射（避免每次遍历全量结果）
   final Map<String, SearchBookResult> _dedupMap = {};
 
   // 目录加载队列（用于补全章节数量/可用性）
   static const int _maxTocConcurrentLoads = 2;
-  final List<_TocLoadRequest> _tocLoadQueue = [];
+  final _tocLoadQueue = Queue<_TocLoadRequest>();
   final Set<String> _tocPendingKeys = {};
   int _tocActiveCount = 0;
 
   // 服务层超时会取消传入的令牌，不能让一个慢源取消整个会话。
   final Set<CancelToken> _activeRequests = {};
   String? _currentSessionKey;
-  final Map<String, _ChangeSourceSessionCache> _sessionCache = {};
 
   bool _disposed = false;
 
@@ -182,10 +183,12 @@ class ChangeSourceProvider extends ChangeNotifier {
     _needsLoginException = null;
     _invalidateSearch();
     _currentSearchingSource = '';
-    _pendingResultUpdates.clear();
+    _sourceQuery = '';
+    final generation = _searchGeneration;
 
     // 优先从数据库重新加载，避免路由传入对象非最新
     final dbBook = await _bookRepository.getBookByUrl(book.bookUrl);
+    if (!_isCurrentSearch(generation)) return false;
     _bookshelfSnapshot = dbBook;
     final latestBook = dbBook ?? book;
 
@@ -194,6 +197,7 @@ class ChangeSourceProvider extends ChangeNotifier {
       final chapterCount = await _chapterRepository.getChapterCount(
         latestBook.bookUrl,
       );
+      if (!_isCurrentSearch(generation)) return false;
       if (chapterCount > 0) {
         final updated = latestBook.copyWith(totalChapterNum: chapterCount);
         _currentBook = updated;
@@ -205,10 +209,9 @@ class ChangeSourceProvider extends ChangeNotifier {
     }
 
     final sessionKey = _buildSessionKey(_currentBook!);
-    _currentSessionKey = sessionKey;
-    final cachedSession = _sessionCache[sessionKey];
-    if (cachedSession != null) {
-      _restoreSession(cachedSession, _currentBook!);
+    // Provider 跨页面存活，只续用最近一本书，不为每本书复制书源和完整目录。
+    if (_currentSessionKey == sessionKey && _searchResults.isNotEmpty) {
+      _rebuildSearchQueue();
       final timeout = Duration(
         seconds: math.max(
           15,
@@ -222,6 +225,7 @@ class ChangeSourceProvider extends ChangeNotifier {
       return true;
     }
 
+    _currentSessionKey = sessionKey;
     _resetSearchState();
     notifyListeners();
     return false;
@@ -242,9 +246,7 @@ class ChangeSourceProvider extends ChangeNotifier {
       return;
     }
 
-    if (forceRefresh && _currentSessionKey != null) {
-      _sessionCache.remove(_currentSessionKey);
-    }
+    if (!forceRefresh && group == null && _searchResults.isNotEmpty) return;
 
     _resetSearchState();
     final searchGeneration = _searchGeneration;
@@ -274,29 +276,25 @@ class ChangeSourceProvider extends ChangeNotifier {
         return;
       }
 
-      _searchableSources = sources;
-
-      // 读取设置中的并发配置（对齐 Android）
+      _remainingSources.addAll(sources);
+      _totalSources = _remainingSources.length;
+      _rebuildSearchQueue();
       final settings = _getSourceSettings?.call();
-      _threadCount = settings?.searchBatchSize ?? 16;
-      _maxConcurrent = settings?.maxSearchConcurrent ?? 9;
       final timeout = Duration(
         seconds: math.max(5, settings?.changeSourceTimeout ?? 60),
       );
 
       // 实际并发数 = min(threadCount, maxConcurrent)，对齐 Android
-      final actualConcurrent = math.min(_threadCount, _maxConcurrent);
+      final actualConcurrent = math.min(
+        settings?.searchBatchSize ?? 16,
+        settings?.maxSearchConcurrent ?? 9,
+      );
 
       // 读取每批有效结果数量配置
       _resultBatchSize = settings?.searchResultBatchSize ?? 20;
       if (_resultBatchSize < 1) {
         _resultBatchSize = 1;
       }
-      _lastBatchResultCount = 0;
-
-      _totalSources = _searchableSources.length;
-      _currentSourceIndex = 0;
-      _hasMoreSources = _currentSourceIndex < _totalSources;
 
       AppLogger.instance.debug(
         'Starting change-source search with $_totalSources sources, concurrency: $actualConcurrent, result batch: $_resultBatchSize',
@@ -320,7 +318,6 @@ class ChangeSourceProvider extends ChangeNotifier {
       if (_isCurrentSearch(searchGeneration)) {
         _isSearching = false;
         _currentSearchingSource = '';
-        _persistCurrentSession();
         notifyListeners();
       }
     }
@@ -337,7 +334,7 @@ class ChangeSourceProvider extends ChangeNotifier {
     _currentSearchingSource = '';
 
     if (hadActiveWork) {
-      _persistCurrentSession();
+      _rebuildSearchQueue();
       notifyListeners();
     }
   }
@@ -355,7 +352,6 @@ class ChangeSourceProvider extends ChangeNotifier {
   void setHideSameSource(bool hide) {
     if (_hideSameSource != hide) {
       _hideSameSource = hide;
-      _persistCurrentSession();
       notifyListeners();
     }
   }
@@ -363,14 +359,42 @@ class ChangeSourceProvider extends ChangeNotifier {
   void setOnlyShowValid(bool onlyValid) {
     if (_onlyShowValid != onlyValid) {
       _onlyShowValid = onlyValid;
-      _persistCurrentSession();
       notifyListeners();
     }
   }
 
+  bool _matchesQuery(BookSource source) =>
+      _sourceQuery.isEmpty ||
+      source.bookSourceName.toLowerCase().contains(_sourceQuery) ||
+      source.bookSourceUrl.toLowerCase().contains(_sourceQuery);
+
+  void _rebuildSearchQueue() {
+    _batchHits = 0;
+    _searchQueue.clear();
+    for (final source in _remainingSources) {
+      if (!_activeSources.contains(source) && _matchesQuery(source)) {
+        _searchQueue.add(source);
+      }
+    }
+  }
+
+  void setSourceQuery(String value) {
+    final query = value.trim().toLowerCase();
+    if (query == _sourceQuery) return;
+    _sourceQuery = query;
+    _rebuildSearchQueue();
+    if (query.isEmpty) {
+      _finishBatch();
+    } else if (!_isSearching && hasMoreSources) {
+      unawaited(loadMoreSources());
+      return;
+    }
+    notifyListeners();
+  }
+
   /// 加载下一批书源搜索结果（流式并行版）
   Future<void> loadMoreSources({String? group}) async {
-    if (_isSearching || !_hasMoreSources || _currentBook == null) {
+    if (_isSearching || !hasMoreSources || _currentBook == null) {
       return;
     }
 
@@ -378,7 +402,7 @@ class ChangeSourceProvider extends ChangeNotifier {
     _errorMessage = null;
     notifyListeners();
 
-    _lastBatchResultCount = _searchResults.length;
+    _batchHits = 0;
     final searchGeneration = _searchGeneration;
 
     try {
@@ -410,7 +434,6 @@ class ChangeSourceProvider extends ChangeNotifier {
       if (_isCurrentSearch(searchGeneration)) {
         _isSearching = false;
         _currentSearchingSource = '';
-        _persistCurrentSession();
         notifyListeners();
       }
     }
@@ -461,7 +484,7 @@ class ChangeSourceProvider extends ChangeNotifier {
     required Duration timeout,
     required int searchGeneration,
   }) async {
-    if (_searchableSources.isEmpty || _currentBook == null) return;
+    if (!hasMoreSources || _currentBook == null) return;
 
     final bookName = _currentBook!.name;
     final bookAuthor = _currentBook!.author;
@@ -496,8 +519,8 @@ class ChangeSourceProvider extends ChangeNotifier {
 
         if (!isCurrentSearch() || cancelToken.isCancelled) return;
 
-        // 转换为 SearchBookResult 并计算相似度
-        final results = <SearchBookResult>[];
+        final tocTimeout = Duration(seconds: math.max(timeout.inSeconds, 15));
+        var hit = false;
         for (final searchBook in searchBooks) {
           final similarity = StringSimilarity.calculateBookSimilarity(
             bookName,
@@ -506,49 +529,32 @@ class ChangeSourceProvider extends ChangeNotifier {
             searchBook.author,
           );
 
+          if (similarity < 0.7) continue;
+          final key = '${searchBook.origin}@${searchBook.bookUrl}';
+          final previous = _dedupMap[key];
+          if (previous != null && previous.similarity >= similarity) continue;
+          final current = _currentBook!;
+          final count =
+              previous?.chapterCount ??
+              (searchBook.origin == current.origin &&
+                      searchBook.bookUrl == current.bookUrl
+                  ? current.totalChapterNum
+                  : 0);
           final result = SearchBookResult.fromSearchBook(
             searchBook,
             similarity: similarity,
             sourceScore: source.weight,
+            chapterCount: count,
+            tocLoaded: count > 0,
           );
-
-          results.add(result);
+          _dedupMap[key] = result;
+          hit = true;
+          _scheduleTocLoadIfNeeded(result, timeout: tocTimeout);
         }
-
-        // 过滤结果并合并到现有列表
-        final filtered = results.where((result) {
-          // 相似度过滤（至少70%相似）
-          if (result.similarity < 0.7) return false;
-
-          return true;
-        }).toList();
-
-        if (!isCurrentSearch()) return;
-        if (filtered.isNotEmpty) {
-          // 增量去重：只对新增结果进行去重判断，避免每次遍历全量结果
-          for (final r in filtered) {
-            final key = '${r.origin}@${r.bookUrl}';
-            // 保留相似度更高的结果
-            if (!_dedupMap.containsKey(key) ||
-                r.similarity > _dedupMap[key]!.similarity) {
-              _dedupMap[key] = r;
-            }
-          }
+        if (hit) {
+          if (_matchesQuery(source)) _batchHits++;
           _searchResults = _dedupMap.values.toList();
-
-          // 应用可能提前返回的异步章节数量更新
-          _applyPendingResultUpdates();
-
-          // 排序
           _sortResults();
-
-          // 异步补全目录/章节数：对齐 Android “可选加载目录”的体验
-          // 这里不阻塞搜索主流程，使用队列控制并发，避免过度请求。
-          final tocTimeoutSeconds = math.max(timeout.inSeconds, 15);
-          final tocTimeout = Duration(seconds: tocTimeoutSeconds);
-          for (final r in filtered) {
-            _scheduleTocLoadIfNeeded(r, timeout: tocTimeout);
-          }
         }
 
         AppLogger.instance.debug(
@@ -563,6 +569,8 @@ class ChangeSourceProvider extends ChangeNotifier {
       } finally {
         _activeRequests.remove(cancelToken);
         if (isCurrentSearch()) {
+          _activeSources.remove(source);
+          _remainingSources.remove(source);
           _searchProgress++;
           notifyListeners();
         }
@@ -573,13 +581,12 @@ class ChangeSourceProvider extends ChangeNotifier {
     Future<void> worker() async {
       _activeWorkers++;
       try {
-        while (isCurrentSearch() && _batchDone != null && _hasMoreSources) {
-          final source = _searchableSources[_currentSourceIndex++];
-          _hasMoreSources = _currentSourceIndex < _searchableSources.length;
+        while (isCurrentSearch() && _batchDone != null && hasMoreSources) {
+          final source = _searchQueue.removeFirst();
+          _activeSources.add(source);
           await searchSource(source);
           if (!isCurrentSearch()) return;
-          final added = _searchResults.length - _lastBatchResultCount;
-          if (_hasMoreSources && added >= _resultBatchSize) {
+          if (hasMoreSources && _batchHits >= _resultBatchSize) {
             _finishBatch();
           }
         }
@@ -592,10 +599,7 @@ class ChangeSourceProvider extends ChangeNotifier {
     }
 
     final available = math.max(1, concurrency) - _activeWorkers;
-    final workerCount = math.min(
-      available,
-      _searchableSources.length - _currentSourceIndex,
-    );
+    final workerCount = math.min(available, _searchQueue.length);
     for (var i = 0; i < workerCount; i++) {
       unawaited(worker());
     }
@@ -603,24 +607,45 @@ class ChangeSourceProvider extends ChangeNotifier {
     await done.future;
   }
 
+  void retryToc(SearchBookResult result) {
+    _scheduleTocLoadIfNeeded(
+      result,
+      timeout: Duration(
+        seconds: math.max(
+          15,
+          _getSourceSettings?.call().changeSourceTimeout ?? 60,
+        ),
+      ),
+      priority: true,
+    );
+    notifyListeners();
+  }
+
   void _scheduleTocLoadIfNeeded(
     SearchBookResult result, {
     required Duration timeout,
+    bool priority = false,
   }) {
     final key = '${result.origin}@${result.bookUrl}';
     if (result.tocLoaded) return;
     if (_tocPendingKeys.contains(key)) return;
     _tocPendingKeys.add(key);
-    _tocLoadQueue.add(
-      _TocLoadRequest(key: key, result: result, timeout: timeout),
-    );
+    final request = _TocLoadRequest(key: key, result: result, timeout: timeout);
+    if (priority ||
+        (_sourceQuery.isNotEmpty &&
+            (result.originName.toLowerCase().contains(_sourceQuery) ||
+                result.origin.toLowerCase().contains(_sourceQuery)))) {
+      _tocLoadQueue.addFirst(request);
+    } else {
+      _tocLoadQueue.addLast(request);
+    }
     _drainTocLoadQueue();
   }
 
   void _drainTocLoadQueue() {
     while (_tocActiveCount < _maxTocConcurrentLoads &&
         _tocLoadQueue.isNotEmpty) {
-      final req = _tocLoadQueue.removeAt(0);
+      final req = _tocLoadQueue.removeFirst();
       final token = CancelToken();
       _activeRequests.add(token);
       _tocActiveCount++;
@@ -647,28 +672,28 @@ class ChangeSourceProvider extends ChangeNotifier {
         if (chapters == null || chapters.isEmpty) notifyListeners();
       }
     }
-    if (token.isCancelled || chapters == null || chapters.isEmpty) return;
-    final chapterCount = chapters.length;
-    final updated = req.result.copyWith(
-      chapterCount: chapterCount,
-      tocLoaded: true,
-    );
-    _updateSearchResult(updated);
   }
 
-  void _updateSearchResult(SearchBookResult updated) {
-    final key = '${updated.origin}@${updated.bookUrl}';
-    if (_dedupMap.containsKey(key)) {
-      _dedupMap[key] = updated;
-      _searchResults = _dedupMap.values.toList();
-      _sortResults();
-      _persistCurrentSession();
-      notifyListeners();
-      return;
+  void _cacheToc(String key, Book book, List<BookChapter> chapters) {
+    _chapterCache[key] = chapters;
+    _resolvedBookCache[key] = book;
+    var count = _chapterCache.values.fold<int>(0, (n, toc) => n + toc.length);
+    while (_chapterCache.length > 1 &&
+        (_chapterCache.length > _maxCachedTocs || count > _maxCachedChapters)) {
+      final oldest = _chapterCache.keys.first;
+      count -= _chapterCache.remove(oldest)!.length;
+      _resolvedBookCache.remove(oldest);
     }
-
-    // 结果尚未入列表时，先暂存，待列表合并后应用
-    _pendingResultUpdates[key] = updated;
+    final result = _dedupMap[key];
+    if (result == null || result.chapterCount == chapters.length) return;
+    final updated = result.copyWith(
+      chapterCount: chapters.length,
+      tocLoaded: true,
+    );
+    _dedupMap[key] = updated;
+    _searchResults[_searchResults.indexOf(result)] = updated;
+    if (_sortType == SourceSortType.chapterCount) _sortResults();
+    notifyListeners();
   }
 
   /// 获取书籍章节列表（带缓存）
@@ -716,6 +741,7 @@ class ChangeSourceProvider extends ChangeNotifier {
     CancelToken? cancelToken,
     required bool tryLoadBookInfoIfNeeded,
   }) async {
+    final generation = _searchGeneration;
     try {
       final source = await _bookSourceRepository.getBookSourceByUrl(
         result.origin,
@@ -726,32 +752,30 @@ class ChangeSourceProvider extends ChangeNotifier {
         return null;
       }
 
-      // 优先复用已解析的书籍元数据（对齐 legado 的换源目录缓存思路）
-      var tempBook =
-          _resolvedBookCache[cacheKey] ??
-          Book(
-            bookUrl: result.bookUrl,
-            tocUrl: result.tocUrl ?? '',
-            origin: result.origin,
-            originName: result.originName,
-            name: result.name,
-            author: result.author,
-            type: result.type,
-            variable: result.searchBook.variable,
-          );
+      var tempBook = Book(
+        bookUrl: result.bookUrl,
+        tocUrl: result.tocUrl ?? '',
+        origin: result.origin,
+        originName: result.originName,
+        name: result.name,
+        author: result.author,
+        type: result.type,
+        variable: result.searchBook.variable,
+      );
 
-      // 部分书源需要先进入详情页才能拿到真实 tocUrl
-      if (tryLoadBookInfoIfNeeded &&
-          (tempBook.tocUrl.isEmpty ||
-              (tempBook.tocUrl == tempBook.bookUrl &&
-                  source.ruleBookInfo?.tocUrl?.trim().isNotEmpty == true))) {
-        final info = await _bookSourceService.getBookInfo(
-          source,
-          tempBook.bookUrl,
-          timeout: timeout,
-          cancelToken: cancelToken,
-        );
-        if (cancelToken?.isCancelled == true) return null;
+      Future<void> resolveInfo() async {
+        Book? info;
+        try {
+          info = await _bookSourceService.getBookInfo(
+            source,
+            tempBook.bookUrl,
+            timeout: timeout,
+            cancelToken: cancelToken,
+          );
+        } on BookSourceParseException {
+          // 详情字段解析失败不代表同页的目录规则也不可用。
+          return;
+        }
         if (info != null) {
           tempBook = tempBook.copyWith(
             tocUrl: info.tocUrl.isNotEmpty ? info.tocUrl : tempBook.tocUrl,
@@ -766,18 +790,44 @@ class ChangeSourceProvider extends ChangeNotifier {
         }
       }
 
-      // 获取章节列表
-      final chapters = await _bookSourceService.getChapterList(
+      final hasTocRule = source.ruleBookInfo?.tocUrl?.trim().isNotEmpty == true;
+      final needsInfo =
+          tryLoadBookInfoIfNeeded &&
+          source.ruleBookInfo != null &&
+          (tempBook.tocUrl.isEmpty ||
+              (tempBook.tocUrl == tempBook.bookUrl && hasTocRule));
+      if (needsInfo) await resolveInfo();
+      bool cancelled() =>
+          cancelToken?.isCancelled == true || !_isCurrentSearch(generation);
+      if (cancelled()) return null;
+      Future<List<BookChapter>> readToc() => _bookSourceService.getChapterList(
         source,
         tempBook,
         timeout: timeout,
         cancelToken: cancelToken,
       );
-
-      if (cancelToken?.isCancelled == true || chapters.isEmpty) return null;
-      // 缓存结果，供确认换源时直接复用，避免二次拉取
-      _chapterCache[cacheKey] = chapters;
-      _resolvedBookCache[cacheKey] = tempBook;
+      List<BookChapter> chapters;
+      try {
+        chapters = await readToc();
+      } on BookSourceParseException {
+        chapters = const [];
+      }
+      if (cancelled()) return null;
+      // 搜索结果自带的目录地址可能已失效；仅当详情给出不同地址或变量时重试。
+      if (chapters.isEmpty &&
+          tryLoadBookInfoIfNeeded &&
+          !needsInfo &&
+          hasTocRule) {
+        final previous = tempBook;
+        await resolveInfo();
+        if (cancelled()) return null;
+        if (previous.tocUrl != tempBook.tocUrl ||
+            previous.variable != tempBook.variable) {
+          chapters = await readToc();
+        }
+      }
+      if (cancelled() || chapters.isEmpty) return null;
+      _cacheToc(cacheKey, tempBook, chapters);
 
       return chapters;
     } on NeedsLoginException {
@@ -1111,7 +1161,6 @@ class ChangeSourceProvider extends ChangeNotifier {
       if (_disposed || !identical(_currentBook, current)) return newBook;
       _bookshelfSnapshot = bookshelfSnapshot == null ? null : newBook;
       _currentBook = newBook;
-      _persistCurrentSession();
       notifyListeners();
       AppLogger.instance.debug('Source changed successfully');
       return newBook;
@@ -1175,26 +1224,7 @@ class ChangeSourceProvider extends ChangeNotifier {
   /// 清除搜索结果
   void clearResults() {
     _resetSearchState();
-    if (_currentSessionKey != null) {
-      _sessionCache.remove(_currentSessionKey);
-    }
     notifyListeners();
-  }
-
-  /// 应用异步更新（章节数量等）
-  void _applyPendingResultUpdates() {
-    if (_pendingResultUpdates.isEmpty || _searchResults.isEmpty) return;
-
-    for (int i = 0; i < _searchResults.length; i++) {
-      final r = _searchResults[i];
-      final key = '${r.origin}@${r.bookUrl}';
-      final pending = _pendingResultUpdates[key];
-      if (pending != null) {
-        _searchResults[i] = pending;
-        _dedupMap[key] = pending;
-        _pendingResultUpdates.remove(key);
-      }
-    }
   }
 
   String _buildSessionKey(Book book) {
@@ -1210,76 +1240,19 @@ class ChangeSourceProvider extends ChangeNotifier {
     _invalidateSearch();
     _searchProgress = 0;
     _totalSources = 0;
-    _currentSourceIndex = 0;
     _currentSearchingSource = '';
     _searchResults.clear();
-    _searchableSources = [];
-    _hasMoreSources = false;
+    _remainingSources.clear();
+    _searchQueue.clear();
     _chapterCache.clear();
     _resolvedBookCache.clear();
-    _pendingResultUpdates.clear();
     _dedupMap.clear();
-  }
-
-  void _persistCurrentSession() {
-    final currentBook = _currentBook;
-    final sessionKey = _currentSessionKey;
-    if (currentBook == null || sessionKey == null) return;
-
-    _sessionCache[sessionKey] = _ChangeSourceSessionCache(
-      searchResults: List<SearchBookResult>.from(_searchResults),
-      searchProgress: _searchProgress,
-      totalSources: _totalSources,
-      currentSourceIndex: _currentSourceIndex,
-      hasMoreSources: _hasMoreSources,
-      searchableSources: List<BookSource>.from(_searchableSources),
-      sortType: _sortType,
-      hideSameSource: _hideSameSource,
-      onlyShowValid: _onlyShowValid,
-      chapterCache: _chapterCache.map(
-        (key, value) => MapEntry(key, List<BookChapter>.from(value)),
-      ),
-      resolvedBookCache: Map<String, Book>.from(_resolvedBookCache),
-    );
-  }
-
-  void _restoreSession(_ChangeSourceSessionCache cache, Book latestBook) {
-    _currentBook = latestBook;
-    _searchResults = List<SearchBookResult>.from(cache.searchResults);
-    _searchProgress = cache.searchProgress;
-    _totalSources = cache.totalSources;
-    _currentSourceIndex = cache.currentSourceIndex;
-    _hasMoreSources = cache.hasMoreSources;
-    _searchableSources = List<BookSource>.from(cache.searchableSources);
-    _sortType = cache.sortType;
-    _hideSameSource = cache.hideSameSource;
-    _onlyShowValid = cache.onlyShowValid;
-    _chapterCache
-      ..clear()
-      ..addAll(
-        cache.chapterCache.map(
-          (key, value) => MapEntry(key, List<BookChapter>.from(value)),
-        ),
-      );
-    _resolvedBookCache
-      ..clear()
-      ..addAll(cache.resolvedBookCache);
-    _dedupMap
-      ..clear()
-      ..addEntries(
-        _searchResults.map(
-          (result) => MapEntry('${result.origin}@${result.bookUrl}', result),
-        ),
-      );
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _invalidateSearch();
-    _chapterCache.clear();
-    _resolvedBookCache.clear();
-    _pendingResultUpdates.clear();
+    _resetSearchState();
     super.dispose();
   }
 }
@@ -1318,32 +1291,4 @@ extension SourceSortTypeExtension on SourceSortType {
         return '按书源权重';
     }
   }
-}
-
-class _ChangeSourceSessionCache {
-  const _ChangeSourceSessionCache({
-    required this.searchResults,
-    required this.searchProgress,
-    required this.totalSources,
-    required this.currentSourceIndex,
-    required this.hasMoreSources,
-    required this.searchableSources,
-    required this.sortType,
-    required this.hideSameSource,
-    required this.onlyShowValid,
-    required this.chapterCache,
-    required this.resolvedBookCache,
-  });
-
-  final List<SearchBookResult> searchResults;
-  final int searchProgress;
-  final int totalSources;
-  final int currentSourceIndex;
-  final bool hasMoreSources;
-  final List<BookSource> searchableSources;
-  final SourceSortType sortType;
-  final bool hideSameSource;
-  final bool onlyShowValid;
-  final Map<String, List<BookChapter>> chapterCache;
-  final Map<String, Book> resolvedBookCache;
 }

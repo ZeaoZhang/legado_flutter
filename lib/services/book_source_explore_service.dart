@@ -33,6 +33,14 @@ class BookSourceExploreService {
 
   /// ExploreKinds 缓存，避免重复解析
   final Map<String, List<ExploreKind>> _exploreKindsCache = {};
+  final Map<String, DateTime> _expiresAt = {};
+  final Map<String, ({Object token, Future<List<ExploreKind>> result})> _inFlight =
+      {};
+  static const _cacheLifetime = Duration(hours: 24);
+  // JS 引擎的 HTTP 捕获和回放缓存由各书源共享，不能交错执行。
+  static Future<void> _jsTail = Future.value();
+
+  DateTime? exploreKindsExpiry(String key) => _expiresAt[key];
 
   /// 持久化缓存（对齐 Android：缓存 exploreUrl 的 JS 执行结果）
   SharedPreferences? _prefs;
@@ -48,13 +56,10 @@ class BookSourceExploreService {
     return _prefs!;
   }
 
-  /// 生成稳定的缓存键（对齐 Android：md5(bookSourceUrl + exploreUrl)）
-  ///
-  /// 说明：
-  /// - Dart 的 `String.hashCode` 不保证跨进程/版本稳定，不能用于持久化缓存键
-  /// - 使用 md5 可在 exploreUrl 变化时自动失效（键随内容变化）
+  /// 书源编辑后即使 exploreUrl 相同，也不复用旧脚本上下文的结果。
   String buildExploreKindsKey(BookSource source) {
-    final input = '${source.bookSourceUrl}${source.exploreUrl ?? ''}';
+    final input =
+        '${source.bookSourceUrl}\n${source.lastUpdateTime}\n${source.exploreUrl ?? ''}';
     final digest = md5.convert(utf8.encode(input));
     return digest.toString();
   }
@@ -85,9 +90,8 @@ class BookSourceExploreService {
 
     // 检查缓存
     final cacheKey = _getExploreKindsCacheKey(source);
-    if (_exploreKindsCache.containsKey(cacheKey)) {
-      return _exploreKindsCache[cacheKey]!;
-    }
+    final cached = _cachedKinds(cacheKey);
+    if (cached != null) return cached;
 
     final rules = ExploreKind.parseFromExploreUrl(source.exploreUrl);
     developer.log(
@@ -109,57 +113,65 @@ class BookSourceExploreService {
   ///
   /// 返回发现规则列表，支持 JS 脚本动态生成
   Future<List<ExploreKind>> getExploreKindsAsync(BookSource source) async {
-    developer.log(
-      '[EXPLORE] Getting explore kinds async for: ${source.bookSourceName}',
-      name: 'BookSourceExploreService',
-    );
+    if (!requiresJsExecution(source)) return getExploreKinds(source);
+    final key = buildExploreKindsKey(source);
+    final cached = _cachedKinds(key);
+    if (cached != null) return cached;
+    final existing = _inFlight[key];
+    if (existing != null) return existing.result;
 
-    if (source.exploreUrl == null || source.exploreUrl!.isEmpty) {
-      developer.log(
-        '[EXPLORE] No explore URL for: ${source.bookSourceName}',
-        name: 'BookSourceExploreService',
-      );
-      return [];
+    final token = Object();
+    final result = _loadDynamicKinds(source, key, token);
+    _inFlight[key] = (token: token, result: result);
+    try {
+      return await result;
+    } finally {
+      if (_inFlight[key]?.token == token) _inFlight.remove(key);
     }
+  }
 
-    // 检查缓存
-    final cacheKey = _getExploreKindsCacheKey(source);
-    if (_exploreKindsCache.containsKey(cacheKey)) {
-      developer.log(
-        '[EXPLORE] Using cached explore kinds for: ${source.bookSourceName}',
-        name: 'BookSourceExploreService',
-      );
-      return _exploreKindsCache[cacheKey]!;
+  List<ExploreKind>? _cachedKinds(String key) {
+    final expires = _expiresAt[key];
+    if (expires != null && !expires.isAfter(DateTime.now())) {
+      _expiresAt.remove(key);
+      _exploreKindsCache.remove(key);
     }
+    return _exploreKindsCache[key];
+  }
 
-    // JS 动态生成：优先读取持久化缓存，避免每次启动都执行 JS
-    if (ExploreKind.requiresJsExecution(source.exploreUrl)) {
-      final cachedRuleStr = await _loadExploreKindsRuleStrCache(source);
-      if (cachedRuleStr != null) {
-        final cachedRules = ExploreKind.parseFromExploreUrl(cachedRuleStr);
-        _exploreKindsCache[cacheKey] = cachedRules;
-        developer.log(
-          '[EXPLORE] Using persisted explore kinds cache for: ${source.bookSourceName}, count=${cachedRules.length}',
-          name: 'BookSourceExploreService',
-        );
-        return cachedRules;
+  Future<List<ExploreKind>> _loadDynamicKinds(
+    BookSource source,
+    String key,
+    Object token,
+  ) async {
+    final cached = await _loadExploreKindsRuleStrCache(source);
+    if (cached != null) {
+      final rules = ExploreKind.parseFromExploreUrl(cached.text);
+      if (_inFlight[key]?.token == token) {
+        _expiresAt[key] = cached.expires;
+        _exploreKindsCache[key] = rules;
       }
+      return rules;
     }
 
-    // 解析规则（支持 JS）
-    final rules = await ExploreKind.parseFromExploreUrlAsync(
-      source.exploreUrl,
-      jsEvaluator: (jsCode) => _executeExploreUrlJs(source, jsCode),
+    late String text;
+    final result = _jsTail.then(
+      (_) => ExploreKind.parseFromExploreUrlAsync(
+        source.exploreUrl,
+        jsEvaluator: (code) async {
+          text = (await _executeExploreUrlJs(source, code)).trim();
+          return text;
+        },
+      ),
     );
-
-    developer.log(
-      '[EXPLORE] Found ${rules.length} explore rules for: ${source.bookSourceName}',
-      name: 'BookSourceExploreService',
-    );
-
-    // 缓存结果
-    _exploreKindsCache[cacheKey] = rules;
-
+    _jsTail = result.then<void>((_) {}, onError: (Object _) {});
+    final rules = await result;
+    if (_inFlight[key]?.token == token) {
+      final expires = DateTime.now().add(_cacheLifetime);
+      _expiresAt[key] = expires;
+      _exploreKindsCache[key] = rules;
+      await _saveExploreKindsRuleStrCache(source, text, expires);
+    }
     return rules;
   }
 
@@ -172,6 +184,8 @@ class BookSourceExploreService {
   /// 清除指定书源的 exploreKinds 缓存
   Future<void> clearExploreKindsCache(BookSource source) async {
     final cacheKey = _getExploreKindsCacheKey(source);
+    _inFlight.remove(cacheKey);
+    _expiresAt.remove(cacheKey);
     _exploreKindsCache.remove(cacheKey);
     await _clearExploreKindsRuleStrCache(source);
     developer.log(
@@ -182,6 +196,8 @@ class BookSourceExploreService {
 
   /// 清除所有 exploreKinds 缓存
   Future<void> clearAllExploreKindsCache() async {
+    _inFlight.clear();
+    _expiresAt.clear();
     _exploreKindsCache.clear();
     await _clearAllExploreKindsRuleStrCache();
     developer.log(
@@ -200,27 +216,35 @@ class BookSourceExploreService {
       return null;
     }
 
-    final cachedRuleStr = await _loadExploreKindsRuleStrCache(source);
-    if (cachedRuleStr == null) return null;
-
-    final cacheKey = _getExploreKindsCacheKey(source);
-    final rules = ExploreKind.parseFromExploreUrl(cachedRuleStr);
-    _exploreKindsCache[cacheKey] = rules;
-    return rules;
+    final cached = await _loadExploreKindsRuleStrCache(source);
+    return cached == null ? null : ExploreKind.parseFromExploreUrl(cached.text);
   }
 
   String _buildExploreKindsPrefsKey(BookSource source) {
     return '$_exploreKindsPrefsKeyPrefix${buildExploreKindsKey(source)}';
   }
 
-  Future<String?> _loadExploreKindsRuleStrCache(BookSource source) async {
-    final exploreUrl = source.exploreUrl;
-    if (exploreUrl == null || exploreUrl.isEmpty) return null;
-    if (!ExploreKind.requiresJsExecution(exploreUrl)) return null;
-
+  Future<({String text, DateTime expires})?> _loadExploreKindsRuleStrCache(
+    BookSource source,
+  ) async {
     try {
       final prefs = await _getPrefs();
-      return prefs.getString(_buildExploreKindsPrefsKey(source));
+      final key = _buildExploreKindsPrefsKey(source);
+      final value = prefs.getString(key);
+      if (value == null) return null;
+      final separator = value.indexOf('\n');
+      final timestamp = separator < 0
+          ? null
+          : int.tryParse(value.substring(0, separator));
+      if (timestamp == null ||
+          timestamp <= DateTime.now().millisecondsSinceEpoch) {
+        await prefs.remove(key);
+        return null;
+      }
+      return (
+        text: value.substring(separator + 1),
+        expires: DateTime.fromMillisecondsSinceEpoch(timestamp),
+      );
     } catch (e) {
       developer.log(
         '[EXPLORE] Load explore kinds cache failed: $e',
@@ -233,14 +257,14 @@ class BookSourceExploreService {
   Future<void> _saveExploreKindsRuleStrCache(
     BookSource source,
     String ruleStr,
+    DateTime expires,
   ) async {
-    final exploreUrl = source.exploreUrl;
-    if (exploreUrl == null || exploreUrl.isEmpty) return;
-    if (!ExploreKind.requiresJsExecution(exploreUrl)) return;
-
     try {
       final prefs = await _getPrefs();
-      await prefs.setString(_buildExploreKindsPrefsKey(source), ruleStr);
+      await prefs.setString(
+        _buildExploreKindsPrefsKey(source),
+        '${expires.millisecondsSinceEpoch}\n$ruleStr',
+      );
     } catch (e) {
       developer.log(
         '[EXPLORE] Save explore kinds cache failed: $e',
@@ -429,7 +453,6 @@ class BookSourceExploreService {
           }
 
           int successCount = 0;
-          int failCount = 0;
           int index = 0;
           for (final entry in unique.entries) {
             index++;
@@ -484,14 +507,12 @@ class BookSourceExploreService {
                 '[EXPLORE_JS][$requestId]   ❌ 预取失败: $e',
                 name: 'BookSourceExploreService',
               );
-              // 缓存空响应，避免下一轮仍然返回 Promise
-              jsEngine.cacheHttpResponse(url, '');
-              failCount++;
+              rethrow;
             }
           }
 
           developer.log(
-            '[EXPLORE_JS][$requestId] 预取完成: 成功 $successCount, 失败 $failCount',
+            '[EXPLORE_JS][$requestId] 预取完成: 成功 $successCount',
             name: 'BookSourceExploreService',
           );
 
@@ -520,9 +541,6 @@ class BookSourceExploreService {
               name: 'BookSourceExploreService',
             );
           }
-
-          // 对齐 Android：将 JS 执行结果持久化缓存，下次可直接显示分类数量并避免重复执行
-          await _saveExploreKindsRuleStrCache(source, resultStr.trim());
 
           return resultStr;
         }

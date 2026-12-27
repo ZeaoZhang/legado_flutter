@@ -315,6 +315,36 @@ void main() {
 
     expect(changeSource.searchProgress, greaterThan(progressBeforeLoadMore));
     expect(changeSource.hasMoreSources, isTrue);
+
+    final query = find.byKey(const ValueKey('change-source-filter-query'));
+    await tester.enterText(query, '书源99');
+    tester.view.viewInsets = FakeViewPadding(
+      bottom: 320 * tester.view.devicePixelRatio,
+    );
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    final field = tester.widget<EditableText>(find.byType(EditableText));
+    expect(field.focusNode.hasFocus, isTrue);
+    expect(field.controller.text, '书源99');
+    expect(find.text('书源99'), findsNWidgets(2));
+    expect(changeSource.searchProgress, lessThan(100));
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    await tester.enterText(query, '');
+    await tester.pumpAndSettle();
+    final list = find.byKey(const ValueKey('change-source-list'));
+    for (var i = 0; i < 5 && changeSource.hasMoreSources; i++) {
+      final before = changeSource.searchProgress;
+      await tester.drag(list, const Offset(0, -6000));
+      await tester.pumpAndSettle();
+      expect(changeSource.searchProgress, greaterThan(before));
+      expect(changeSource.searchProgress - before, lessThanOrEqualTo(28));
+    }
+    expect(changeSource.searchProgress, 100);
+    expect(changeSource.searchResults, hasLength(100));
+    expect(changeSource.hasMoreSources, isFalse);
   });
 
   const sizes = <Size>[

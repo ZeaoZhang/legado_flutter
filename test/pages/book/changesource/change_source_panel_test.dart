@@ -628,6 +628,48 @@ void main() {
     expect(calls, 2);
   });
 
+  testWidgets('无详情规则直接读目录，失败后只重试该候选，不触发切换', (tester) async {
+    var attempts = 0;
+    when(
+      mockBookSourceService.getChapterList(
+        targetSource,
+        any,
+        timeout: anyNamed('timeout'),
+        cancelToken: anyNamed('cancelToken'),
+      ),
+    ).thenAnswer((call) async {
+      if (++attempts == 1) return [];
+      final book = call.positionalArguments[1] as Book;
+      return [
+        BookChapter(bookUrl: book.bookUrl, url: '1', title: '第一章', index: 0),
+      ];
+    });
+    await pumpMaterialShell(
+      tester,
+      child: ChangeNotifierProvider.value(
+        value: provider,
+        child: ChangeSourcePanel(
+          book: currentBook,
+          hideCurrentSourceResult: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重试读取目录'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 章'), findsOneWidget);
+    expect(find.text('确认换源'), findsNothing);
+    expect(attempts, 2);
+    verifyNever(
+      mockBookSourceService.getBookInfo(
+        targetSource,
+        any,
+        timeout: anyNamed('timeout'),
+        cancelToken: anyNamed('cancelToken'),
+      ),
+    );
+  });
+
   testWidgets('目录未加载完成时仍展示切换按钮', (tester) async {
     final chapterListCompleter = Completer<List<BookChapter>>();
     try {

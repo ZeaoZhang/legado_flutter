@@ -186,7 +186,7 @@ class _ExploreSourcePageState extends State<ExploreSourcePage>
                       );
                       if (!mounted) return;
                       await _loadRulesAsync();
-                      if (!mounted) return;
+                      if (!mounted || _rulesLoadError != null) return;
                       messenger.showSnackBar(
                         const SnackBar(content: Text('已刷新分类缓存')),
                       );
@@ -319,10 +319,10 @@ class _ExploreSourcePageState extends State<ExploreSourcePage>
         children: [
           Icon(Icons.error_outline, size: 64, color: theme.colorScheme.error),
           const SizedBox(height: 16),
-          Text('该书源没有配置发现规则', style: theme.textTheme.titleMedium),
+          Text('暂无分类', style: theme.textTheme.titleMedium),
           const SizedBox(height: 8),
           Text(
-            '请检查书源的 exploreUrl 配置',
+            '该书源暂未提供可浏览的分类',
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),

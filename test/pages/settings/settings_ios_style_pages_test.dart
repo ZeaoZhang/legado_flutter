@@ -4,12 +4,14 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_ios/pages/my/my_main_page.dart';
 import 'package:legado_ios/pages/settings/performance_monitor_page.dart';
 import 'package:go_router/go_router.dart';
 import 'package:legado_ios/providers/replace_rule_provider.dart';
+import 'package:legado_ios/providers/web_service_provider.dart';
 import 'package:legado_ios/services/database/database_service.dart';
-import 'package:legado_ios/utils/routes/route_constants.dart';
 import 'package:legado_ios/utils/routes/settings_routes.dart';
+import 'package:legado_ios/widgets/common/ios_style_widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:legado_ios/pages/settings/settings_export_import_page.dart';
 import 'package:legado_ios/pages/settings/settings_screen.dart';
@@ -49,29 +51,38 @@ Future<void> _openSiriSettings(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('settings entry exposes the full iOS settings structure', (
-    tester,
-  ) async {
+  testWidgets('应用设置只保留一级入口之外的设置，所有按钮等高', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
     await tester.pumpAndSettle();
 
-    expect(find.text('个性化'), findsOneWidget);
-    expect(find.text('阅读设置'), findsOneWidget);
-    expect(find.text('通用设置'), findsOneWidget);
-    expect(find.text('主题与外观'), findsOneWidget);
-
-    await tester.scrollUntilVisible(
-      find.text('导出/导入设置'),
-      240,
-      scrollable: find.byType(Scrollable),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('网络与同步'), findsOneWidget);
-    expect(find.text('数据管理'), findsOneWidget);
-    expect(find.text('导出/导入设置'), findsOneWidget);
-    expect(find.text('替换规则'), findsOneWidget);
-    expect(find.text('高级与系统'), findsOneWidget);
+    for (final title in [
+      '通用设置',
+      '网络设置',
+      '代理设置',
+      '存储与缓存',
+      '导出/导入设置',
+      '预下载设置',
+      '书源监控',
+      '高级设置',
+    ]) {
+      expect(find.text(title), findsOneWidget);
+    }
+    for (final title in [
+      '阅读设置',
+      '主题与外观',
+      'Web 服务',
+      '云同步',
+      '备份与恢复',
+      '替换规则',
+      '隐私与安全',
+    ]) {
+      expect(find.text(title), findsNothing);
+    }
+    final rows = find.byType(IOSListTile);
+    final rowHeight = tester.getSize(rows.first).height;
+    for (final row in rows.evaluate()) {
+      expect(tester.getSize(find.byWidget(row.widget)).height, rowHeight);
+    }
   });
 
   testWidgets(
@@ -225,16 +236,23 @@ void main() {
     );
   }
 
-  testWidgets('设置能进入真实规则管理，取消放弃后仍能继续编辑', (tester) async {
+  testWidgets('我的能进入真实规则管理，取消放弃后仍能继续编辑', (tester) async {
     final router = GoRouter(
-      initialLocation: AppRouter.settings,
-      routes: getSettingsRoutes(),
+      routes: [
+        GoRoute(path: '/', builder: (_, _) => const MyMainPage()),
+        ...getSettingsRoutes(),
+      ],
     );
     addTearDown(router.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider(
-        create: (_) =>
-            ReplaceRuleProvider(databaseService: _EmptyRulesDatabase()),
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider(create: (_) => WebServiceProvider()),
+          ChangeNotifierProvider(
+            create: (_) =>
+                ReplaceRuleProvider(databaseService: _EmptyRulesDatabase()),
+          ),
+        ],
         child: MaterialApp.router(routerConfig: router),
       ),
     );
@@ -259,7 +277,7 @@ void main() {
     expect(find.byTooltip('添加替换规则'), findsOneWidget);
     router.pop();
     await tester.pumpAndSettle();
-    expect(find.byType(SettingsScreen), findsOneWidget);
+    expect(find.byType(MyMainPage), findsOneWidget);
   });
 
   testWidgets('settings export import page uses iOS grouped layout', (
