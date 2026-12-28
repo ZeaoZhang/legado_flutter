@@ -28,6 +28,7 @@ abstract class WebViewService {
   /// - [timeout]: 超时时间
   /// - [delayTime]: JS 执行前的延迟时间
   /// - [trackRedirect]: 是否跟踪重定向信息
+  /// - [chapterContentRule]: 可选的纯文本段落规则，用于确认正文已稳定
   ///
   /// 返回：页面 HTML 源码
   Future<String?> getSource({
@@ -39,6 +40,7 @@ abstract class WebViewService {
     Duration timeout = const Duration(seconds: 30),
     Duration delayTime = Duration.zero,
     bool trackRedirect = true,
+    String? chapterContentRule,
     CancelToken? cancelToken,
   });
 

@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:legado_ios/apis/network/request_cancellation.dart';
 import 'package:legado_ios/utils/logger.dart';
 
 /// 优化的日志拦截器
@@ -107,7 +108,7 @@ class OptimizedLogInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
-    if (kDebugMode) {
+    if (kDebugMode && !isExpectedRequestCancellation(err)) {
       final url = _truncateUrl(err.requestOptions.uri.toString());
 
       AppLogger.instance.error('[HTTP Error] ${err.type} $url', err.error);

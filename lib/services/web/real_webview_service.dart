@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter/services.dart';
 import 'package:legado_ios/services/network/adaptive_fetcher.dart';
+import 'package:legado_ios/services/web/chapter_dom_readiness.dart';
 import 'package:legado_ios/services/web/webview_controller_lifecycle.dart';
 import 'package:legado_ios/services/javascript/js_security_config.dart';
 import 'package:legado_ios/services/network/cookie_sync_manager.dart';
@@ -51,7 +52,7 @@ Future<T> _awaitCancelable<T>(
 
 void _consumeCompleterErrors<T>(Completer<T> completer) {
   unawaited(
-    completer.future.then<void>((_) {}, onError: (Object _, StackTrace __) {}),
+    completer.future.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
   );
 }
 
@@ -262,6 +263,7 @@ class RealWebViewService implements WebViewService {
     Duration timeout = const Duration(seconds: 30),
     Duration delayTime = Duration.zero,
     bool trackRedirect = true,
+    String? chapterContentRule,
     CancelToken? cancelToken,
   }) async {
     if (html == null && url == null) {
@@ -292,8 +294,17 @@ class RealWebViewService implements WebViewService {
           );
     }
 
-    // 检查缓存
-    if (js == null || js.isEmpty) {
+    final paragraphRule =
+        html == null &&
+            (js == null || js.isEmpty) &&
+            (sourceRegex == null || sourceRegex.isEmpty) &&
+            chapterParagraphSelector(chapterContentRule) != null
+        ? chapterContentRule
+        : null;
+    // The chapter cache already owns parsed bodies. Do not mix a filtered
+    // paragraph snapshot with raw HTML cached for other rules at this URL.
+    final cacheable = (js == null || js.isEmpty) && paragraphRule == null;
+    if (cacheable) {
       final cachedResult = _cache.get(url, html);
       if (cachedResult != null) {
         if (kDebugMode) {
@@ -345,6 +356,7 @@ class RealWebViewService implements WebViewService {
             timeout: validatedTimeout,
             delayTime: delayTime,
             trackRedirect: trackRedirect,
+            chapterContentRule: paragraphRule,
             cancelToken: cancelToken,
           );
 
@@ -367,9 +379,7 @@ class RealWebViewService implements WebViewService {
           }
 
           // 缓存结果
-          if (result != null &&
-              result.isNotEmpty &&
-              (js == null || js.isEmpty)) {
+          if (cacheable && result != null && result.isNotEmpty) {
             _cache.put(url, html, result);
           }
 
@@ -394,7 +404,7 @@ class RealWebViewService implements WebViewService {
   /// 加载页面并获取源码
   ///
   /// 对齐 Kotlin 版 BackstageWebView.HtmlWebViewClient：
-  /// - 页面加载完成后延迟 1 秒 + delayTime
+  /// - 默认延迟 1 秒 + delayTime，等待异步正文加载
   /// - JS 执行带重试（最多 30 次）
   Future<String?> _loadAndGetSource({
     required InAppWebViewController controller,
@@ -405,6 +415,7 @@ class RealWebViewService implements WebViewService {
     required Duration timeout,
     required Duration delayTime,
     required bool trackRedirect,
+    required String? chapterContentRule,
     CancelToken? cancelToken,
   }) async {
     final completer = Completer<String?>();
@@ -412,6 +423,11 @@ class RealWebViewService implements WebViewService {
     String? initialUrl = url;
     String? finalUrl;
     Future<void>? cancellationCleanup;
+    var loadRevision = 0;
+    bool ended() =>
+        completer.isCompleted ||
+        cancellationCleanup != null ||
+        cancelToken?.isCancelled == true;
 
     Future<void> cancelWebView() {
       return cancellationCleanup ??= (() async {
@@ -439,9 +455,11 @@ class RealWebViewService implements WebViewService {
 
     // 设置加载完成回调
     _overlayManager.setLoadStopCallback((currentUrl) async {
+      if (ended()) return;
+      // A redirect can finish while a previous load is still settling.
+      final revision = ++loadRevision;
+      bool finished() => ended() || revision != loadRevision;
       try {
-        if (completer.isCompleted) return;
-
         finalUrl = currentUrl?.toString();
 
         if (kDebugMode) {
@@ -450,13 +468,12 @@ class RealWebViewService implements WebViewService {
           );
         }
 
-        // 基础延迟 + 用户配置延迟
-        // 对齐 Kotlin: mHandler.postDelayed(runnable!!, 1000 + delayTime)
-        const baseDelay = Duration(seconds: 1);
-        final totalDelay = baseDelay + delayTime;
-        await Future.delayed(totalDelay);
-
-        if (completer.isCompleted) return;
+        final activeRule = finalUrl == url ? chapterContentRule : null;
+        final canCapture = await waitForWebViewSource(
+          delayTime: delayTime,
+          isFinished: finished,
+        );
+        if (!canCapture) return;
 
         // 执行可选的 JS
         if (js != null && js.isNotEmpty) {
@@ -464,18 +481,17 @@ class RealWebViewService implements WebViewService {
           await Future.delayed(const Duration(milliseconds: 500));
         }
 
-        if (completer.isCompleted) return;
+        if (finished()) return;
 
         // 获取页面源码（带重试机制）
         // 对齐 Kotlin: EvalJsRunnable 最多重试 30 次
         String result = '';
         int retryCount = 0;
         const maxRetries = 30;
+        final capture = chapterSourceScript(activeRule);
 
-        while (retryCount < maxRetries && !completer.isCompleted) {
-          final source = await controller.evaluateJavascript(
-            source: 'document.documentElement.outerHTML',
-          );
+        while (retryCount < maxRetries && !finished()) {
+          final source = await controller.evaluateJavascript(source: capture);
 
           result = _normalizeJsResult(source?.toString());
 
@@ -489,6 +505,7 @@ class RealWebViewService implements WebViewService {
           }
         }
 
+        if (finished()) return;
         // 保存重定向信息
         if (trackRedirect) {
           _lastRedirectInfo = RedirectInfo(
@@ -500,11 +517,11 @@ class RealWebViewService implements WebViewService {
         // 提取 Cookie
         await _extractCookies(controller, finalUrl ?? url);
 
-        if (!completer.isCompleted) {
+        if (!finished()) {
           completer.complete(result);
         }
       } on MissingPluginException catch (e) {
-        if (!completer.isCompleted) {
+        if (!finished()) {
           completer.completeError(
             WebViewUnavailableException(
               e.toString(),
@@ -514,7 +531,7 @@ class RealWebViewService implements WebViewService {
           );
         }
       } catch (e, stackTrace) {
-        if (!completer.isCompleted) {
+        if (!finished()) {
           if (kDebugMode) {
             AppLogger.instance.error(
               '[RealWebViewService] Error in onLoadStop: $e',
@@ -582,11 +599,7 @@ class RealWebViewService implements WebViewService {
               '[RealWebViewService] Timeout after ${timeout.inSeconds}s',
             );
           }
-          try {
-            await controller.stopLoading();
-          } catch (_) {
-            // The controller may have been disposed while the timeout fired.
-          }
+          await cancelWebView();
           throw TimeoutException(
             'WebView source retrieval timed out after ${timeout.inSeconds}s',
             timeout,

@@ -1534,47 +1534,12 @@ class EnhancedXPathParser {
       return results;
     }
 
-    // 4. position() 比较：[position()>1], [position()<5], [position()>=2]
-    final positionMatch = RegExp(
-      r'^position\(\)\s*(>=|<=|!=|>|<|=)\s*(\d+)$',
-    ).firstMatch(condition);
-    if (positionMatch != null) {
-      final op = positionMatch.group(1)!;
-      final value = int.parse(positionMatch.group(2)!);
-      final results = <dom.Element>[];
-      final positionByParent = <dom.Node?, int>{};
-      for (int i = 0; i < elements.length; i++) {
-        final parent = elements[i].parent;
-        final pos = positionWithinAxis
-            ? i + 1
-            : (positionByParent[parent] ?? 0) + 1;
-        if (!positionWithinAxis) positionByParent[parent] = pos;
-        bool matches = false;
-        switch (op) {
-          case '>':
-            matches = pos > value;
-            break;
-          case '<':
-            matches = pos < value;
-            break;
-          case '>=':
-            matches = pos >= value;
-            break;
-          case '<=':
-            matches = pos <= value;
-            break;
-          case '!=':
-            matches = pos != value;
-            break;
-          case '=':
-            matches = pos == value;
-            break;
-        }
-        if (matches) {
-          results.add(elements[i]);
-        }
-      }
-      return results;
+    if (condition.startsWith('position()')) {
+      return _filterByPredicateExpression(
+        condition,
+        elements,
+        positionWithinAxis: positionWithinAxis,
+      );
     }
 
     if (RegExp(r'^not\((.+)\)$').hasMatch(condition)) {
@@ -1736,11 +1701,13 @@ class EnhancedXPathParser {
       return position == last - offset;
     }
     final positionMatch = RegExp(
-      r'^position\(\)\s*(>=|<=|!=|>|<|=)\s*(\d+)$',
+      r'^position\(\)\s*(>=|<=|!=|>|<|=)\s*(\d+|last\(\))$',
     ).firstMatch(normalized);
     if (positionMatch != null) {
       if (position == null) return null;
-      final expected = int.parse(positionMatch.group(2)!);
+      final operand = positionMatch.group(2)!;
+      final expected = operand == 'last()' ? last : int.parse(operand);
+      if (expected == null) return null;
       switch (positionMatch.group(1)) {
         case '>':
           return position > expected;

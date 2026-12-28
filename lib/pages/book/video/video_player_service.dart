@@ -116,7 +116,9 @@ class VideoPlayerService {
   /// Checks completion condition and calls _onVideoCompleted if met.
   /// Used by _onControllerUpdate (production) and emulateControllerUpdate (test).
   void _checkCompletion(Duration position, Duration duration) {
-    if (position >= duration && duration > Duration.zero && !_completionEmittedForCurrentVideo) {
+    if (position >= duration &&
+        duration > Duration.zero &&
+        !_completionEmittedForCurrentVideo) {
       _onVideoCompleted();
     }
   }
@@ -131,9 +133,13 @@ class VideoPlayerService {
 
   /// Resets the completion guard using the same helper as production seekTo.
   @visibleForTesting
-  void resetCompletionForSeekToTest(Duration targetPosition, Duration duration) {
+  void resetCompletionForSeekToTest(
+    Duration targetPosition,
+    Duration duration,
+  ) {
     _maybeResetCompletionGuard(targetPosition, duration);
   }
+
   VideoPlayerController? get controller => _controller;
 
   /// 获取当前播放的书籍
@@ -297,7 +303,7 @@ class VideoPlayerService {
     Exception? lastError;
 
     // 1) 先尝试章节直链（适配无 ruleContent 的视频源）
-    final directCandidates = _buildDirectChapterCandidates(chapter);
+    final directCandidates = _buildDirectChapterCandidates(chapter, bookSource);
     for (final candidate in directCandidates) {
       try {
         final request = await _tryAnalyzeRequest(
@@ -345,7 +351,9 @@ class VideoPlayerService {
     required BookChapter chapter,
     required BookSource bookSource,
   }) async {
-    final chapterUrl = _normalizeCandidate(chapter.url);
+    // Pass the original chapter rule through the same parser as text books;
+    // candidate cleanup can strip the closing delimiter of an authored script.
+    final chapterUrl = _chapterCandidate(chapter, bookSource);
     if (chapterUrl.isEmpty) {
       return null;
     }
@@ -428,8 +436,16 @@ class VideoPlayerService {
     return data.toString();
   }
 
+  String _chapterCandidate(BookChapter chapter, BookSource source) =>
+      AnalyzeUrl.usesCaptureUrls(source)
+      ? chapter.url
+      : _normalizeCandidate(chapter.url);
+
   /// 构建章节直链候选列表
-  List<String> _buildDirectChapterCandidates(BookChapter chapter) {
+  List<String> _buildDirectChapterCandidates(
+    BookChapter chapter,
+    BookSource bookSource,
+  ) {
     final candidates = <String>{};
 
     final resourceCandidate = _normalizeCandidate(chapter.resourceUrl);
@@ -437,7 +453,7 @@ class VideoPlayerService {
       candidates.add(resourceCandidate);
     }
 
-    final chapterUrlCandidate = _normalizeCandidate(chapter.url);
+    final chapterUrlCandidate = _chapterCandidate(chapter, bookSource);
     if (chapterUrlCandidate.isNotEmpty &&
         _isLikelyMediaUrl(chapterUrlCandidate)) {
       candidates.add(chapterUrlCandidate);
@@ -866,6 +882,7 @@ class VideoPlayerService {
     _logger.info('视频播放完成');
     _completedController.add(null);
   }
+
   /// 清理资源
   void dispose() {
     _isDisposed = true;

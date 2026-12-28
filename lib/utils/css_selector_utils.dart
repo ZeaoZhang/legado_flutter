@@ -18,6 +18,9 @@ typedef _CssResultFilters = ({String selector, List<String> filters});
 /// - :first-child / :first-of-type - 第一个元素
 /// - :last-child / :last-of-type - 最后一个元素
 class CssSelectorUtils {
+  // Jsoup accepts [data-id=0], while the CSS parser requires a quoted value.
+  static final _numericAttribute = RegExp(r'(\[[\w:-]+\s*=\s*)(-?\d+)(\s*\])');
+
   static _CssResultFilters _extractResultFilters(String selector) {
     final base = StringBuffer();
     String? quote;
@@ -45,6 +48,12 @@ class CssSelectorUtils {
         continue;
       }
       if (char == '[') {
+        final numeric = _numericAttribute.matchAsPrefix(selector, index);
+        if (numeric != null) {
+          base.write('${numeric[1]}"${numeric[2]}"${numeric[3]}');
+          index = numeric.end - 1;
+          continue;
+        }
         bracketDepth++;
         base.write(char);
         continue;
@@ -120,6 +129,7 @@ class CssSelectorUtils {
     }
 
     // 先检查是否包含不支持的伪类选择器
+    selector = filters.selector;
     if (containsLegacyPseudoClass(selector)) {
       return _handlePseudoClassSelector(root, selector);
     }
@@ -157,6 +167,7 @@ class CssSelectorUtils {
       );
     }
 
+    selector = filters.selector;
     if (containsLegacyPseudoClass(selector)) {
       return _handlePseudoClassSelector(root, selector);
     }
@@ -188,6 +199,23 @@ class CssSelectorUtils {
 
   static int _pseudoMarkerId = 0;
   static String _newPseudoMarker() => 'data-legado-pseudo-${_pseudoMarkerId++}';
+
+  /// A Legado row rule can select the row itself. Limit this fallback to a
+  /// single attribute expression so combinators still require descendants.
+  static bool matchesOwnRegexAttribute(dom.Element element, String selector) {
+    final bracket = selector.indexOf('[');
+    if (bracket < 0 ||
+        _findMatchingBracket(selector, bracket) != selector.length - 1) {
+      return false;
+    }
+    final tag = selector.substring(0, bracket).toLowerCase();
+    if (tag.isNotEmpty && tag != '*' && element.localName != tag) return false;
+    final constraints = _extractPseudoClasses(selector).constraints;
+    if (constraints.length != 1) return false;
+    final constraint = constraints.single;
+    return constraint.name.startsWith('attribute-regex:') &&
+        _matchesPseudoClass(element, element, constraint);
+  }
 
   static final RegExp _notPseudoClassPattern = RegExp(
     r':not\(',

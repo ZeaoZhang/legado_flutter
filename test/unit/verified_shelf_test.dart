@@ -236,6 +236,85 @@ void main() {
     );
   }
 
+  test('leaving details while loading ignores the late response', () async {
+    final pending = Completer<Book?>();
+    engine.pendingDetails = pending.future;
+    final page = BookInfoProvider(
+      bookRepository: books,
+      bookSourceRepository: sources,
+      bookSourceService: engine,
+      chapterRepository: chapters,
+    );
+    final lookup = page.loadBookInfoFromSearchResult(
+      SearchBook(bookUrl: book.bookUrl, origin: book.origin, name: book.name),
+    );
+    await engine.detailStarted.future;
+    page.dispose();
+    pending.complete(book);
+    await lookup;
+  });
+
+  test('a cancelled lookup cannot supply a later shelf add', () async {
+    await sources.insertOrUpdateBookSource(
+      source.copyWith(ruleBookInfo: BookInfoRule(tocUrl: '.catalog@href')),
+    );
+    final pending = Completer<Book?>();
+    engine.pendingDetails = pending.future;
+    final lookup = provider.loadBookInfoFromSearchResult(
+      SearchBook(bookUrl: book.bookUrl, origin: book.origin, name: book.name),
+    );
+    await engine.detailStarted.future;
+    provider.cancelAllRequests();
+    engine.pendingDetails = null;
+    engine.detailByRoute[book.bookUrl] = book;
+    engine.directory = Future.value([chapter]);
+    final save = provider.addVerifiedBook(CancelToken());
+    pending.complete(book.copyWith(tocUrl: 'https://stale.example/old'));
+    await lookup;
+    expect((await save).status, VerifiedShelfStatus.added);
+    expect(engine.requested.single, (book.origin, book.tocUrl));
+  });
+
+  for (final cancel in [false, true]) {
+    test(
+      'a quick shelf add reuses the pending detail request (cancel=$cancel)',
+      () async {
+        await sources.insertOrUpdateBookSource(
+          source.copyWith(ruleBookInfo: BookInfoRule(tocUrl: '.catalog@href')),
+        );
+        final pending = Completer<Book?>();
+        engine.pendingDetails = pending.future;
+        engine.directory = Future.value([chapter]);
+        final details = provider.loadBookInfoFromSearchResult(
+          SearchBook(
+            bookUrl: book.bookUrl,
+            origin: book.origin,
+            name: book.name,
+          ),
+        );
+        await engine.detailStarted.future;
+        final token = CancelToken();
+        final save = provider.addVerifiedBook(token);
+        if (cancel) {
+          token.cancel('closed shelf dialog');
+          expect((await save).status, VerifiedShelfStatus.cancelled);
+        }
+        pending.complete(book);
+        await details;
+        if (cancel) {
+          expect(await books.getBookByUrl(book.bookUrl), isNull);
+          expect(engine.requested, isEmpty);
+          expect(provider.book?.tocUrl, book.tocUrl);
+        } else {
+          expect((await save).status, VerifiedShelfStatus.added);
+          expect(engine.requested.single, (book.origin, book.tocUrl));
+          expect((await books.getBookByUrl(book.bookUrl))?.tocUrl, book.tocUrl);
+        }
+        expect(engine.detailCalls, 1);
+      },
+    );
+  }
+
   for (final fromSearch in [false, true]) {
     Future<void> prepare() async {
       if (fromSearch) {
@@ -652,6 +731,9 @@ class _DirectorySource extends BookSourceService {
   final entered = Completer<void>();
   final requested = <(String, String)>[];
   final detailByRoute = <String, Book>{};
+  final detailStarted = Completer<void>();
+  Future<Book?>? pendingDetails;
+  int detailCalls = 0;
   Future<List<BookChapter>>? directory;
   Object? problem;
 
@@ -661,7 +743,12 @@ class _DirectorySource extends BookSourceService {
     String bookUrl, {
     Duration timeout = const Duration(seconds: 5),
     CancelToken? cancelToken,
-  }) async => detailByRoute[bookUrl];
+  }) async {
+    detailCalls++;
+    if (!detailStarted.isCompleted) detailStarted.complete();
+    if (pendingDetails != null) return await pendingDetails;
+    return detailByRoute[bookUrl];
+  }
 
   @override
   Future<List<BookChapter>> getChapterList(

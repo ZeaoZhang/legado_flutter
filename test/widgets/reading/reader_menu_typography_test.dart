@@ -740,14 +740,14 @@ void main() {
       await pump(t);
       await settings(t, page: 'display');
       expect(find.text('章标题'), findsOneWidget);
-      expect(find.text('顶部书名'), findsOneWidget);
+      expect(find.text('顶部章节名'), findsOneWidget);
       expect(find.text('标题'), findsNothing);
     });
 
     testWidgets('showTopTitle toggles config', (t) async {
       await pump(t);
       await settings(t, page: 'display');
-      final topTitleFinder = find.text('顶部书名');
+      final topTitleFinder = find.text('顶部章节名');
       expect(provider.readConfig.showTopTitle, isTrue);
       await t.ensureVisible(topTitleFinder);
       await t.tap(topTitleFinder);

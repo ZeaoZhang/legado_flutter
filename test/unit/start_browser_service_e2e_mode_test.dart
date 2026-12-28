@@ -25,6 +25,7 @@ class _FakeWebViewService implements WebViewService {
     Duration timeout = const Duration(seconds: 30),
     Duration delayTime = Duration.zero,
     bool trackRedirect = true,
+    String? chapterContentRule,
     CancelToken? cancelToken,
   }) async {
     if (url != null) {

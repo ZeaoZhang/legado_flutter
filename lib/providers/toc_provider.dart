@@ -90,6 +90,8 @@ class TocProvider extends ChangeNotifier {
   // 章节列表
   List<BookChapter> _allChapters = [];
   List<BookChapter> _filteredChapters = [];
+  ChapterNumbering _numbering = ChapterNumbering(const []);
+  ChapterNumbering get numbering => _numbering;
 
   List<BookChapter> get allChapters => _allChapters;
   List<BookChapter> get filteredChapters => _filteredChapters;
@@ -154,6 +156,7 @@ class TocProvider extends ChangeNotifier {
 
       // Standalone TOC actions refer to canonical chapter indices.
       _allChapters = await _chapterRepository.getChaptersByBookUrl(bookUrl);
+      _numbering = ChapterNumbering(_allChapters);
       final book = _currentBook!;
       final reverse = await readTocReversed(book);
       _currentChapterIndex = reverse && _allChapters.isNotEmpty
@@ -165,15 +168,25 @@ class TocProvider extends ChangeNotifier {
           (_currentChapterIndex! < 0 ||
               _currentChapterIndex! >= _allChapters.length ||
               _allChapters[_currentChapterIndex!].title != title)) {
-        _currentChapterIndex = matchChapter(
+        final match = matchChapter(
           title,
           _allChapters,
           reversed: false,
           oldIndex: _currentChapterIndex,
-        ).index;
+        );
+        _currentChapterIndex = match.ambiguous ? null : match.index;
       }
 
       // 应用筛选和排序
+      final index = _currentChapterIndex;
+      if (index != null &&
+          index >= 0 &&
+          index < _allChapters.length &&
+          _allChapters[index].isSectionHeader) {
+        _currentChapterIndex =
+            readableRow(_allChapters, index, backwards: reverse) ??
+            readableRow(_allChapters, index, backwards: !reverse);
+      }
       _applyFilterAndSort();
 
       // 加载缓存统计
@@ -259,6 +272,7 @@ class TocProvider extends ChangeNotifier {
         ? newChapters.length - 1 - updatedBook.durChapterIndex
         : updatedBook.durChapterIndex;
     _allChapters = await _chapterRepository.getChaptersByBookUrl(book.bookUrl);
+    _numbering = ChapterNumbering(_allChapters);
     _applyFilterAndSort();
     await _loadCacheStats();
     _isLoading = false;
@@ -301,24 +315,27 @@ class TocProvider extends ChangeNotifier {
 
   /// 应用筛选和排序
   void _applyFilterAndSort() {
-    List<BookChapter> chapters = List.from(_allChapters);
+    Iterable<BookChapter> chapters = _allChapters;
 
     // 搜索筛选
     if (_searchKeyword.isNotEmpty) {
-      chapters = chapters.where((chapter) {
-        return chapter.getDisplayTitle().toLowerCase().contains(
-          _searchKeyword.toLowerCase(),
-        );
-      }).toList();
+      final query = _searchKeyword.toLowerCase();
+      final positions = chapterNumberPositions(query, _allChapters);
+      chapters = positions == null
+          ? chapters.where(
+              (chapter) =>
+                  chapter.getDisplayTitle().toLowerCase().contains(query),
+            )
+          : positions.map((i) => _allChapters[i]);
     }
 
     // 缓存状态筛选
     switch (_filterType) {
       case FilterType.cached:
-        chapters = chapters.where((chapter) => chapter.isCached).toList();
+        chapters = chapters.where((chapter) => chapter.isCached);
         break;
       case FilterType.uncached:
-        chapters = chapters.where((chapter) => !chapter.isCached).toList();
+        chapters = chapters.where((chapter) => !chapter.isCached);
         break;
       case FilterType.all:
         // 显示全部，不筛选
@@ -326,11 +343,8 @@ class TocProvider extends ChangeNotifier {
     }
 
     // 排序
-    if (_sortType == TocSortType.reverse) {
-      chapters = chapters.reversed.toList();
-    }
-
-    _filteredChapters = chapters;
+    final matches = chapters.toList();
+    _filteredChapters = isReversed ? matches.reversed.toList() : matches;
   }
 
   /// 加载缓存统计信息
@@ -356,15 +370,10 @@ class TocProvider extends ChangeNotifier {
     try {
       // 获取下一章URL（用于多页内容边界检测）
       String? nextChapterUrl;
-      final nextIndex = chapter.index + 1;
-      if (nextIndex < _allChapters.length) {
-        final nextChapter = _allChapters.firstWhere(
-          (c) => c.index == nextIndex,
-          orElse: () => chapter,
-        );
-        if (nextChapter.index == nextIndex) {
-          nextChapterUrl = nextChapter.url;
-        }
+      final current = _allChapters.indexWhere((c) => c.index == chapter.index);
+      if (current >= 0) {
+        final next = readableRow(_allChapters, current + 1);
+        if (next != null) nextChapterUrl = _allChapters[next].url;
       }
 
       final success = await _cacheService.cacheChapter(
@@ -543,6 +552,7 @@ class TocProvider extends ChangeNotifier {
 
     _currentBook = null;
     _allChapters = [];
+    _numbering = ChapterNumbering(_allChapters);
     _filteredChapters = [];
     _sortType = TocSortType.normal;
     _filterType = FilterType.all;

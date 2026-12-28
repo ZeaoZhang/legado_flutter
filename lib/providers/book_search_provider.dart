@@ -459,6 +459,7 @@ class BookSearchProvider extends ChangeNotifier {
   BookSearchOptions get currentSearchOptions => _currentSearchOptions;
 
   // 书架搜索建议
+  int _suggestionGeneration = 0;
   List<Book> _bookshelfSuggestions = [];
   List<Book> get bookshelfSuggestions => _bookshelfSuggestions;
 
@@ -541,6 +542,8 @@ class BookSearchProvider extends ChangeNotifier {
   @override
   void dispose() {
     _searchGeneration++;
+    _bookshelfGeneration++;
+    _suggestionGeneration++;
     _searchCancelToken?.cancel('search provider disposed');
     _searchCancelToken = null;
     _failureSubscription?.cancel();
@@ -576,10 +579,15 @@ class BookSearchProvider extends ChangeNotifier {
     return rank;
   });
 
+  // 暂停、停止或翻页不会替换已显示的结果，不应取消书架更新。
+  int _bookshelfGeneration = 0;
+
   /// 刷新书架缓存（用于快速查找搜索结果是否已在书架中）
-  Future<void> _refreshBookshelfSet() async {
+  Future<void> _refreshBookshelfSet({bool notify = false}) async {
+    final generation = ++_bookshelfGeneration;
     try {
       final books = await _bookRepository.getAllBooks();
+      if (generation != _bookshelfGeneration) return;
       _bookshelfByUrl.clear();
       _bookshelfByTitleAuthorAndType.clear();
       for (final book in books) {
@@ -593,6 +601,7 @@ class BookSearchProvider extends ChangeNotifier {
     } catch (_) {
       // 书架读取失败不影响搜索
     }
+    if (notify && generation == _bookshelfGeneration) notifyListeners();
   }
 
   /// 检查搜索结果是否已在书架中（对齐 Android SearchViewModel.isInBookShelf）
@@ -628,13 +637,11 @@ class BookSearchProvider extends ChangeNotifier {
   void keepResultOrder() => _keepResultOrder = true;
 
   /// 刷新书架状态并通知监听者（供 UI 层在加入/移除书架后调用）
-  Future<void> refreshBookshelfStatus() async {
-    await _refreshBookshelfSet();
-    notifyListeners();
-  }
+  Future<void> refreshBookshelfStatus() => _refreshBookshelfSet(notify: true);
 
   /// 输入变化时查询书架建议（UI 层负责防抖）
   Future<void> onSearchQueryChanged(String query) async {
+    final generation = ++_suggestionGeneration;
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
       if (_bookshelfSuggestions.isNotEmpty) {
@@ -644,10 +651,9 @@ class BookSearchProvider extends ChangeNotifier {
       return;
     }
     try {
-      _bookshelfSuggestions = await _bookRepository.searchBooks(
-        trimmed,
-        limit: 5,
-      );
+      final matches = await _bookRepository.searchBooks(trimmed, limit: 5);
+      if (generation != _suggestionGeneration) return;
+      _bookshelfSuggestions = matches;
       notifyListeners();
     } catch (_) {
       // 书架查询失败不影响搜索
@@ -688,6 +694,8 @@ class BookSearchProvider extends ChangeNotifier {
       return;
     }
 
+    _suggestionGeneration++;
+    _bookshelfSuggestions = [];
     final previousBatch = _activeBatchFuture;
     final previousCancelToken = _searchCancelToken;
     final searchGeneration = ++_searchGeneration;
@@ -728,6 +736,7 @@ class BookSearchProvider extends ChangeNotifier {
     _emptyStateType = null;
     _needsLoginException = null;
     if (clearPrevious) {
+      _bookshelfGeneration++;
       _keepResultOrder = false;
       _searchResults.clear();
       _clearDedupMap();
@@ -755,8 +764,9 @@ class BookSearchProvider extends ChangeNotifier {
         return;
       }
 
-      // 刷新书架缓存（用于搜索结果书架标记）
-      await _refreshBookshelfSet();
+      // This read supersedes any pending shelf refresh. Retained rows still
+      // need the update even if the search stops before it can publish results.
+      await _refreshBookshelfSet(notify: hasResults);
 
       if (!_isCurrentSearch(searchGeneration, searchCancelToken)) {
         return;
@@ -892,6 +902,8 @@ class BookSearchProvider extends ChangeNotifier {
         .where((event) => event.searchId == searchId)
         .listen(_onSourceFailure);
 
+    // Record an accepted query even when the reader picks an early result.
+    unawaited(addToHistory(trimmedKeyword));
     notifyListeners();
 
     Future<void>? ownedBatchFuture;
@@ -918,9 +930,6 @@ class BookSearchProvider extends ChangeNotifier {
       }
 
       if (_searchResults.isEmpty) _setNoResultsMessage();
-
-      // 添加到搜索历史
-      await addToHistory(keyword);
     } on NeedsLoginException catch (e) {
       if (_isCurrentSearch(searchGeneration, searchCancelToken)) {
         _error = '需要登录: ${e.message}';
@@ -1048,6 +1057,13 @@ class BookSearchProvider extends ChangeNotifier {
         preservePausedSession && (_currentSession?.canResume ?? false);
 
     _searchGeneration++;
+    _bookshelfGeneration++;
+    _suggestionGeneration++;
+    _bookshelfSuggestions = [];
+    _bookshelfByUrl.clear();
+    _bookshelfByTitleAuthorAndType.clear();
+    _sessionNotice = null;
+    _searchStopwatch.stop();
     _searchCancelToken?.cancel('reset search view state');
     _searchCancelToken = null;
     _isSearching = false;
@@ -1098,7 +1114,11 @@ class BookSearchProvider extends ChangeNotifier {
     _currentSearchOptions = const BookSearchOptions.all();
 
     if (!shouldPreserveSession) {
+      final session = _currentSession;
       _currentSession = null;
+      if (session != null) {
+        unawaited(_sessionRepository.deleteSession(session.id));
+      }
     }
 
     if (notify) {
@@ -1482,12 +1502,16 @@ class BookSearchProvider extends ChangeNotifier {
   /// 加载可恢复的搜索会话
   Future<SearchSession?> loadResumableSession() async {
     final generation = _searchGeneration;
+    // Only recover a previous process on cold start. An intentional exit must
+    // not race a pending delete or bring an even older snapshot back.
+    if (generation != 0 && _currentSession == null) return null;
     await _sessionRepository.initialize();
     final session =
         await _sessionRepository.getResumableSession() ??
         await _sessionRepository.getLatestPausedSession();
     if (_searchGeneration != generation || _isSearching) return null;
     if (session != null) {
+      _bookshelfGeneration++;
       _currentSession = session;
       _isPaused = session.canResume;
       _totalSources = session.totalSourceCount;

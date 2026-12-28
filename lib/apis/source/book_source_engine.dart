@@ -67,6 +67,8 @@ class _TocPreUpdateExecutionResult {
   });
 }
 
+enum _TocAnchor { current, onlyChild }
+
 /// 书源搜索引擎
 class BookSourceEngine {
   final HttpClient _httpClient;
@@ -2602,7 +2604,13 @@ class BookSourceEngine {
 
             if (result != null && result.toString().isNotEmpty) {
               // 更新章节标题
-              chapters[i] = chapter.copyWith(title: result.toString());
+              final title = BookChapter.titleWithFallback(result.toString(), i);
+              chapters[i] = chapter.copyWith(
+                title: title,
+                url: chapter.isVolume && chapter.url.startsWith(chapter.title)
+                    ? '$title$i'
+                    : null,
+              );
             }
 
             // 更新 gInt（JS 代码可能会修改它）
@@ -2689,6 +2697,11 @@ class BookSourceEngine {
         },
       );
 
+      // 无独立链接的卷头只显示卷简介，不将内部标识当成正文或请求地址。
+      if (chapter.isVolume && chapter.url.startsWith(chapter.title)) {
+        return chapter.tag ?? '';
+      }
+
       // 对齐 legado Android：正文规则为空时，直接返回章节链接
       final contentRule = source.ruleContent;
       if (contentRule == null ||
@@ -2699,15 +2712,6 @@ class BookSourceEngine {
           '正文规则为空，直接返回章节链接: ${DiagnosticLogger.truncate(chapter.url)}',
         );
         return chapter.url;
-      }
-
-      // 对齐 legado Android：一级目录（卷）不解析正文规则，直接返回标签内容
-      if (chapter.isVolume && chapter.url.startsWith(chapter.title)) {
-        DiagnosticLogger.log(
-          DiagnosticLogger.bookSourceEngine,
-          '一级目录正文不解析规则，返回章节标签',
-        );
-        return chapter.tag ?? '';
       }
 
       // 使用AnalyzeUrl解析章节URL，检查是否需要WebView
@@ -2772,15 +2776,33 @@ class BookSourceEngine {
 
         // 使用 HeadlessWebView 获取页面
         try {
+          final webJs = analyzeUrl.getWebJs();
+          final plainChapter =
+              BookType.isText(source.bookSourceType) &&
+              !chapter.isVolume &&
+              !chapter.isVip &&
+              !chapter.isPay &&
+              (webJs == null || webJs.isEmpty) &&
+              [
+                contentRule.webJs,
+                contentRule.nextContentUrl,
+                contentRule.sourceRegex,
+                contentRule.title,
+                contentRule.replaceRegex,
+                source.loginCheckJs,
+                contentRule.payAction,
+                contentRule.imageDecode,
+              ].every((rule) => rule == null || rule.isEmpty);
           final htmlContent = await WebViewFactory.instance.getSource(
             url: analyzeUrl.getUrl(),
             headers: requestHeaders.isNotEmpty ? requestHeaders : null,
             timeout: kWebViewPageLoadTimeout,
+            delayTime: Duration(milliseconds: analyzeUrl.getWebViewDelayTime()),
+            chapterContentRule: plainChapter ? contentRule.content : null,
             cancelToken: requestContext?.cancelToken,
           );
 
           // 如果有 webJs，执行 JavaScript（失败忽略，不影响主流程）
-          final webJs = analyzeUrl.getWebJs();
           if (webJs != null && webJs.isNotEmpty) {
             DiagnosticLogger.log(
               DiagnosticLogger.bookSourceEngine,
@@ -5178,6 +5200,124 @@ $jsBody
     return BookMetadataSanitizer.sanitizeBook(rawBook, fallbackUrl: bookUrl);
   }
 
+  (String, bool) _chapterListRule(BookSource source) {
+    var rule = source.ruleToc?.chapterList?.trim() ?? '';
+    final reverse = rule.startsWith('-');
+    if (reverse) rule = rule.substring(1);
+    if (rule.startsWith('+')) rule = rule.substring(1);
+    return (rule, reverse);
+  }
+
+  static final _capturedUrlSyntax = RegExp(
+    r'@(?=js[:(]|get:\{|webView|result)|[{}<>]|(?<=#)#|'
+    r'(?<=eval|getCookie|getKey)\(|(?<=cookie)\[',
+    caseSensitive: false,
+  );
+  static final _authoredUrlSyntax = RegExp(
+    r'@js[:(]|<js>|\{\{|@get:\{|@webView|<webView>',
+    caseSensitive: false,
+  );
+
+  static final _urlScript = RegExp(
+    r'@js:.*|<js>.*?</js>|@js\(.*?\)|\{\{.*?\}\}',
+    dotAll: true,
+    caseSensitive: false,
+  );
+  static final _scriptToken = RegExp(
+    r'''(['"`])(?:\\.|(?!\1).)*?\1|\$\d+''',
+    dotAll: true,
+  );
+  static final _groupRef = RegExp(r'\$(\d+)');
+
+  String _legacyChapterUrl(
+    String rule,
+    List<String> captures,
+    Map<String, String> bindings,
+  ) {
+    // Compile only the author's script. Captured strings travel with the
+    // chapter and are bound by AnalyzeUrl, never pasted into JavaScript.
+    String urlData(String value) =>
+        AnalyzeUrl.decodeHtmlEntities(value).replaceAllMapped(
+          _capturedUrlSyntax,
+          (m) => '%${m[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}',
+        );
+    String bindScript(
+      String script, {
+      bool web = false,
+      bool urlValue = false,
+    }) => script.replaceAllMapped(_scriptToken, (token) {
+      final text = token[0]!;
+      final quote = token[1];
+      if (!_groupRef.hasMatch(text)) return text;
+      final expression = text.replaceAllMapped(_groupRef, (ref) {
+        final index = int.tryParse(ref[1]!);
+        final value = index != null && index < captures.length
+            ? captures[index]
+            : '';
+        String binding;
+        if (web) {
+          // WebView has no Dart bindings. A JS string of escaped code units
+          // cannot introduce quotes, template delimiters or script syntax.
+          final units = value.codeUnits.map(
+            (u) => '\\u${u.toRadixString(16).padLeft(4, '0')}',
+          );
+          binding = '"${units.join()}"';
+        } else {
+          binding = '__tocGroup${urlValue ? 'Url' : ''}${ref[1]}';
+          bindings[binding] = urlValue ? urlData(value) : value;
+        }
+        return quote == null ? binding : '$quote + $binding + $quote';
+      });
+      return quote == null ? expression : '($expression)';
+    });
+
+    final (urlRule, optionsRule) = _splitUrlAndOptions(rule);
+    final compiled = urlRule.replaceAllMapped(
+      _urlScript,
+      (m) => bindScript(m[0]!, urlValue: true),
+    );
+    final url =
+        _ruleAnalyzer.legacyCaptureValue(
+          compiled,
+          captures.map(urlData).toList(growable: false),
+        ) ??
+        (optionsRule != null || _authoredUrlSyntax.hasMatch(compiled)
+            ? compiled
+            : '');
+    if (optionsRule == null) return url.trim();
+
+    var template = optionsRule;
+    if (_groupRef.hasMatch(template)) {
+      template = template.replaceAllMapped(
+        RegExp(r'\{\{.*?\}\}', dotAll: true),
+        (m) => bindScript(m[0]!),
+      );
+      final fields = LenientJsonDecoder.decodeMap(template);
+      if (fields != null) {
+        for (final name in ['js', 'webJs']) {
+          final script = fields[name];
+          if (script is String && _groupRef.hasMatch(script)) {
+            fields[name] = bindScript(script, web: name == 'webJs');
+            template = jsonEncode(fields);
+          }
+        }
+      }
+    }
+    // JSON escapes keep captured delimiters inert until after author-defined
+    // variables have been expanded. Decoding restores the original headers.
+    final options = template.replaceAllMapped(_groupRef, (ref) {
+      final index = int.tryParse(ref[1]!);
+      if (index == null || index >= captures.length) return '';
+      final encoded = jsonEncode(captures[index]);
+      return encoded
+          .substring(1, encoded.length - 1)
+          .replaceAll('@', r'\u0040')
+          .replaceAll('{', r'\u007b')
+          .replaceAll('}', r'\u007d');
+    });
+    return '$url,$options'.trim();
+  }
+
   /// 解析章节列表（支持多页递归）
   Future<List<BookChapter>> _parseChapters(
     BookSource source,
@@ -5189,12 +5329,7 @@ $jsBody
     BookSourceRequestContext? requestContext,
     Map<String, dynamic>? context,
   }) async {
-    var chapterListRule = source.ruleToc?.chapterList ?? '';
-    final shouldReverse = chapterListRule.startsWith('-');
-    if (shouldReverse) chapterListRule = chapterListRule.substring(1);
-    if (chapterListRule.startsWith('+')) {
-      chapterListRule = chapterListRule.substring(1);
-    }
+    final (chapterListRule, shouldReverse) = _chapterListRule(source);
     if (chapterListRule.isEmpty) {
       throw BookSourceParseException(
         message: '章节列表规则为空',
@@ -5382,6 +5517,20 @@ $jsBody
       );
 
       Future<dynamic> executeChapterListRule(String ruleToRun) async {
+        if (ruleToRun.startsWith(':')) {
+          return _ruleAnalyzer.analyzeLegacyAllInOne(
+            ruleToRun,
+            body,
+            allMatches: true,
+            baseUrl: baseUrl,
+          );
+        }
+        // A bare field normally returns text. For a chapter list keep the
+        // original JSON objects instead of stringifying Dart maps.
+        if (_isLikelyJsonPayload(body) &&
+            RegExp(r'^[a-zA-Z_]\w*$').hasMatch(ruleToRun)) {
+          ruleToRun = '\$.$ruleToRun';
+        }
         final needsTwoPhase = _needsTwoPhaseExecution(ruleToRun);
         if (needsTwoPhase) {
           DiagnosticLogger.log(
@@ -5440,7 +5589,7 @@ $jsBody
 
       DiagnosticLogger.log(
         DiagnosticLogger.bookSourceEngine,
-        '章节列表解析结果类型: ${chapterElements.runtimeType}, 值: ${(chapterElements?.toString().length ?? 0) > 200 ? chapterElements.toString().substring(0, 200) : chapterElements}',
+        '章节列表解析结果类型: ${chapterElements.runtimeType}',
       );
 
       // 处理不同类型的返回结果
@@ -5482,278 +5631,241 @@ $jsBody
         return;
       }
 
-      // 每章继承目录变量，章内写入只影响本章。
+      // A long directory can occupy the UI isolate for several frames.
+      // Yield by elapsed time, not once per chapter, and recheck cancellation.
+      final slice = Stopwatch()..start();
       final pageVariables = _ruleAnalyzer.snapshotVariables();
-      for (int i = 0; i < chapterElementsList.length; i++) {
+      final simpleLinks = _simpleTocAnchor(rule);
+      for (final chapterElement in chapterElementsList) {
+        if (slice.elapsedMilliseconds >= 8) {
+          await Future<void>.delayed(Duration.zero);
+          slice.reset();
+        }
         final cancellation = requestContext?.cancelToken.cancelError;
         if (cancellation != null) throw cancellation;
+        // Some JSON feeds end their array with an empty sentinel. A URL
+        // template alone could turn it into a phantom numbered chapter.
+        if (chapterElement == null ||
+            (chapterElement is Map && chapterElement.isEmpty)) {
+          continue;
+        }
+
+        // The common text/href pair needs neither a JS scope nor two selector
+        // evaluations. Fall through for ambiguous anchors or extra fields.
+        if (simpleLinks != null && chapterElement is dom.Element) {
+          final anchor = simpleLinks == _TocAnchor.onlyChild
+              ? (chapterElement.children.length == 1
+                    ? chapterElement.children.first
+                    : null)
+              : chapterElement;
+          if (anchor != null && anchor.localName == 'a') {
+            final name = anchor.text.trim();
+            final href = anchor.attributes['href']?.trim() ?? '';
+            if (!BookChapter.needsTitleFallback(name) && href.isNotEmpty) {
+              chapters.add(
+                BookChapter(
+                  bookUrl: bookUrl,
+                  url: _resolveUrl(href, baseUrl),
+                  title: _cleanTocTitle(name),
+                  index: chapters.length,
+                ),
+              );
+              continue;
+            }
+          }
+        }
+
+        // Every chapter inherits the page variables, but @put changes stay
+        // local to that chapter, including those made by access and date rules.
         final chapterContext = RuleContext(
           cancelToken: requestContext?.cancelToken,
         )..setVariables(pageVariables);
         await _ruleAnalyzer.withRuleContext(chapterContext, () async {
-          final chapterElement = chapterElementsList[i];
-
-          // 根据元素类型选择不同的提取策略
-          String title;
-          String url;
-
-          if (chapterElement is Map) {
-            // JSON对象：使用 _extractValueFromElement 解析规则
-            // 支持 JSONPath（$.chapter_name）、变量替换（@get:{bid}）、模板（{{$.chapter_newid}}）
-            title =
-                await _extractValueFromElement(
-                  rule.chapterName,
-                  chapterElement,
-                  baseUrl,
-                  source: source,
-                ) ??
-                '';
-            url =
-                await _extractValueFromElement(
-                  rule.chapterUrl,
-                  chapterElement,
-                  baseUrl,
-                  source: source,
-                ) ??
-                '';
-          } else if (chapterElement is dom.Element) {
-            // DOM 元素：直接传递 Element 对象，让 RuleAnalyzer 在元素内部查找
-            // 重要：不能使用 toString()，因为它返回的是 "<html tagname>" 描述性字符串
-            // 也不能使用 outerHtml，因为那样会重新解析整个 HTML，丢失 DOM 结构
-            title =
-                await _extractValueFromElement(
-                  rule.chapterName,
-                  chapterElement,
-                  baseUrl,
-                  source: source,
-                ) ??
-                '';
-            url =
-                await _extractValueFromElement(
-                  rule.chapterUrl,
-                  chapterElement,
-                  baseUrl,
-                  source: source,
-                ) ??
-                '';
-          } else {
-            // 其他类型（字符串等）：转换为字符串处理
-            final chapterHtml = chapterElement.toString();
-            title =
-                await _extractValue(
-                  rule.chapterName,
-                  chapterHtml,
-                  baseUrl,
-                  source: source,
-                ) ??
-                '';
-            url =
-                await _extractValue(
-                  rule.chapterUrl,
-                  chapterHtml,
-                  baseUrl,
-                  source: source,
-                ) ??
-                '';
-          }
-
-          // 诊断日志：第一个章节显示详细信息
-          if (i == 0) {
-            DiagnosticLogger.log(
-              DiagnosticLogger.bookSourceEngine,
-              '章节解析详情 [0]: chapterName规则=${rule.chapterName}, chapterUrl规则=${rule.chapterUrl}',
-            );
-            // 根据元素类型显示不同的预览信息
-            String dataPreview;
-            if (chapterElement is Map) {
-              dataPreview = chapterElement.toString();
-            } else if (chapterElement is dom.Element) {
-              // 对于 DOM 元素，使用 outerHtml 显示完整内容
-              final html = chapterElement.outerHtml;
-              dataPreview = html.length > 200
-                  ? '${html.substring(0, 200)}...'
-                  : html;
-            } else {
-              final str = chapterElement.toString();
-              dataPreview = str.length > 200
-                  ? '${str.substring(0, 200)}...'
-                  : str;
-            }
-            DiagnosticLogger.log(
-              DiagnosticLogger.bookSourceEngine,
-              '章节解析详情 [0]: 章节元素类型=${chapterElement.runtimeType}, 数据预览=$dataPreview',
-            );
-            DiagnosticLogger.log(
-              DiagnosticLogger.bookSourceEngine,
-              '章节解析详情 [0]: 提取结果 title=$title, url=$url',
-            );
-          }
-
-          // 提取章节标记字段(isVolume/isVip/isPay)
-          bool isVolume = false;
-          bool isVip = false;
-          bool isPay = false;
-
-          if (chapterElement is Map) {
-            // 从JSON对象中提取布尔字段：使用 _extractValueFromElement 解析规则
-            if (rule.isVolume != null && rule.isVolume!.isNotEmpty) {
-              final volumeStr = await _extractValueFromElement(
-                rule.isVolume,
-                chapterElement,
-                baseUrl,
-                source: source,
+          Future<String?> extract(String? field, {bool preserveEmpty = false}) {
+            if (chapterListRule.startsWith(':') &&
+                chapterElement is List<String>) {
+              return Future.value(
+                _ruleAnalyzer
+                    .legacyCaptureValue(field ?? '', chapterElement)
+                    ?.trim(),
               );
-              isVolume = _parseBooleanValue(volumeStr);
             }
-            if (rule.isVip != null && rule.isVip!.isNotEmpty) {
-              final vipStr = await _extractValueFromElement(
-                rule.isVip,
-                chapterElement,
-                baseUrl,
-                source: source,
-              );
-              isVip = _parseBooleanValue(vipStr);
-            }
-            if (rule.isPay != null && rule.isPay!.isNotEmpty) {
-              final payStr = await _extractValueFromElement(
-                rule.isPay,
-                chapterElement,
-                baseUrl,
-                source: source,
-              );
-              isPay = _parseBooleanValue(payStr);
-            }
-          } else if (chapterElement is dom.Element) {
-            // 从 DOM 元素中提取布尔字段：直接传递 Element 对象
-            if (rule.isVolume != null && rule.isVolume!.isNotEmpty) {
-              final volumeStr = await _extractValueFromElement(
-                rule.isVolume,
-                chapterElement,
-                baseUrl,
-                source: source,
-              );
-              isVolume = _parseBooleanValue(volumeStr);
-            }
-            if (rule.isVip != null && rule.isVip!.isNotEmpty) {
-              final vipStr = await _extractValueFromElement(
-                rule.isVip,
-                chapterElement,
-                baseUrl,
-                source: source,
-              );
-              isVip = _parseBooleanValue(vipStr);
-            }
-            if (rule.isPay != null && rule.isPay!.isNotEmpty) {
-              final payStr = await _extractValueFromElement(
-                rule.isPay,
-                chapterElement,
-                baseUrl,
-                source: source,
-              );
-              isPay = _parseBooleanValue(payStr);
-            }
-          } else {
-            // 从其他类型中提取布尔字段
-            final chapterHtml = chapterElement.toString();
-            if (rule.isVolume != null && rule.isVolume!.isNotEmpty) {
-              final volumeStr = await _extractValue(
-                rule.isVolume,
-                chapterHtml,
-                baseUrl,
-                source: source,
-              );
-              isVolume = _parseBooleanValue(volumeStr);
-            }
-            if (rule.isVip != null && rule.isVip!.isNotEmpty) {
-              final vipStr = await _extractValue(
-                rule.isVip,
-                chapterHtml,
-                baseUrl,
-                source: source,
-              );
-              isVip = _parseBooleanValue(vipStr);
-            }
-            if (rule.isPay != null && rule.isPay!.isNotEmpty) {
-              final payStr = await _extractValue(
-                rule.isPay,
-                chapterHtml,
-                baseUrl,
-                source: source,
-              );
-              isPay = _parseBooleanValue(payStr);
-            }
-          }
-
-          String? chapterTag;
-          if (rule.updateTime?.isNotEmpty == true) {
             if (chapterElement is Map || chapterElement is dom.Element) {
-              chapterTag = await _extractValueFromElement(
-                rule.updateTime,
+              return _extractValueFromElement(
+                field,
                 chapterElement,
                 baseUrl,
                 source: source,
-              );
-            } else {
-              chapterTag = await _extractValue(
-                rule.updateTime,
-                chapterElement.toString(),
-                baseUrl,
-                source: source,
+                context: parseContext,
+                preserveEmpty: preserveEmpty,
               );
             }
+            return _extractValue(
+              field,
+              chapterElement.toString(),
+              baseUrl,
+              source: source,
+              context: parseContext,
+              preserveEmpty: preserveEmpty,
+            );
           }
 
-          // 对齐 Kotlin: 空URL回退逻辑
-          // - 如果是卷标题（isVolume），使用 title+index 作为URL
-          // - 如果是普通章节且URL为空，使用 baseUrl 作为兜底
-          String finalUrl = url;
-          if (finalUrl.isEmpty) {
-            if (isVolume) {
-              // 卷标题使用 title+index 作为唯一标识
-              finalUrl = '$title${chapters.length}';
-            } else {
-              // 普通章节使用 baseUrl 作为兜底
-              finalUrl = baseUrl;
+          final extractedTitle = await _ruleAnalyzer.distinguishErasedTitle(
+            () => extract(rule.chapterName, preserveEmpty: true),
+          );
+          if (extractedTitle == '') return;
+          var title = extractedTitle ?? '';
+          final captureUrl =
+              chapterListRule.startsWith(':') && chapterElement is List<String>;
+          var url = captureUrl
+              ? _legacyChapterUrl(
+                  rule.chapterUrl ?? '',
+                  chapterElement,
+                  chapterContext.mutableVariables,
+                )
+              : await extract(rule.chapterUrl) ?? '';
+          if (url.isEmpty &&
+              chapterElement is dom.Element &&
+              (rule.chapterUrl == 'href' || rule.chapterUrl == '@href')) {
+            final links = chapterElement.querySelectorAll('a[href]');
+            if (links.length == 1) {
+              url = links.single.attributes['href']!.trim();
             }
           }
+          final hasNoLink =
+              url.isEmpty ||
+              url == baseUrl ||
+              url == '$baseUrl#' ||
+              _isDisabledPlaceholderUrl(url) ||
+              url.startsWith('javascript:');
+          final isVolume = rule.isVolume?.isNotEmpty == true
+              ? _parseBooleanValue(await extract(rule.isVolume))
+              : hasNoLink &&
+                    chapterElement is dom.Element &&
+                    _standaloneVolume.hasMatch(title) &&
+                    chapterElement.localName != 'a' &&
+                    chapterElement.querySelector('a[href]') == null;
+          final isVip =
+              rule.isVip?.isNotEmpty == true &&
+              _parseBooleanValue(await extract(rule.isVip));
+          final isPay =
+              rule.isPay?.isNotEmpty == true &&
+              _parseBooleanValue(await extract(rule.isPay));
+          final chapterTag = rule.updateTime?.isNotEmpty == true
+              ? await extract(rule.updateTime)
+              : null;
 
-          if (title.isNotEmpty) {
-            // 清洗章节标题中的装饰符号和特殊字符
-            final sanitizedTitle = BookMetadataSanitizer.sanitizeChapterTitle(
-              title,
-            );
-            final variables = chapterContext.mutableVariables;
-            final changedKeys = [
-              for (final entry in variables.entries)
-                if (pageVariables[entry.key] != entry.value) entry.key,
-            ];
-            final variable = changedKeys.isEmpty
-                ? null
-                : jsonEncode({
-                    for (final key in changedKeys..sort()) key: variables[key],
-                  });
-            chapters.add(
-              BookChapter(
-                bookUrl: bookUrl,
-                url: _resolveUrl(finalUrl, baseUrl),
-                variable: variable,
-                title: sanitizedTitle.isNotEmpty
-                    ? sanitizedTitle
-                    : title, // 如果清洗后为空则保留原标题
-                index: chapters.length,
-                isVolume: isVolume,
-                isVip: isVip,
-                isPay: isPay,
-                tag: chapterTag,
-              ),
-            );
+          if (BookChapter.needsTitleFallback(title)) {
+            if (BookChapter.isMissingTitle(title) && (isVolume || hasNoLink)) {
+              return;
+            }
+            title = _alternateTocTitle(chapterElement) ?? title;
           }
+
+          final cleanTitle = _cleanTocTitle(title);
+          // Volume identifiers must keep their title prefix. Resolving them
+          // as relative URLs turns them into spurious HTTP requests.
+          // Let AnalyzeUrl run authored URL rules before URI resolution.
+          final deferResolution =
+              captureUrl &&
+              _authoredUrlSyntax.hasMatch(_splitUrlAndOptions(url).$1);
+          final finalUrl = isVolume && hasNoLink
+              ? '$cleanTitle${chapters.length}'
+              : deferResolution
+              ? url
+              : _resolveUrl(url.isEmpty ? baseUrl : url, baseUrl);
+          final variables = chapterContext.mutableVariables;
+          final changedKeys = [
+            for (final entry in variables.entries)
+              if (pageVariables[entry.key] != entry.value) entry.key,
+          ];
+          final variable = changedKeys.isEmpty
+              ? null
+              : jsonEncode({
+                  for (final key in changedKeys..sort()) key: variables[key],
+                });
+          chapters.add(
+            BookChapter(
+              bookUrl: bookUrl,
+              url: finalUrl,
+              variable: variable,
+              title: cleanTitle,
+              index: chapters.length,
+              isVolume: isVolume,
+              isVip: isVip,
+              isPay: isPay,
+              tag: chapterTag,
+            ),
+          );
         });
       }
       if (chapterElementsList.isNotEmpty && chapters.length == start) {
         throw const FormatException('章节元素中没有有效的章节名称');
       }
     }
+  }
+
+  static final _standaloneVolume = RegExp(
+    r'^第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*卷$',
+  );
+
+  _TocAnchor? _simpleTocAnchor(TocRule rule) {
+    if ([
+      rule.isVolume,
+      rule.isVip,
+      rule.isPay,
+      rule.updateTime,
+    ].any((field) => field?.isNotEmpty == true)) {
+      return null;
+    }
+    return switch ((rule.chapterName, rule.chapterUrl)) {
+      ('text', 'href') || ('@text', '@href') => _TocAnchor.current,
+      ('a@text', 'a@href') ||
+      ('tag.a@text', 'tag.a@href') => _TocAnchor.onlyChild,
+      _ => null,
+    };
+  }
+
+  String _cleanTocTitle(String title) {
+    final clean = BookMetadataSanitizer.sanitizeChapterTitle(title);
+    return clean.isEmpty ? title : clean;
+  }
+
+  String? _alternateTocTitle(dynamic element) {
+    Iterable<dynamic> candidates() sync* {
+      if (element is Map) {
+        for (final key in const [
+          'chapterName',
+          'chapter_name',
+          'chapterTitle',
+          'chapter_title',
+          'title',
+          'name',
+        ]) {
+          yield element[key];
+        }
+      } else if (element is dom.Element) {
+        final anchor = element.localName == 'a'
+            ? element
+            : element.querySelector('a');
+        for (final node in [
+          if (anchor != null && anchor != element) anchor,
+          element,
+        ]) {
+          yield node.attributes['title'];
+          yield node.attributes['data-title'];
+          yield node.attributes['aria-label'];
+        }
+        yield anchor?.text;
+      }
+    }
+
+    for (final value in candidates()) {
+      if (value is String && !BookChapter.needsTitleFallback(value)) {
+        return value.trim();
+      }
+    }
+    return null;
   }
 
   Future<List<String>> _parseNextTocUrls(
@@ -5875,9 +5987,13 @@ $jsBody
       orderedChapters = deduplicatedChapters.reversed.toList();
     }
 
+    var readingIndex = 0;
     for (int i = 0; i < orderedChapters.length; i++) {
-      if (orderedChapters[i].index != i) {
-        orderedChapters[i] = orderedChapters[i].copyWith(index: i);
+      final chapter = orderedChapters[i];
+      final title = BookChapter.titleWithFallback(chapter.title, readingIndex);
+      if (!chapter.isSectionHeader) readingIndex++;
+      if (chapter.index != i || title != chapter.title) {
+        orderedChapters[i] = chapter.copyWith(index: i, title: title);
       }
     }
 
@@ -6224,7 +6340,9 @@ $jsBody
       }
       final body = document.body;
       if (body != null) {
-        for (final element in body.querySelectorAll('script, style, template')) {
+        for (final element in body.querySelectorAll(
+          'script, style, template',
+        )) {
           element.remove();
         }
       }
@@ -6361,16 +6479,21 @@ $jsBody
 
   bool _isChapterInterstitial(dom.Document document) {
     return document.querySelector(
-          '#cf-browser-verification, #challenge-form',
-        ) !=
-        null ||
-        document.querySelectorAll('meta[http-equiv]').any(
-          (meta) =>
-              meta.attributes['http-equiv']?.trim().toLowerCase() == 'refresh',
-        ) ||
-        document.querySelectorAll('title, h1').any(
-          (heading) => _interstitialHeading.hasMatch(heading.text.trim()),
-        );
+              '#cf-browser-verification, #challenge-form',
+            ) !=
+            null ||
+        document
+            .querySelectorAll('meta[http-equiv]')
+            .any(
+              (meta) =>
+                  meta.attributes['http-equiv']?.trim().toLowerCase() ==
+                  'refresh',
+            ) ||
+        document
+            .querySelectorAll('title, h1')
+            .any(
+              (heading) => _interstitialHeading.hasMatch(heading.text.trim()),
+            );
   }
 
   bool _looksLikeJsonPayload(String payload) {
@@ -6825,6 +6948,7 @@ $jsBody
     String baseUrl, {
     Map<String, dynamic>? context,
     BookSource? source,
+    bool preserveEmpty = false,
   }) async {
     if (rule == null || rule.isEmpty) {
       return null;
@@ -6850,7 +6974,7 @@ $jsBody
 
       // 处理不同的返回类型
       if (result is List) {
-        if (result.isEmpty) return null;
+        if (result.isEmpty) return preserveEmpty ? '' : null;
         // 与 _extractValue 行为保持一致：列表取首个有效文本
         final first = result.first;
         if (first is dom.Element) {
@@ -6858,7 +6982,7 @@ $jsBody
           return text.isEmpty ? null : text;
         }
         final text = first?.toString().trim();
-        return (text == null || text.isEmpty) ? null : text;
+        return !preserveEmpty && text == '' ? null : text;
       }
 
       if (result is dom.Element) {
@@ -6867,7 +6991,7 @@ $jsBody
       }
 
       final text = result.toString().trim();
-      return text.isEmpty ? null : text;
+      return !preserveEmpty && text.isEmpty ? null : text;
     } catch (e) {
       if (_ruleAnalyzer.activeCancelToken?.isCancelled == true) rethrow;
       DiagnosticLogger.logError(
@@ -7015,6 +7139,7 @@ $jsBody
     String baseUrl, {
     Map<String, dynamic>? context,
     BookSource? source,
+    bool preserveEmpty = false,
   }) async {
     if (rule == null || rule.isEmpty) {
       return null;
@@ -7053,7 +7178,7 @@ $jsBody
       // 对齐 Kotlin 版本 AnalyzeByJSoup.getString：多个结果用换行符连接
       if (result is List) {
         if (result.isEmpty) {
-          return null;
+          return preserveEmpty ? '' : null;
         }
 
         // 提取所有元素的文本内容
@@ -7076,7 +7201,7 @@ $jsBody
         }
 
         if (textList.isEmpty) {
-          return null;
+          return preserveEmpty ? '' : null;
         }
 
         // 单个结果直接返回，多个结果用换行符连接
@@ -7095,11 +7220,7 @@ $jsBody
       final stringValue = result.toString().trim();
 
       // 如果字符串为空,返回null
-      if (stringValue.isEmpty) {
-        return null;
-      }
-
-      return stringValue;
+      return !preserveEmpty && stringValue.isEmpty ? null : stringValue;
     } catch (e, stackTrace) {
       if (_ruleAnalyzer.activeCancelToken?.isCancelled == true) rethrow;
       DiagnosticLogger.logError(
@@ -7267,19 +7388,8 @@ $jsBody
   /// 分离 `url,{options}` 结构（仅用于避免 Uri.parse 解析失败）
   ///
   /// 返回：(urlPart, optionsPart?)
-  (String, String?) _splitUrlAndOptions(String raw) {
-    final text = raw.trim();
-    final match = RegExp(r',\s*(\{.*\})\s*$', dotAll: true).firstMatch(text);
-    if (match == null) return (text, null);
-
-    final options = match.group(1)?.trim();
-    if (options == null || options.isEmpty || !_hasBalancedBraces(options)) {
-      return (text, null);
-    }
-
-    final urlPart = text.substring(0, match.start).trim();
-    return (urlPart, options);
-  }
+  (String, String?) _splitUrlAndOptions(String raw) =>
+      AnalyzeUrl.splitRawRequestOptions(raw);
 
   /// 生成目录分页去重签名（用于识别“同 URL 不同 body”的分页请求）
   ///
@@ -7463,20 +7573,6 @@ $jsBody
     // 回退：在整体字符串中提取第一个数字片段
     final match = RegExp(r'\d+').firstMatch(trimmed);
     return match?.group(0);
-  }
-
-  bool _hasBalancedBraces(String input) {
-    int depth = 0;
-    for (int i = 0; i < input.length; i++) {
-      final c = input[i];
-      if (c == '{') {
-        depth++;
-      } else if (c == '}') {
-        depth--;
-        if (depth < 0) return false;
-      }
-    }
-    return depth == 0;
   }
 
   /// 格式化书名 - 移除特殊字符和多余空格
@@ -8268,7 +8364,7 @@ $jsBody
     Map<String, dynamic>? context,
   }) {
     final merged = <String, dynamic>{};
-    if (source != null) {
+    if (source != null && context?.containsKey('source') != true) {
       merged['source'] = source.toRuleJson();
     }
     if (context != null && context.isNotEmpty) {

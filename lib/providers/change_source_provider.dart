@@ -947,11 +947,9 @@ class ChangeSourceProvider extends ChangeNotifier {
 
       // 迁移阅读进度：优先取“当前章节标题”，用于跨书源目录对齐
       final reversed = reverseToc ?? await readTocReversed(oldBook);
-      final oldChapters =
-          reviewAlignment != null ||
-              oldBook.durChapterTitle?.trim().isNotEmpty != true
-          ? await _chapterRepository.getChaptersByBookUrl(oldBook.bookUrl)
-          : const <BookChapter>[];
+      final oldChapters = await _chapterRepository.getChaptersByBookUrl(
+        oldBook.bookUrl,
+      );
       String? oldTitleAt(int index) => index < 0 || index >= oldChapters.length
           ? null
           : oldChapters[reversed ? oldChapters.length - 1 - index : index]
@@ -1025,6 +1023,12 @@ class ChangeSourceProvider extends ChangeNotifier {
         readingOrder,
         reversed: reversed,
         oldIndex: oldIndex,
+        oldVolume: oldTitleAt(oldIndex)?.trim() == currentChapterTitle?.trim()
+            ? chapterVolumeAt(
+                oldChapters,
+                reversed ? oldChapters.length - 1 - oldIndex : oldIndex,
+              )
+            : null,
       );
       if (reviewAlignment == null &&
           (match.reason == ChapterMatch.sameIndex ||

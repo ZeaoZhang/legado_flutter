@@ -784,6 +784,50 @@ void main() {
     });
   }
 
+  for (final reverse in [false, true]) {
+    test('独立卷头下同名章节按旧卷定位，无卷信息须确认（倒序 $reverse）', () async {
+      final rows = [
+        for (final (i, title) in ['第一卷', '第1章', '第二卷', '第1章'].indexed)
+          BookChapter(
+            bookUrl: targetBookUrl,
+            url: '$targetBookUrl/$i',
+            title: title,
+            isVolume: i.isEven,
+            index: i,
+          ),
+      ];
+      when(
+        mockBookSourceService.getChapterList(
+          targetSource,
+          any,
+          timeout: anyNamed('timeout'),
+          cancelToken: anyNamed('cancelToken'),
+        ),
+      ).thenAnswer((_) async => rows);
+      final old = oldBook.copyWith(
+        durChapterTitle: '第1章',
+        durChapterIndex: reverse ? 2 : 1,
+      );
+      expect(
+        await provider.changeSource(
+          targetSearchResult,
+          readerBook: old,
+          reverseToc: reverse,
+        ),
+        isNull,
+      );
+      when(
+        mockChapterRepository.getChaptersByBookUrl(old.bookUrl),
+      ).thenAnswer((_) async => rows);
+      final changed = await provider.changeSource(
+        targetSearchResult,
+        readerBook: old,
+        reverseToc: reverse,
+      );
+      expect(changed?.durChapterIndex, reverse ? 2 : 1);
+    });
+  }
+
   test('手动选章覆盖自动推荐并从章首阅读', () async {
     final changed = await provider.changeSource(
       targetSearchResult,

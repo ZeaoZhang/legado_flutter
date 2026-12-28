@@ -11,6 +11,30 @@ void main() {
 
   group('AnalyzeUrl source对象注入测试', () {
     test(
+      'separate options preserve data and still execute explicit option JS',
+      () async {
+        final url = AnalyzeUrl(
+          originalUrl:
+              r'@js:"https://example.com/chapter?literal=%40js:0",{"webView":true,"headers":{"X-Label":"@js:0 {{page}} %26 $2"},"js":"result + \"&from=option\""}',
+          baseUrl: 'https://example.com',
+          hasSeparateRequestOptions: true,
+          variables: {'page': 2},
+        );
+
+        await url.init();
+
+        expect(Uri.parse(url.getUrl()).queryParameters, {
+          'literal': '@js:0',
+          'from': 'option',
+        });
+        expect(url.useWebView(), isTrue);
+        expect(
+          url.getHeaders(),
+          containsPair('X-Label', r'@js:0 {{page}} %26 $2'),
+        );
+      },
+    );
+    test(
       'URL and field rules share initialized source library state',
       () async {
         final source = BookSource(

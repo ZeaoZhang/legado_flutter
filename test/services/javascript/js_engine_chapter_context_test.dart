@@ -21,6 +21,25 @@ void main() {
     });
 
     test(
+      'toNumChapter reads the full chapter number before digits in the subtitle',
+      () async {
+        final result = await jsEngine.evaluateWithContext(
+          "JSON.stringify([java.toNumChapter('第一百零二章 夜雨 3'),java.toNumChapter('第十一章'),java.toNumChapter('第17章')])",
+          context: {},
+        );
+        expect(result, ['102', '11', '17']);
+      },
+    );
+
+    test('chapter time formatting honors UTC offsets', () async {
+      final result = await jsEngine.evaluateWithContext(
+        "java.timeFormatUTC(1640000000000, 'yyyy-MM-dd HH:mm', 28800000)",
+        context: {},
+      );
+      expect(result, '2021-12-20 19:33');
+    });
+
+    test(
       'chapter boolean getter calls are normalized without breaking property access',
       () async {
         final result = await jsEngine.evaluateWithContext(

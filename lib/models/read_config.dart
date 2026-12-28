@@ -146,7 +146,7 @@ class ReadConfig {
   @JsonKey(name: 'show_title')
   final bool showTitle;
 
-  // 显示顶部书名
+  // 显示顶部章节名
   @JsonKey(name: 'show_top_title')
   final bool showTopTitle;
 

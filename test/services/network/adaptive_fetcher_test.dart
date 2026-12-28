@@ -38,6 +38,7 @@ class _FakeFailingWebViewService implements WebViewService {
     Duration timeout = const Duration(seconds: 30),
     Duration delayTime = Duration.zero,
     bool trackRedirect = true,
+    String? chapterContentRule,
     CancelToken? cancelToken,
   }) async {
     getSourceCallCount++;

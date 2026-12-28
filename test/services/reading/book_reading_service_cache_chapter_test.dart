@@ -26,7 +26,7 @@ import 'package:legado_ios/services/book_source_service.dart';
 import 'package:legado_ios/services/cache/chapter_cache_service.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/services/epub/epub_parser_service.dart';
-import 'package:legado_ios/services/file/txt_parser.dart';
+import 'package:legado_ios/services/file/txt_parser.dart' hide ChapterMatch;
 import 'package:legado_ios/services/reading/book_reading_service.dart';
 import 'package:legado_ios/services/reading/replace_service.dart';
 import 'package:legado_ios/utils/chapter_position.dart';
@@ -68,6 +68,7 @@ class _ChapterContentApi extends BookContentApi {
 
   final requestedChapters = <int>[];
   bool disconnected = false;
+  Future<void> Function(int, CancelToken?)? beforeReply;
   String response = '新下载的正文';
 
   @override
@@ -78,6 +79,7 @@ class _ChapterContentApi extends BookContentApi {
     CancelToken? cancelToken,
   }) async {
     requestedChapters.add(chapter.index);
+    await beforeReply?.call(chapter.index, cancelToken);
     if (disconnected) throw TimeoutException('offline');
     return response;
   }
@@ -86,6 +88,20 @@ class _ChapterContentApi extends BookContentApi {
 class _MeasuredCache extends ChapterCacheService {
   _MeasuredCache(BookContentApi api) : super(bookContentApi: api);
   final checked = <int>[];
+  final reads = <int>[];
+  int localLookups = 0;
+
+  @override
+  Future<String?> getCachedOnlineChapter(Book book, BookChapter chapter) {
+    reads.add(chapter.index);
+    return super.getCachedOnlineChapter(book, chapter);
+  }
+
+  @override
+  Future<bool> isCached(String bookUrl, int chapterIndex) {
+    localLookups++;
+    return super.isCached(bookUrl, chapterIndex);
+  }
 
   @override
   Future<bool> isOnlineChapterCached(Book book, BookChapter chapter) {
@@ -114,6 +130,116 @@ void main() {
     await database.delete('books');
     await environment.tearDown();
   });
+
+  Future<Book> seedOnlineBook() async {
+    final book = Book(
+      bookUrl: 'https://source.example/one-read',
+      origin: 'https://source.example',
+      name: '冷启动缓存',
+      totalChapterNum: 2,
+    );
+    final chapters = [
+      for (var i = 0; i < 2; i++)
+        BookChapter(
+          bookUrl: book.bookUrl,
+          url: '${book.bookUrl}/$i',
+          title: '章节 $i',
+          index: i,
+        ),
+    ];
+    await BookRepository().insertOrUpdateBook(book);
+    await ChapterRepository().insertOrUpdateChapters(chapters);
+    return book;
+  }
+
+  for (final activeChapter in [0, 1]) {
+    test(
+      'closing a reader cancels pending chapter $activeChapter and ignores its late response',
+      () async {
+        final book = await seedOnlineBook();
+        final started = Completer<CancelToken>();
+        final finish = Completer<void>();
+        final api = _ChapterContentApi(BookSourceRepository())
+          ..beforeReply = (index, token) async {
+            if (index != activeChapter) return;
+            started.complete(token!);
+            await finish.future;
+          };
+        final cache = _MeasuredCache(api);
+        final reader = BookReadingService(chapterCacheService: cache);
+        final opening = reader.openBook(book);
+        final token = await started.future;
+        final chapter = reader.chapters[activeChapter];
+        final checked = activeChapter == 0
+            ? expectLater(opening, throwsA(isA<DioException>()))
+            : opening;
+        reader.closeBook();
+        await Future<void>.delayed(Duration.zero);
+        final cancelledBeforeReply = token.isCancelled;
+        finish.complete();
+        await checked;
+        await reader.finishPreloading();
+        expect(cancelledBeforeReply, isTrue);
+        expect(await cache.getCachedOnlineChapter(book, chapter), isNull);
+        expect(reader.currentChapterContent, isNull);
+      },
+    );
+  }
+
+  test(
+    'opening and preloading read each online cache once per cold load',
+    () async {
+      final book = await seedOnlineBook();
+      final api = _ChapterContentApi(BookSourceRepository());
+      final cache = _MeasuredCache(api);
+      final reader = BookReadingService(chapterCacheService: cache);
+      await reader.openBook(book);
+      await reader.finishPreloading();
+      expect(reader.currentChapterContent, contains(api.response));
+      expect(api.requestedChapters, [0, 1]);
+      expect(cache.reads, [0, 1]);
+
+      cache.reads.clear();
+      api.disconnected = true;
+      await reader.nextChapter();
+      await reader.finishPreloading();
+      expect(reader.currentChapterContent, contains(api.response));
+      expect(api.requestedChapters, [0, 1]);
+      expect(cache.reads, [1, 0]);
+    },
+  );
+
+  test(
+    'a large local TOC checks sparse cache files without per-chapter lookups',
+    () async {
+      final file = File('${environment.tempDir.path}/local-long.txt');
+      await file.writeAsString(
+        [for (var n = 1; n <= 320; n++) '第$n章\n本地正文 $n'].join('\n'),
+      );
+      final book = Book(
+        bookUrl: file.path,
+        origin: 'local',
+        name: '本地长目录',
+        charset: 'utf-8',
+        tocRule: r'^第\d+章$',
+      );
+      await BookRepository().insertOrUpdateBook(book);
+      final cache = _MeasuredCache(_ChapterContentApi(BookSourceRepository()));
+      final directory = await cache.getCacheDirectory(book.bookUrl);
+      await File('${directory.path}/chapter_216.txt').writeAsString('已缓存');
+      await File('${directory.path}/chapter_217.txt').create();
+      await File('${directory.path}/chapter_218.txt.part').writeAsString('未完成');
+      final service = BookReadingService(chapterCacheService: cache);
+      await service.openBook(book);
+      await service.finishPreloading();
+      expect(service.chapters, hasLength(320));
+      expect(service.currentChapterContent, contains('本地正文 1'));
+      expect(service.chapters[216].isCached, isTrue);
+      expect(service.chapters[217].isCached, isFalse);
+      expect(service.chapters[218].isCached, isFalse);
+      expect(cache.localLookups, 0);
+    },
+  );
 
   test('cacheChapterOnly writes local content and owns cached state', () async {
     final bookFile = File('${environment.tempDir.path}/cache_test.txt');
@@ -945,6 +1071,49 @@ void main() {
     expect(await cache.readOnlineChapter(book, fresh), '新正文');
   });
 
+  test(
+    'section headings keep their TOC positions without breaking continuous reading',
+    () async {
+      final book = Book(
+        bookUrl: 'https://source.example/sections',
+        origin: 'https://source.example',
+        name: '分卷阅读',
+        totalChapterNum: 4,
+      );
+      await BookRepository().insertOrUpdateBook(book);
+      final chapters = [
+        for (var i = 0; i < 4; i++)
+          BookChapter(
+            bookUrl: book.bookUrl,
+            title: i.isEven ? '分卷' : '第${(i + 1) ~/ 2}章',
+            index: i,
+            url: i.isEven ? '分卷$i' : '${book.bookUrl}/$i',
+            isVolume: i.isEven,
+          ),
+      ];
+      await ChapterRepository().insertOrUpdateChapters(chapters);
+      final api = _ChapterContentApi(BookSourceRepository());
+      final reader = BookReadingService(
+        chapterCacheService: _MeasuredCache(api),
+      );
+      await reader.openBook(book);
+      await reader.finishPreloading();
+      expect(reader.chapters, hasLength(4));
+      expect(reader.currentChapterIndex, 1);
+      expect(reader.getChapterProgress(), 0.5);
+      expect(api.requestedChapters, [1, 3]);
+      expect(await reader.previousChapter(), isFalse);
+      expect(await reader.nextChapter(), isTrue);
+      expect(reader.currentChapterIndex, 3);
+      expect(reader.getChapterProgress(), 1);
+      await reader.finishPreloading();
+      expect(await reader.previousChapter(), isTrue);
+      expect(reader.currentChapterIndex, 1);
+      await reader.finishPreloading();
+      expect(api.requestedChapters, [1, 3]);
+    },
+  );
+
   test('offline volume title is not treated as a missing chapter', () async {
     final book = Book(
       bookUrl: 'https://source.example/volume-book',
@@ -1126,6 +1295,216 @@ void main() {
     expect(persisted.map((chapter) => chapter.url), [oldChapter.url]);
   });
 
+  test('刷新遇到跨卷歧义保留原目录与进度，稳定链接可重新定位', () async {
+    final book = Book(
+      bookUrl: 'https://source.example/ambiguous',
+      origin: 'https://source.example',
+      name: '重名章节',
+      durChapterTitle: '第1章',
+      durChapterIndex: 1,
+      durChapterPos: 73,
+    );
+    final books = BookRepository(databaseService: databaseService);
+    final repository = ChapterRepository(databaseService: databaseService);
+    await books.insertOrUpdateBook(book);
+    BookChapter row(int i, String title, {bool volume = false}) => BookChapter(
+      bookUrl: book.bookUrl,
+      url: '${book.bookUrl}/$i',
+      title: title,
+      index: i,
+      isVolume: volume,
+    );
+    final old = row(1, '第1章').copyWith(url: 'old/1');
+    await repository.insertOrUpdateChapters([row(0, '序章'), old]);
+    final incoming = [
+      row(0, '第二卷', volume: true),
+      row(1, '第2章'),
+      row(2, '第1章'),
+      row(3, '第一卷', volume: true),
+      row(4, '第1章'),
+    ];
+    await expectLater(
+      repository.replaceToc(book, incoming, reversed: false),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'reason',
+          contains('章节位置不明确'),
+        ),
+      ),
+    );
+    expect(
+      (await repository.getChaptersByBookUrl(book.bookUrl)).last.url,
+      old.url,
+    );
+    final saved = await books.getBookByUrl(book.bookUrl);
+    expect(saved?.durChapterTitle, old.title);
+    expect(saved?.durChapterIndex, 1);
+    expect(saved?.durChapterPos, 73);
+    incoming[4] = incoming[4].copyWith(url: old.url);
+    final updated = await repository.replaceToc(
+      book,
+      incoming,
+      reversed: false,
+    );
+    expect(updated.durChapterIndex, 4);
+    expect(updated.durChapterPos, 73);
+    expect(matchChapter('第一章', incoming, reversed: false).ambiguous, isTrue);
+    final reordered = [
+      incoming[3],
+      incoming[4].copyWith(url: 'new/1'),
+      incoming[0],
+      incoming[2],
+      incoming[1],
+    ];
+    final moved = await repository.replaceToc(
+      updated,
+      reordered,
+      reversed: false,
+    );
+    expect(moved.durChapterIndex, 1);
+    expect(moved.durChapterTitle, '第1章');
+    expect(moved.durChapterPos, 0);
+  });
+
+  test('已知旧卷号时，置顶同名章不能代替缺失的原卷', () async {
+    final book = Book(
+      bookUrl: 'https://source.example/pinned-volume',
+      name: '置顶章节',
+      durChapterIndex: 1,
+      durChapterTitle: '第1章',
+      durChapterPos: 25,
+    );
+    final repository = ChapterRepository(databaseService: databaseService);
+    await BookRepository(
+      databaseService: databaseService,
+    ).insertOrUpdateBook(book);
+    BookChapter row(int index, String title, String url) => BookChapter(
+      bookUrl: book.bookUrl,
+      index: index,
+      title: title,
+      url: url,
+      isVolume: title.endsWith('卷'),
+    );
+    final old = [row(0, '第一卷', 'old/volume'), row(1, '第1章', 'old/1')];
+    await repository.insertOrUpdateChapters(old);
+    final incoming = [
+      row(0, '第1章', 'pinned/1'),
+      row(1, '第二卷', 'new/volume2'),
+      row(2, '第1章', 'new/2'),
+    ];
+    await expectLater(
+      repository.replaceToc(book, incoming, reversed: false),
+      throwsA(isA<StateError>()),
+    );
+    expect(
+      (await repository.getChaptersByBookUrl(book.bookUrl)).last.url,
+      'old/1',
+    );
+    final updated = await repository.replaceToc(book, [
+      ...incoming,
+      row(3, '第一卷', 'new/volume1'),
+      row(4, '第一章', 'new/1'),
+    ], reversed: false);
+    expect(updated.durChapterIndex, 4);
+  });
+
+  test('最新章节分组不覆盖完整卷序，非数字分组仍保留原顺序和指定标题', () {
+    List<BookChapter> rows(List<String> titles) => [
+      for (final (index, title) in titles.indexed)
+        BookChapter(
+          bookUrl: 'book',
+          url: 'toc/$index',
+          index: index,
+          title: title,
+          isVolume: index.isEven,
+        ),
+    ];
+    final volumes = rows(['最新章节', '第1章', '第二卷', '第1章', '第一卷', '第1章']);
+    for (final reversed in [false, true]) {
+      final order = reversed ? volumes.reversed.toList() : volumes;
+      expect(order[latestChapterIndex(order, reversed: reversed)].url, 'toc/3');
+    }
+    final named = rows(['最新章节', '第9章', '正文', '第1章']);
+    expect(resolveLatestChapterTitle(named), '第1章');
+    expect(resolveLatestChapterTitle(named, preferredTitle: '第9章'), '第9章');
+  });
+
+  for (final reverse in [false, true]) {
+    test('每卷只有一章时，倒排目录与打开最新一致（反转 $reverse）', () async {
+      final book = Book(
+        bookUrl: 'https://source.example/volume-latest',
+        origin: 'https://source.example',
+        name: '分卷小说',
+        totalChapterNum: 4,
+      );
+      final rows = [
+        for (final (index, title) in ['第二卷', '第1章 新', '第一卷', '第1章 旧'].indexed)
+          BookChapter(
+            bookUrl: book.bookUrl,
+            url: '${book.bookUrl}/$index',
+            title: title,
+            index: index,
+            isVolume: index.isEven,
+          ),
+      ];
+      expect(resolveLatestChapterTitle(rows), '第1章 新');
+      expect(
+        resolveLatestChapterTitle([...rows.skip(2), ...rows.take(2)]),
+        '第1章 新',
+      );
+      await ChapterRepository().insertOrUpdateChapters(rows);
+      final api = _ChapterContentApi(BookSourceRepository());
+      final reader = BookReadingService(
+        openLatest: true,
+        chapterCacheService: ChapterCacheService(bookContentApi: api),
+      );
+      await reader.openBook(
+        book,
+        config: ReadConfig.defaultConfig.copyWith(reverseToc: reverse),
+      );
+      expect(reader.currentChapter?.url, rows[1].url);
+      await reader.finishPreloading();
+    });
+  }
+
+  test('换源和最新章考虑卷号，重复章号不能跨卷自动匹配', () {
+    final rows = [
+      for (final (index, title) in [
+        '第一卷 第1章 雨夜',
+        '第一卷 第2章',
+        '第二卷 第1章 归途',
+      ].indexed)
+        BookChapter(
+          bookUrl: 'book',
+          url: 'toc/$index',
+          title: title,
+          index: index,
+        ),
+    ];
+    for (final reversed in [false, true]) {
+      final order = reversed ? rows.reversed.toList() : rows;
+      final match = matchChapter('第1卷 第一章', order, reversed: reversed);
+      expect(order[match.index].url, 'toc/0');
+      expect(match.reason, ChapterMatch.sameNumber);
+      for (final title in ['第1章', '第三卷 第1章']) {
+        final uncertain = matchChapter(
+          title,
+          order,
+          reversed: reversed,
+          oldIndex: 1,
+        );
+        expect(uncertain.reason, ChapterMatch.sameIndex);
+        expect(uncertain.index, 1);
+      }
+      expect(resolveLatestChapterTitle(order), rows.last.title);
+      expect(
+        resolveLatestChapterTitle(order, preferredTitle: rows.first.title),
+        rows.first.title,
+      );
+    }
+  });
+
   test(
     'pinned chapters do not skew alignment or latest chapter resolution',
     () {
@@ -1148,6 +1527,11 @@ void main() {
       );
       expect(resolveLatestChapterTitle(asc), three.title);
       expect(resolveLatestChapterTitle(desc), three.title);
+      expect(desc[latestChapterIndex(desc)].url, three.url);
+      expect(
+        reverse[latestChapterIndex(reverse, reversed: true)].url,
+        three.url,
+      );
       expect(
         resolveLatestChapterTitle(desc, preferredTitle: '未知章节'),
         three.title,

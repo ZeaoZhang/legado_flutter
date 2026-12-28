@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:ui' show CheckedState;
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +21,7 @@ import 'package:legado_ios/repositories/book_repository.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
 import 'package:legado_ios/repositories/chapter_repository.dart';
 import 'package:legado_ios/repositories/search_repository.dart';
+import 'package:legado_ios/repositories/search_session_repository.dart';
 import 'package:legado_ios/services/book_source_change_notifier.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/services/book_source_service.dart';
@@ -27,9 +30,312 @@ import 'package:legado_ios/services/settings/settings_service.dart';
 import 'package:legado_ios/utils/routes/book_routes.dart';
 import 'package:legado_ios/utils/routes/route_constants.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 void main() {
+  for (final pause in [true, false]) {
+    test('${pause ? '暂停' : '停止'}搜索后，已显示的结果仍更新书架状态', () async {
+      SharedPreferences.setMockInitialValues({});
+      final service = _SlowSearch();
+      final books = _BookRepository();
+      final provider = BookSearchProvider(
+        bookSourceService: service,
+        bookSourceRepository: _SourceRepository(),
+        bookRepository: books,
+        searchRepository: _SearchRepository(),
+      );
+      addTearDown(provider.dispose);
+      final visible = Completer<SearchBook>();
+      provider.addListener(() {
+        if (provider.hasResults && !visible.isCompleted) {
+          visible.complete(provider.searchResults.single);
+        }
+      });
+      final search = provider.searchBooks('夜雨');
+      final result = await visible.future;
+      final added = Book(bookUrl: result.bookUrl, name: result.name);
+      final pending = books.nextRead = Completer<List<Book>>();
+      final refresh = provider.refreshBookshelfStatus();
+      final Future<void>? paused;
+      if (pause) {
+        paused = provider.pauseSearch();
+      } else {
+        provider.stopSearch();
+        paused = null;
+      }
+      service.lateBooks.complete([]);
+      await paused;
+      await search;
+      expect(provider.isPaused, pause);
+      expect(provider.isSearching, isFalse);
+      expect(provider.searchResults, contains(result));
+      expect(provider.isInBookshelf(result), isFalse);
+      Book? displayed;
+      provider.addListener(() => displayed = provider.bookshelfMatch(result));
+      pending.complete([added]);
+      await refresh;
+      expect(displayed, same(added));
+    });
+  }
+
+  test('保留结果的搜索停止后，较新的书架查询仍通知界面', () async {
+    SharedPreferences.setMockInitialValues({});
+    final service = _SlowSearch()..lateBooks.complete([]);
+    final books = _BookRepository();
+    final provider = BookSearchProvider(
+      bookSourceService: service,
+      bookSourceRepository: _SourceRepository(),
+      bookRepository: books,
+      searchRepository: _SearchRepository(),
+    );
+    addTearDown(provider.dispose);
+    await provider.searchBooks('夜雨');
+    final result = provider.searchResults.single;
+    final added = Book(bookUrl: result.bookUrl, name: result.name);
+    expect(provider.isInBookshelf(result), isFalse);
+
+    final explicitRead = books.nextRead = Completer<List<Book>>();
+    final refresh = provider.refreshBookshelfStatus();
+    final newRead = books.nextRead = Completer<List<Book>>();
+    final search = provider.searchBooks('夜雨', clearPrevious: false);
+    provider.stopSearch();
+    expect(provider.searchResults, contains(result));
+
+    // Drain pending search notifications before observing the two shelf reads.
+    await Future<void>.delayed(Duration.zero);
+    expect(provider.bookshelfMatch(result), isNull);
+    final displayed = <Book?>[];
+    provider.addListener(() => displayed.add(provider.bookshelfMatch(result)));
+    newRead.complete([added]);
+    await search;
+    expect(displayed, [same(added)]);
+
+    explicitRead.complete([]);
+    await refresh;
+    expect(displayed, [same(added)]);
+    expect(provider.bookshelfMatch(result), same(added));
+  });
+
+  test('停止等待旧书源的搜索后，保留的结果仍更新书架状态', () async {
+    SharedPreferences.setMockInitialValues({});
+    final service = _SlowSearch();
+    final books = _BookRepository();
+    final provider = BookSearchProvider(
+      bookSourceService: service,
+      bookSourceRepository: _SourceRepository(),
+      bookRepository: books,
+      searchRepository: _SearchRepository(),
+    );
+    addTearDown(provider.dispose);
+    final visible = Completer<SearchBook>();
+    provider.addListener(() {
+      if (provider.hasResults && !visible.isCompleted) {
+        visible.complete(provider.searchResults.single);
+      }
+    });
+    final previous = provider.searchBooks('夜雨');
+    final result = await visible.future;
+    final slowToken = service.token;
+    final added = Book(bookUrl: result.bookUrl, name: result.name);
+    final pending = books.nextRead = Completer<List<Book>>();
+    final refresh = provider.refreshBookshelfStatus();
+
+    final replacement = provider.searchBooks('夜雨', clearPrevious: false);
+    provider.stopSearch();
+    Book? displayed;
+    provider.addListener(() => displayed = provider.bookshelfMatch(result));
+    pending.complete([added]);
+    await refresh;
+    final displayedWhileDraining = displayed;
+
+    service.lateBooks.complete([]);
+    await Future.wait([previous, replacement]);
+    expect(slowToken?.isCancelled, isTrue);
+    expect(provider.isSearching, isFalse);
+    expect(provider.searchResults, contains(result));
+    expect(displayedWhileDraining, same(added));
+    expect(provider.bookshelfMatch(result), same(added));
+  });
+
+  test('旧搜索的书架查询不能覆盖重新搜索后的状态', () async {
+    SharedPreferences.setMockInitialValues({});
+    final service = _SlowSearch()..lateBooks.complete([]);
+    final books = _BookRepository();
+    final provider = BookSearchProvider(
+      bookSourceService: service,
+      bookSourceRepository: _SourceRepository(),
+      bookRepository: books,
+      searchRepository: _SearchRepository(),
+    );
+    addTearDown(provider.dispose);
+    await provider.searchBooks('夜雨');
+    final pending = books.nextRead = Completer<List<Book>>();
+    final refresh = provider.refreshBookshelfStatus();
+    await provider.searchBooks('夜雨');
+    final result = provider.searchResults.single;
+    pending.complete([Book(bookUrl: result.bookUrl, name: result.name)]);
+    await refresh;
+    expect(provider.isInBookshelf(result), isFalse);
+  });
+
+  test('释放后不再接受迟到的书架查询结果', () async {
+    final pending = _PendingBooks();
+    final provider = BookSearchProvider(
+      bookSourceService: _SourceService(),
+      bookSourceRepository: _SourceRepository(),
+      bookRepository: pending,
+      searchRepository: _SearchRepository(),
+    );
+    final refresh = provider.refreshBookshelfStatus();
+    provider.dispose();
+    final book = Book(bookUrl: 'local://sample', name: '夜雨');
+    pending.booksReady.complete([book]);
+    await refresh;
+    expect(
+      provider.isInBookshelf(
+        SearchBook(bookUrl: book.bookUrl, name: book.name),
+      ),
+      isFalse,
+    );
+  });
+
+  test('退出后书架查询和搜索建议返回，不再持有上一次的书籍', () async {
+    final pending = _PendingBooks();
+    final provider = BookSearchProvider(
+      bookSourceService: _SourceService(),
+      bookSourceRepository: _SourceRepository(),
+      bookRepository: pending,
+      searchRepository: _SearchRepository(),
+    );
+    addTearDown(provider.dispose);
+    final shelf = provider.refreshBookshelfStatus();
+    final suggestions = provider.onSearchQueryChanged('夜雨');
+    provider.resetSearchViewState(preservePausedSession: false);
+    final book = Book(bookUrl: 'local://sample', name: '夜雨');
+    pending.booksReady.complete([book]);
+    await Future.wait([shelf, suggestions]);
+    expect(provider.bookshelfSuggestions, isEmpty);
+    expect(
+      provider.bookshelfMatch(
+        SearchBook(bookUrl: book.bookUrl, name: book.name),
+      ),
+      isNull,
+    );
+  });
+
+  testWidgets('点击早到的结果立即打开详情，迟到的书源不能恢复旧搜索', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final service = _SlowSearch();
+    final provider = BookSearchProvider(
+      bookSourceService: service,
+      bookSourceRepository: _SourceRepository(),
+      bookRepository: _BookRepository(),
+      searchRepository: _SearchRepository(),
+    );
+    addTearDown(provider.dispose);
+    final router = GoRouter(
+      routes: [
+        GoRoute(path: '/', builder: (_, _) => const BookSearchPage()),
+        GoRoute(
+          path: AppRouter.bookInfoFromSearch,
+          builder: (_, state) =>
+              Text('详情 · ${(state.extra! as SearchBook).name}'),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: provider),
+          ChangeNotifierProvider(
+            create: (_) =>
+                SettingsProvider(settingsService: _SettingsService()),
+          ),
+        ],
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final input = find.byKey(const ValueKey('book-search-input'));
+    await tester.enterText(input, '夜雨');
+    await tester.tap(find.byKey(const ValueKey('book-search-submit')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(provider.isSearching, isTrue);
+    await tester.tap(find.text('夜雨归舟'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(service.token?.isCancelled, isTrue);
+    expect(find.text('详情 · 夜雨归舟'), findsOneWidget);
+    expect(provider.isSearching, isFalse);
+    expect(provider.searchResults, isEmpty);
+    service.lateBooks.complete([SearchBook(bookUrl: 'late', name: '夜雨迟到')]);
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(provider.currentKeyword, isEmpty);
+    expect(provider.searchHistory, contains('夜雨'));
+    expect(provider.searchResults, isEmpty);
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+    expect(await SearchSessionRepository().getResumableSession(), isNull);
+  });
+
+  testWidgets('离开搜书后再次打开不恢复旧进度，保留搜索历史', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final provider = BookSearchProvider(
+      bookSourceService: _SourceService(),
+      bookSourceRepository: _SourceRepository(),
+      bookRepository: _BookRepository(),
+      searchRepository: _SearchRepository(),
+    );
+    addTearDown(provider.dispose);
+    final session = SearchSession.create(
+      keyword: '旧关键词',
+      totalSourceCount: 2,
+    ).copyWith(status: SearchSessionStatus.paused);
+    final repository = SearchSessionRepository();
+    await repository.saveSession(session);
+    await repository.setActiveSession(session.id);
+    await provider.addToHistory(session.keyword);
+    final router = GoRouter(
+      routes: [
+        GoRoute(path: '/', builder: (_, _) => const Text('书架')),
+        GoRoute(path: '/search', builder: (_, _) => const BookSearchPage()),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: provider),
+          ChangeNotifierProvider(
+            create: (_) =>
+                SettingsProvider(settingsService: _SettingsService()),
+          ),
+        ],
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    router.push('/search');
+    await tester.pumpAndSettle();
+    expect(provider.isPaused, isTrue);
+    router.pop();
+    await tester.pumpAndSettle();
+    router.push('/search');
+    await tester.pumpAndSettle();
+    expect(provider.currentKeyword, isEmpty);
+    expect(provider.currentSession, isNull);
+    expect(provider.isPaused, isFalse);
+    expect(find.text('继续'), findsNothing);
+    expect(
+      tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+      isEmpty,
+    );
+    expect(provider.searchHistory, contains('旧关键词'));
+    expect(await repository.getResumableSession(), isNull);
+  });
+
   testWidgets('打开未完成的搜索时直接显示进度栏，不弹窗或自动发请求', (tester) async {
     final session = SearchSession.create(
       keyword: '上次搜索',
@@ -601,7 +907,7 @@ void main() {
   });
 
   testWidgets(
-    'compare and trial keep edition, row, and paused search after pop',
+    'comparison opens the selected edition and resets the search on return',
     (tester) async {
       final provider = _SearchProvider([_Source(0)]);
       final router = GoRouter(
@@ -672,7 +978,6 @@ void main() {
             .first,
       );
       await tester.pumpAndSettle();
-      final top = tester.getTopLeft(find.text('条目9')).dy;
       await tester.tap(
         find
             .descendant(
@@ -693,12 +998,13 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('b b/9 null null 1'), findsOneWidget);
-      expect(provider.isPaused, isTrue);
+      expect(provider.isSearching, isFalse);
+      expect(provider.isPaused, isFalse);
       router.pop();
       await tester.pumpAndSettle();
-      expect(tester.getTopLeft(find.text('条目9')).dy, closeTo(top, 1));
-      expect(find.text('继续'), findsOneWidget);
-      expect(provider.isStopped, isFalse);
+      expect(find.text('条目9'), findsNothing);
+      expect(find.text('继续'), findsNothing);
+      expect(find.text('输入书名或作者名开始搜索'), findsOneWidget);
     },
   );
 
@@ -897,10 +1203,18 @@ class _SearchProvider extends BookSearchProvider {
   @override
   bool get isPaused => _paused;
   @override
-  Future<void> pauseSearch() async {
-    _paused = true;
+  void resetSearchViewState({
+    bool preservePausedSession = true,
+    bool notify = true,
+  }) {
+    _paused = false;
     _searching = false;
-    notifyListeners();
+    _matches.clear();
+    if (!preservePausedSession) restored = null;
+    super.resetSearchViewState(
+      preservePausedSession: preservePausedSession,
+      notify: notify,
+    );
   }
 
   bool didRetry = false;
@@ -1021,15 +1335,59 @@ class _SearchProvider extends BookSearchProvider {
 
 class _SourceService extends Fake implements BookSourceService {}
 
-class _SourceRepository extends Fake implements BookSourceRepository {}
+class _SlowSearch extends _SourceService {
+  final lateBooks = Completer<List<SearchBook>>();
+  CancelToken? token;
+
+  @override
+  Future<List<SearchBook>> searchBook(
+    BookSource source,
+    String name, {
+    String? author,
+    Duration timeout = const Duration(seconds: 30),
+    CancelToken? cancelToken,
+    int maxResults = 0,
+    int page = 1,
+    String? searchId,
+  }) async {
+    if (source.bookSourceName == 'slow') {
+      token = cancelToken;
+      return lateBooks.future;
+    }
+    return [
+      SearchBook(
+        bookUrl: 'https://fast.example/book',
+        origin: source.bookSourceUrl,
+        name: '夜雨归舟',
+      ),
+    ];
+  }
+}
+
+class _SourceRepository extends Fake implements BookSourceRepository {
+  @override
+  Future<List<BookSource>> getAllBookSources({String? orderBy}) async => [
+    for (final label in ['fast', 'slow'])
+      BookSource(
+        bookSourceUrl: 'https://$label.example',
+        bookSourceName: label,
+        searchUrl: '/?q={{key}}',
+      ),
+  ];
+}
 
 class _BookRepository extends Fake implements BookRepository {
   _BookRepository([this.books = const []]);
 
   final List<Book> books;
+  Completer<List<Book>>? nextRead;
 
   @override
-  Future<List<Book>> getAllBooks({String? orderBy, int? limit}) async => books;
+  Future<List<Book>> getAllBooks({String? orderBy, int? limit}) async {
+    final pending = nextRead;
+    nextRead = null;
+    return pending?.future ?? books;
+  }
 
   @override
   Future<Book?> getBookByUrl(String bookUrl) async {
@@ -1040,8 +1398,23 @@ class _BookRepository extends Fake implements BookRepository {
   }
 }
 
+class _PendingBooks extends _BookRepository {
+  final booksReady = Completer<List<Book>>();
+
+  @override
+  Future<List<Book>> getAllBooks({String? orderBy, int? limit}) =>
+      booksReady.future;
+
+  @override
+  Future<List<Book>> searchBooks(String keyword, {int? limit}) =>
+      booksReady.future;
+}
+
 class _ChapterRepository extends Fake implements ChapterRepository {}
 
-class _SearchRepository extends Fake implements SearchRepository {}
+class _SearchRepository extends Fake implements SearchRepository {
+  @override
+  Future<void> recordSearch(String word) async {}
+}
 
 class _SettingsService extends Fake implements SettingsService {}

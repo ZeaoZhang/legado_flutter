@@ -261,6 +261,75 @@ class RuleAnalyzer {
         : EnhancedRegexParser.executeLegacyRegexElement(pattern, source);
   }
 
+  static final _legacyCaptureReference = RegExp(r'\$(\d+)');
+
+  /// Expand only the template, never the captured text. Split off the regex
+  /// replacement first so captured text cannot introduce rule syntax.
+  String? legacyCaptureValue(String rule, List<String> captures) {
+    final parts = _splitReplaceRegex(rule);
+    final template = parts.baseRule.trim();
+    final first = _legacyCaptureReference.firstMatch(template);
+    if (first == null) return null;
+    int? captureIndex(Match match) {
+      final index = int.tryParse(match[1]!);
+      return index != null && index < captures.length ? index : null;
+    }
+
+    final String value;
+    if (first.start == 0 && first.end == template.length) {
+      final index = captureIndex(first);
+      if (index == null) return '';
+      value = captures[index];
+    } else {
+      value = template.replaceAllMapped(_legacyCaptureReference, (match) {
+        final index = captureIndex(match);
+        return index == null ? '' : captures[index];
+      });
+    }
+    final pattern = parts.replaceRegex;
+    return pattern == null
+        ? value
+        : _replaceText(value, pattern, parts.replacement, parts.replaceFirst);
+  }
+
+  static final _emptyTransformationKey = Object();
+
+  /// For TOC titles, a transformation that erases a value suppresses the row;
+  /// an absent selector result still permits the caller to supply a title.
+  Future<String?> distinguishErasedTitle(
+    Future<String?> Function() extract,
+  ) async {
+    var erased = false;
+    void markErased() {
+      erased = true;
+    }
+
+    final title = await runZoned(
+      extract,
+      zoneValues: {_emptyTransformationKey: markErased},
+    );
+    return title == '' && !erased ? null : title;
+  }
+
+  void _recordErasedText(dynamic before, dynamic after) {
+    final markErased =
+        Zone.current[_emptyTransformationKey] as void Function()?;
+    if (markErased == null || after is! String || after.trim().isNotEmpty) {
+      return;
+    }
+    // Inspect DOM text before JS serialization turns elements into maps.
+    if (before == null ||
+        (before is String && before.trim().isEmpty) ||
+        (before is dom.Element && before.text.trim().isEmpty) ||
+        (before is List &&
+            before.every(
+              (item) => item is dom.Element && item.text.trim().isEmpty,
+            ))) {
+      return;
+    }
+    markErased();
+  }
+
   /// 解析规则并获取结果（支持请求上下文隔离）
   ///
   /// [rule] 规则字符串
@@ -348,6 +417,8 @@ class RuleAnalyzer {
         prefix.startsWith('https://') ||
         prefix.startsWith('data:') ||
         prefix.startsWith('/') ||
+        (prefix.startsWith('{{') && prefix.contains('}}/')) ||
+        (prefix.startsWith('@get:{') && prefix.contains('}/')) ||
         prefix.contains('://');
     if (!looksLikeUrl) {
       return false;
@@ -524,6 +595,16 @@ class RuleAnalyzer {
         inCssBlock = true;
         buffer.write('@css:');
         i += 5;
+        continue;
+      }
+
+      // A replacement on its own line runs on the JS result. Keep ##
+      // inside ordinary script lines (including strings) untouched.
+      if (inJsBlock && rule.startsWith('\n##', i)) {
+        parts.add(buffer.toString());
+        buffer.clear();
+        inJsBlock = false;
+        i++;
         continue;
       }
 
@@ -944,7 +1025,9 @@ class RuleAnalyzer {
         currentContent = _applyCssSelectorSync(part.selector, currentContent);
       }
 
-      if (part.index != null) {
+      if (part.indices != null && currentContent is List) {
+        currentContent = part.selectIndices(currentContent);
+      } else if (part.index != null) {
         if (currentContent is List) {
           int idx = part.index!;
           if (idx < 0) idx += currentContent.length;
@@ -956,7 +1039,9 @@ class RuleAnalyzer {
         }
       } else if (part.indexRange != null) {
         if (currentContent is List) {
-          currentContent = part.indexRange!.apply(currentContent);
+          currentContent = part.excludeMode
+              ? part.indexRange!.applyExclude(currentContent)
+              : part.indexRange!.apply(currentContent);
         }
       }
 
@@ -1947,7 +2032,19 @@ class RuleAnalyzer {
 
       // 优先级2: @@ 转义前缀 → CSS/JSOUP (去掉 @@ 后按默认处理)
       if (rule.startsWith('@@')) {
-        final escapedRule = rule.substring(2); // 去掉 @@ 前缀
+        final escapedRule = rule.substring(2);
+        if (content is dom.Element && _isSimpleFieldName(escapedRule)) {
+          final field = _extractSimpleFieldFromDomContent(
+            escapedRule,
+            content,
+            baseUrl: baseUrl,
+            resolveUrlAttributes: resolveUrlAttributes,
+          );
+          if (field != null) {
+            _storeRuleResult(variableName, field);
+            return field;
+          }
+        }
         final result = await _executeCssSelector(
           escapedRule,
           content,
@@ -2261,11 +2358,17 @@ $jsCode
       final jsContext = JSContext(
         baseUrl: baseUrl,
         result: normalizedResult,
+        src: content is String && jsCode.contains('src') ? content : null,
         initialVariables: context,
       );
 
       // 使用隔离作用域执行，避免多次执行时因顶层 let/const 重复声明导致报错
-      return await _evaluateRuleScript(finalJsCode, jsContext.variables);
+      final result = await _evaluateRuleScript(
+        finalJsCode,
+        jsContext.variables,
+      );
+      _recordErasedText(content, result);
+      return result;
     } finally {
       // 无论成功失败，都注销变量上下文
       JsBridge.unregisterVariableContext(contextId);
@@ -2691,6 +2794,9 @@ $jsCode
           elements = newElements;
         }
 
+        if (part.indices != null) {
+          elements = part.selectIndices(elements);
+        }
         // 如果第一段有区间或索引，在选择器执行后应用（在提取属性之前）
         if (part.indexRange != null && part.attribute == null) {
           if (part.excludeMode) {
@@ -2705,21 +2811,14 @@ $jsCode
         if (part.index != null && part.attribute == null) {
           final idx = part.index!;
           final normalizedIdx = idx < 0 ? elements.length + idx : idx;
-          if (part.excludeMode) {
-            // 排除模式：移除指定索引的元素
-            if (normalizedIdx >= 0 && normalizedIdx < elements.length) {
-              elements = List.from(elements)..removeAt(normalizedIdx);
-            }
-          } else {
-            // 选择模式：只保留指定索引的元素
-            if (normalizedIdx >= 0 && normalizedIdx < elements.length) {
-              elements = [elements[normalizedIdx]];
-            } else {
-              elements = [];
-            }
-          }
+          elements = normalizedIdx >= 0 && normalizedIdx < elements.length
+              ? [elements[normalizedIdx]]
+              : [];
         }
       }
+
+      // A failed intermediate step must not restart the chain at the root.
+      if (part.selector.isNotEmpty && elements.isEmpty) return elements;
 
       // 提取属性或文本
       if (part.attribute != null) {
@@ -3194,6 +3293,7 @@ $jsCode
           finalJsCode,
           jsContext.variables,
         );
+        _recordErasedText(value, jsResult);
 
         DiagnosticLogger.logVerbose(
           DiagnosticLogger.execJs,
@@ -3347,6 +3447,7 @@ $jsCode
           finalJsCode,
           jsContext.variables,
         );
+        _recordErasedText(value, jsResult);
 
         DiagnosticLogger.logVerbose(
           DiagnosticLogger.execJs,
@@ -3449,9 +3550,10 @@ $jsCode
 
     try {
       final contextIdInjection = _buildVariableBridgeInjection(contextId);
+      final normalizedResult = _normalizeJsResultContent(jsonPathResult);
       final jsContext = JSContext(
         baseUrl: baseUrl,
-        result: _normalizeJsResultContent(jsonPathResult),
+        result: normalizedResult,
         src: contentStr,
         initialVariables: context,
       );
@@ -3468,6 +3570,7 @@ $jsCode
         finalJsCode,
         jsContext.variables,
       );
+      _recordErasedText(normalizedResult, jsResult);
 
       DiagnosticLogger.logVerbose(
         DiagnosticLogger.execJs,
@@ -3579,7 +3682,7 @@ $jsCode
       return result
           .map((item) {
             if (item == null) return null;
-            return _applyReplaceRegexToString(
+            return _replaceText(
               item.toString(),
               replaceRegex,
               replacement,
@@ -3591,12 +3694,28 @@ $jsCode
     }
 
     // 处理字符串结果
-    return _applyReplaceRegexToString(
+    return _replaceText(
       result.toString(),
       replaceRegex,
       replacement,
       replaceFirst,
     );
+  }
+
+  String _replaceText(
+    String text,
+    String regex,
+    String replacement,
+    bool replaceFirst,
+  ) {
+    final result = _applyReplaceRegexToString(
+      text,
+      regex,
+      replacement,
+      replaceFirst,
+    );
+    _recordErasedText(text, result);
+    return result;
   }
 
   /// 应用正则替换到单个字符串
@@ -4128,6 +4247,7 @@ $jsCode
             ..attribute = part.attribute
             ..index = part.index
             ..indexRange = part.indexRange
+            ..indices = part.indices
             ..excludeMode = part.excludeMode
             ..filters = Map<String, String>.from(part.filters),
         )
@@ -4151,12 +4271,13 @@ $jsCode
     final parts = <RulePart>[];
     final segments = AnalyzeRuleAnalyzer(rule).splitRule(const ['@']);
 
+    final bracketListPattern = RegExp(r'\[(!?)(-?\d+(?:\s*,\s*-?\d+)*)\]$');
     final bracketRangePattern = RegExp(r'\[(-?\d*)?:(-?\d*)?\]$');
     final dotRangePattern = RegExp(r'\.(-?\d*):(-?\d*)$');
     final dotIndexPattern = RegExp(r'\.(-?\d+)$');
-    // Legado 原本写法：!0 排除索引，!0:2 排除区间
+    // Legacy !0:1:... lists individual indices, including negative offsets.
+    final excludeListPattern = RegExp(r'!(-?\d+(?::-?\d+)*)$');
     final excludeRangePattern = RegExp(r'!(-?\d*):(-?\d*)$');
-    final excludeIndexPattern = RegExp(r'!(-?\d+)$');
 
     int? parseNullableInt(String? value) {
       if (value == null || value.isEmpty) {
@@ -4168,6 +4289,15 @@ $jsCode
     String extractPositionHints(String value, RulePart part, String segment) {
       var result = value.trim();
 
+      final indices = bracketListPattern.firstMatch(result);
+      if (indices != null) {
+        part.indices = indices[2]!
+            .split(',')
+            .map(int.parse)
+            .toList(growable: false);
+        part.excludeMode = indices[1] == '!';
+        return result.substring(0, indices.start).trim();
+      }
       // 1. 优先检查常规方括号写法 [1:3]
       final bracketMatch = bracketRangePattern.firstMatch(result);
       if (bracketMatch != null) {
@@ -4184,7 +4314,17 @@ $jsCode
         return result;
       }
 
-      // 2. 检查排除区间 !0:2
+      final exclusions = excludeListPattern.firstMatch(result);
+      if (exclusions != null) {
+        part.excludeMode = true;
+        part.indices = exclusions[1]!
+            .split(':')
+            .map(int.parse)
+            .toList(growable: false);
+        return result.substring(0, exclusions.start).trim();
+      }
+
+      // An open-ended exclusion such as !2:
       final excludeRangeMatch = excludeRangePattern.firstMatch(result);
       if (excludeRangeMatch != null) {
         final range = IndexRange(
@@ -4198,19 +4338,6 @@ $jsCode
           'PARSE_RULE: 排除区间匹配: segment="$segment", start=${range.start}, end=${range.end}',
         );
         result = result.substring(0, excludeRangeMatch.start).trim();
-        return result;
-      }
-
-      // 3. 检查排除索引 !0
-      final excludeIndexMatch = excludeIndexPattern.firstMatch(result);
-      if (excludeIndexMatch != null) {
-        part.index = int.parse(excludeIndexMatch.group(1)!);
-        part.excludeMode = true;
-        DiagnosticLogger.logVerbose(
-          DiagnosticLogger.ruleAnalyzer,
-          'PARSE_RULE: 排除索引匹配: segment="$segment", selector="$result", index=${part.index}',
-        );
-        result = result.substring(0, excludeIndexMatch.start).trim();
         return result;
       }
 
@@ -4309,32 +4436,15 @@ $jsCode
           String selector = '#${segment.substring(3)}';
           selector = extractPositionHints(selector, part, segment);
           part.selector = selector;
-        } else if (segment.contains('.')) {
-          final processed = extractPositionHints(segment, part, segment);
-          final hasPosition = part.index != null || part.indexRange != null;
-          if (hasPosition) {
-            if (_isHtmlTag(processed) ||
-                processed.startsWith('.') ||
-                processed.startsWith('#')) {
-              part.selector = processed;
-            } else {
-              part.attribute = processed;
-            }
-          } else {
-            part.attribute = segment;
-          }
-        } else if (_isHtmlTag(segment)) {
-          // 如果是HTML标签，则作为选择器
-          final selector = extractPositionHints(segment, part, segment);
-          part.selector = selector;
         } else {
-          final processedAttribute = extractPositionHints(
-            segment,
-            part,
-            segment,
-          );
-          final hasPosition = part.index != null || part.indexRange != null;
-          part.attribute = hasPosition ? processedAttribute : segment;
+          final token = extractPositionHints(segment, part, segment);
+          // Classify after stripping positional suffixes. dd!0, li a,
+          // .item and h3.title, li are all selectors, not attribute names.
+          if (_isHtmlTag(token) || RegExp(r'[.#\[\s,>~:+]').hasMatch(token)) {
+            part.selector = token;
+          } else {
+            part.attribute = token;
+          }
         }
       }
 
@@ -4394,11 +4504,23 @@ $jsCode
   /// 检查元素是否匹配选择器
   bool _elementMatches(dom.Element element, String selector) {
     try {
+      if (selector.contains('~=')) {
+        return CssSelectorUtils.matchesOwnRegexAttribute(element, selector);
+      }
       // 简单的标签名匹配
       if (!selector.contains('.') &&
           !selector.contains('#') &&
           !selector.contains('[')) {
         return element.localName == selector.toLowerCase();
+      }
+
+      // An element selected by the previous rule may itself be h3.title.
+      final tagClass = RegExp(
+        r'^([a-zA-Z][\w-]*)\.([\w-]+)$',
+      ).firstMatch(selector);
+      if (tagClass != null) {
+        return element.localName == tagClass[1]!.toLowerCase() &&
+            element.classes.contains(tagClass[2]);
       }
 
       // 类名匹配
@@ -5261,8 +5383,9 @@ $templateContent
         break;
       }
 
-      // 检查是否是双花括号（已经处理过），跳过
-      if (startIdx > 0 && text[startIdx - 1] == '{') {
+      // 双花括号已处理。${$.id} 由模板逻辑或 JS 在每一行的上下文中求值。
+      if (startIdx > 0 &&
+          (text[startIdx - 1] == '{' || text[startIdx - 1] == r'$')) {
         pos = startIdx + 1;
         continue;
       }
@@ -5665,6 +5788,22 @@ class RulePart {
   String? attribute;
   int? index;
   IndexRange? indexRange;
+  List<int>? indices;
+
+  List<T> selectIndices<T>(List<T> items) {
+    final selected = {for (final i in indices!) i < 0 ? items.length + i : i};
+    if (!excludeMode) {
+      return [
+        for (final i in selected)
+          if (i >= 0 && i < items.length) items[i],
+      ];
+    }
+    return [
+      for (var i = 0; i < items.length; i++)
+        if (!selected.contains(i)) items[i],
+    ];
+  }
+
   Map<String, String> filters = {};
 
   /// 是否为排除模式（`!` 前缀），true 表示排除指定索引，false 表示选择指定索引

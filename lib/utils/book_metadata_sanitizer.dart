@@ -137,6 +137,9 @@ class BookMetadataSanitizer {
     required String bookName,
     required String source,
   }) {
+    // Search results often omit a dedicated TOC link until the detail page.
+    if (tocUrl.trim().isEmpty) return fallbackUrl;
+
     // 如果包含书源规则语法，直接返回（不进行验证）
     if (_isRuleSyntax(tocUrl)) {
       return tocUrl;
@@ -339,7 +342,7 @@ class BookMetadataSanitizer {
     // 匹配 Unicode emoji 范围
     result = result.replaceAll(
       RegExp(
-        r'[\u{1F300}-\u{1F9FF}]|[\u{2600}-\u{26FF}]|[\u{2700}-\u{27BF}]|[\u{1F600}-\u{1F64F}]|[\u{1F680}-\u{1F6FF}]|[\u{1F1E0}-\u{1F1FF}]',
+        r'[\u{1F300}-\u{1F9FF}\u{2600}-\u{27BF}\u{1F1E0}-\u{1F1FF}\uFE0F]',
         unicode: true,
       ),
       '',

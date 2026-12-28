@@ -486,6 +486,80 @@ void main() {
     expect(selected, 1699);
   });
 
+  testWidgets('分卷不占章号，搜索和点击仍用实际目录行', (t) async {
+    int? selected;
+    await _pumpDrawer(
+      t,
+      sections: const {0, 1699},
+      title: (i) => switch (i) {
+        1699 => '卷首',
+        1700 => '启程',
+        _ => '未编号章节 $i',
+      },
+      onSelected: (i) => selected = i,
+    );
+    expect(find.text('正在读 1699 / 1998'), findsOneWidget);
+    expect(find.text('卷首'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('chapter-cache-action-1699')),
+      findsNothing,
+    );
+    final current = t.widget<Semantics>(
+      find.byKey(const ValueKey('chapter-row-1700')),
+    );
+    expect(current.properties.label, startsWith('第1699章，启程'));
+    await t.tap(find.byKey(const ValueKey('chapter-list-search-button')));
+    await t.pumpAndSettle();
+    await t.enterText(
+      find.byKey(const ValueKey('chapter-list-search-field')),
+      '1699',
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('启程'));
+    expect(selected, 1700);
+  });
+
+  testWidgets('章号搜索优先匹配真实章号，旧占位标题按原索引编号', (t) async {
+    int? selected;
+    await _pumpDrawer(
+      t,
+      title: (i) => switch (i) {
+        1698 => '序章',
+        1699 => '第十二章 雾港',
+        1700 => '第 章 雨夜',
+        1701 => '第 章 雨夜',
+        1702 => 'VIP 第八十二章 风声',
+        1703 => '第二卷 第８２章 大雨',
+        _ => '条目 $i',
+      },
+      onSelected: (index) => selected = index,
+    );
+    expect(find.text('第1701章 雨夜'), findsOneWidget);
+    expect(find.text('第1702章 雨夜'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('chapter-list-reverse-button')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('chapter-list-search-button')));
+    await t.pumpAndSettle();
+    final field = find.byKey(const ValueKey('chapter-list-search-field'));
+    await t.enterText(field, '1702章 雨');
+    await t.pumpAndSettle();
+    expect(find.text('第1702章 雨夜'), findsOneWidget);
+    expect(find.text('第1701章 雨夜'), findsNothing);
+    await t.enterText(field, '82');
+    await t.pumpAndSettle();
+    expect(find.text('VIP 第八十二章 风声'), findsOneWidget);
+    expect(find.text('第二卷 第８２章 大雨'), findsOneWidget);
+    expect(find.text('条目 81'), findsNothing);
+    await t.enterText(field, '12');
+    await t.pumpAndSettle();
+    final row = t.widget<Semantics>(
+      find.byKey(const ValueKey('chapter-row-1699')),
+    );
+    expect(row.properties.label, startsWith('第十二章 雾港'));
+    await t.tap(find.text('第十二章 雾港'));
+    expect(selected, 1699);
+  });
+
   testWidgets('目录搜索按标题或编号定位，清空与返回保持原列表位置', (t) async {
     final binding = t.binding;
     await binding.setSurfaceSize(const Size(320, 568));
@@ -588,6 +662,8 @@ void main() {
 Future<void> _pumpDrawer(
   WidgetTester tester, {
   TextScaler textScaler = TextScaler.noScaling,
+  Set<int> sections = const {},
+  String Function(int)? title,
   ValueChanged<int>? onSelected,
   void Function(int start, int end)? onVisibleRange,
 }) async {
@@ -609,8 +685,11 @@ Future<void> _pumpDrawer(
               2000,
               (index) => BookChapter(
                 bookUrl: 'book',
-                url: 'chapter/$index',
-                title: '标题 ${index + 1}',
+                isVolume: sections.contains(index),
+                url: sections.contains(index)
+                    ? '${title!(index)}$index'
+                    : 'chapter/$index',
+                title: title?.call(index) ?? '标题 ${index + 1}',
                 index: index,
               ),
             ),

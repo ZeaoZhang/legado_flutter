@@ -45,18 +45,26 @@ class VerifiedShelfService {
     BookSource? loginSource,
   }) => (status: status, book: book, error: error, loginSource: loginSource);
 
-  Future<VerifiedShelfResult> add(Book book, CancelToken token) async {
+  Future<VerifiedShelfResult> add(
+    Book book,
+    CancelToken token, {
+    Future<Book?>? pendingDetails,
+  }) async {
     if (!_activeUrls.add(book.bookUrl)) {
       return _result(VerifiedShelfStatus.cancelled);
     }
     try {
-      return await _add(book, token);
+      return await _add(book, token, pendingDetails);
     } finally {
       _activeUrls.remove(book.bookUrl);
     }
   }
 
-  Future<VerifiedShelfResult> _add(Book book, CancelToken token) async {
+  Future<VerifiedShelfResult> _add(
+    Book book,
+    CancelToken token,
+    Future<Book?>? pendingDetails,
+  ) async {
     void checkActive() {
       if (token.cancelError case final error?) throw error;
     }
@@ -102,7 +110,12 @@ class VerifiedShelfService {
         if ((book.tocUrl.isEmpty || book.tocUrl == book.bookUrl) &&
             source.ruleBookInfo?.tocUrl?.trim().isNotEmpty == true) {
           final details = await whileActive(
-            sourceService.getBookInfo(source, book.bookUrl, cancelToken: token),
+            pendingDetails ??
+                sourceService.getBookInfo(
+                  source,
+                  book.bookUrl,
+                  cancelToken: token,
+                ),
           );
           checkActive();
           if (details != null) {

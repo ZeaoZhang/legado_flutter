@@ -280,7 +280,9 @@ class JsEngine {
     final preparedScript = _injectLegacyHelpers(script);
     final variables = jsContext?.variables;
     final sourceContext = variables?['source'];
-    final libraryReference = sourceContext is Map ? sourceContext['jsLib'] : null;
+    final libraryReference = sourceContext is Map
+        ? sourceContext['jsLib']
+        : null;
     if (cancelToken?.cancelError case final error?) throw error;
     final library = libraryReference is String && libraryReference.isNotEmpty
         ? await _loadSourceLibrary(
@@ -334,6 +336,10 @@ class JsEngine {
 
             // 如果有 source 对象，为其添加方法（对齐 Android BaseSource）
             _injectSourceMethods();
+            if (variables['book'] is Map &&
+                preparedScript.contains('getVariable')) {
+              _runtime!.evaluate(_bookVariableGetter);
+            }
           }
 
           final preprocessedScript = await _preprocessImportScriptCalls(
@@ -1774,6 +1780,19 @@ class JsEngine {
         return _jsBridge.handleCallSync('verifySign', args);
       });
 
+      // Chapter metadata helpers
+      _runtime!.onMessage('timeFormat', (dynamic args) {
+        return _jsBridge.handleCallSync('timeFormat', args);
+      });
+
+      _runtime!.onMessage('timeFormatUTC', (dynamic args) {
+        return _jsBridge.handleCallSync('timeFormatUTC', args);
+      });
+
+      _runtime!.onMessage('toNumChapter', (dynamic args) {
+        return _jsBridge.handleCallSync('toNumChapter', args);
+      });
+
       // Register JsBridge methods - Chinese Conversion APIs (繁简转换)
       _runtime!.onMessage('t2s', (dynamic args) {
         return _jsBridge.handleCallSync('t2s', args);
@@ -1802,7 +1821,7 @@ class JsEngine {
       });
 
       _runtime!.onMessage('java.getElement', (dynamic args) {
-        return _jsBridge.handleCallSync('java.getElement', args);
+        return jsonEncode(_jsBridge.handleCallSync('java.getElement', args));
       });
 
       // Register JsBridge methods - Source Variable APIs (书源变量)
@@ -2161,7 +2180,7 @@ class JsEngine {
         }
 
         // Elements 兼容包装：在 __wrapJavaList__ 基础上补齐 Jsoup Elements 常用方法
-        function __wrapJsElements__(input) {
+        function __wrapJsElements__(input, tree, prefix) {
           var arr = __wrapJavaList__(input);
           if (arr.__isElementsWrapper) return arr;
 
@@ -2183,7 +2202,8 @@ class JsEngine {
             if (typeof JsElement === 'function' && item instanceof JsElement) continue;
             if (typeof item === 'object' && typeof item.html === 'string') {
               try {
-                arr[i] = new JsElement(item);
+                if (typeof item.path === 'string' && !tree) tree = {};
+                arr[i] = new JsElement(item, tree, prefix);
               } catch (e) {}
             }
           }
@@ -2191,17 +2211,23 @@ class JsEngine {
           Object.defineProperty(arr, 'select', {
             value: function(rule) {
               var merged = [];
+              var seen = new Map();
               for (var i = 0; i < this.length; i++) {
                 var el = this[i];
-                if (!el) continue;
-                if (typeof el.select === 'function') {
-                  var sub = el.select(rule);
-                  if (!sub) continue;
-                  if (typeof sub.toArray === 'function') {
-                    merged = merged.concat(sub.toArray());
-                  } else if (Array.isArray(sub)) {
-                    merged = merged.concat(sub);
+                if (!el || typeof el.select !== 'function') continue;
+                var sub = el.select(rule);
+                for (var j = 0; j < sub.length; j++) {
+                  var match = sub[j];
+                  if (match._tree) {
+                    var paths = seen.get(match._tree);
+                    if (!paths) {
+                      paths = new Set();
+                      seen.set(match._tree, paths);
+                    }
+                    if (paths.has(match._path)) continue;
+                    paths.add(match._path);
                   }
+                  merged.push(match);
                 }
               }
               return __wrapJsElements__(merged);
@@ -2211,14 +2237,14 @@ class JsEngine {
 
           Object.defineProperty(arr, 'text', {
             value: function() {
-              var parts = [];
+              var text = '';
               for (var i = 0; i < this.length; i++) {
                 var el = this[i];
                 if (!el) continue;
-                if (typeof el.text === 'function') parts.push(el.text());
-                else parts.push(String(el));
+                if (text) text += ' ';
+                text += typeof el.text === 'function' ? el.text() : String(el);
               }
-              return parts.join('');
+              return text;
             },
             enumerable: false, configurable: true, writable: true,
           });
@@ -2245,10 +2271,12 @@ class JsEngine {
 
           Object.defineProperty(arr, 'attr', {
             value: function(name) {
-              if (!this.length) return '';
-              var first = (typeof this.get === 'function') ? this.get(0) : this[0];
-              if (!first) return '';
-              if (typeof first.attr === 'function') return first.attr(name);
+              for (var i = 0; i < this.length; i++) {
+                var el = this[i];
+                if (el && typeof el.hasAttr === 'function' && el.hasAttr(name)) {
+                  return el.attr(name);
+                }
+              }
               return '';
             },
             enumerable: false, configurable: true, writable: true,
@@ -2640,7 +2668,7 @@ class JsEngine {
             if (c !== undefined && c !== null) __analyzeContent__ = c;
             if (b !== undefined && b !== null) __analyzeBaseUrl__ = b;
           },
-          getString: function(r) { 
+          getString: function(r, content) {
               var actualRule = r;
               var jsSuffix = null;
               if (typeof r === 'string' && r.indexOf('@js:') > -1) {
@@ -2650,11 +2678,15 @@ class JsEngine {
                      jsSuffix = parts.slice(1).join('@js:');
                   }
               }
-              var analyzeContent = this._resolveAnalyzeContent();
+              var hasContent = content != null && typeof content !== 'boolean';
+              var analyzeContent = hasContent ? content : this._resolveAnalyzeContent();
+              if (hasContent && typeof content.outerHtml === 'function') {
+                analyzeContent = content.outerHtml();
+              }
               var analyzeBaseUrl = this._resolveAnalyzeBaseUrl();
               var result = sendMessage('java.getString', JSON.stringify([actualRule, analyzeContent, analyzeBaseUrl]));
               // 对齐 legado：先查当前 result，失败后回退到 src（常见于 JSONPath+<js> 后缀）
-              if ((result === null || result === '') &&
+              if (!hasContent && (result === null || result === '') &&
                   typeof src !== 'undefined' &&
                   src !== null &&
                   src !== analyzeContent) {
@@ -2675,11 +2707,12 @@ class JsEngine {
                 JSON.stringify([r, this._resolveAnalyzeContent(), this._resolveAnalyzeBaseUrl()]),
               );
           },
-          getElement: function(r) { 
-              var s=sendMessage('java.getElement', JSON.stringify([r, this._resolveAnalyzeContent(), this._resolveAnalyzeBaseUrl()])); 
-              var d=null; try{d=JSON.parse(s)}catch(e){} 
-              if(!d) return null; 
-              return {text:function(){return d.text||''}, html:function(){return d.html||''}, attr:function(k){return (d.attrs&&d.attrs[k])||''}, toString:function(){return d.html||''}}; 
+          getElement: function(r) {
+              var s = sendMessage('java.getElement', JSON.stringify([r, this._resolveAnalyzeContent(), this._resolveAnalyzeBaseUrl()]));
+              if (!s) return null;
+              var value = JSON.parse(s);
+              return typeof r === 'string' && r.trim().charAt(0) === ':'
+                ? value : __wrapJsoupResult__(value);
           },
           // Phase 4: Low Priority Methods
           getUserAgent: function() { return sendMessage('java.getUserAgent', JSON.stringify([])); },
@@ -2783,7 +2816,10 @@ class JsEngine {
               // 获取当前内容（优先 result，其次 src）
               var raw = (typeof result !== 'undefined' && result !== null && result !== undefined) ? result :
                         ((typeof src !== 'undefined' && src !== null && src !== undefined) ? src : '');
-              var content = __unwrapHtml__(raw);
+              var path = rule.trim();
+              var jsonPath = path.indexOf('\$.') === 0 || path.indexOf('\$[') === 0 ||
+                  path.toLowerCase().indexOf('@json:') === 0;
+              var content = jsonPath && typeof raw === 'object' ? JSON.stringify(raw) : __unwrapHtml__(raw);
               if (!content) return __wrapJsElements__([]);
 
               // 调用 Dart 侧解析
@@ -2793,7 +2829,7 @@ class JsEngine {
               var elements = JSON.parse(jsonStr);
               if (!Array.isArray(elements)) return __wrapJsElements__([]);
 
-              return __wrapJsElements__(elements);
+              return jsonPath ? __wrapJavaList__(elements) : __wrapJsElements__(elements);
             } catch (e) {
               return __wrapJsElements__([]);
             }
@@ -2889,11 +2925,13 @@ class JsEngine {
 
         // JsElement 包装类：模拟 Jsoup Element 的 JS 接口
         // 对齐 legado Android 中 Elements[i].text() / .attr() / .select() 等用法
-        function JsElement(data) {
+        function JsElement(data, tree, prefix) {
           this._html = data.html || '';
           this._text = data.text || '';
           this._attrs = data.attrs || {};
           this._tagName = data.tagName || '';
+          this._tree = tree;
+          this._path = (prefix || '') + (data.path || '');
         }
         JsElement.prototype.text = function() {
           return this._text;
@@ -2904,9 +2942,20 @@ class JsEngine {
         JsElement.prototype.outerHtml = function() {
           return this._html;
         };
+        function __jsElementAttrKey__(attrs, name) {
+          if (!name) return null;
+          var key = String(name);
+          var hasOwn = Object.prototype.hasOwnProperty;
+          if (hasOwn.call(attrs, key)) return key;
+          var lowerKey = key.toLowerCase();
+          return lowerKey !== key && hasOwn.call(attrs, lowerKey) ? lowerKey : null;
+        }
+        JsElement.prototype.hasAttr = function(name) {
+          return __jsElementAttrKey__(this._attrs, name) !== null;
+        };
         JsElement.prototype.attr = function(name) {
-          if (!name) return '';
-          return this._attrs[name] || '';
+          var key = __jsElementAttrKey__(this._attrs, name);
+          return key === null ? '' : this._attrs[key];
         };
         JsElement.prototype.tagName = function() {
           return this._tagName;
@@ -2933,11 +2982,12 @@ class JsEngine {
                 tag === 'tbody' || tag === 'thead' || tag === 'tfoot') {
               html = '<table>' + html + '</table>';
             }
-            var jsonStr = sendMessage('getElements', JSON.stringify([html, rule, 'css']));
+            var jsonStr = sendMessage('getElements', JSON.stringify([html, rule, 'element', tag]));
             if (!jsonStr) return __wrapJsElements__([]);
             var elements = JSON.parse(jsonStr);
             if (!Array.isArray(elements)) return __wrapJsElements__([]);
-            return __wrapJsElements__(elements);
+            if (!this._tree) this._tree = {};
+            return __wrapJsElements__(elements, this._tree, this._path);
           } catch (e) {
             return __wrapJsElements__([]);
           }
@@ -3645,6 +3695,21 @@ var getimg = (typeof getimg !== 'undefined' && getimg)
     );
     return declarationPattern.hasMatch(script);
   }
+
+  // Match the rule API without adding enumerable fields to serialized books.
+  static const _bookVariableGetter = r'''
+    if (typeof book === 'object' && book && !book.getVariable) {
+      Object.defineProperty(book, 'getVariable', {configurable: true, value: function(key) {
+        try {
+          var data = typeof this.variable === 'string' ? JSON.parse(this.variable) : this.variable;
+          if (data && Object.prototype.hasOwnProperty.call(data, key) && data[key] != null) {
+            return String(data[key]);
+          }
+        } catch (_) {}
+        return '';
+      }});
+    }
+  ''';
 
   String _buildSafeContextDeclarations(
     Map<String, dynamic> variables,

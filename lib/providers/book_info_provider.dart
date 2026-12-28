@@ -29,6 +29,8 @@ class BookInfoProvider extends ChangeNotifier {
   /// 请求取消管理器
   final CancellationManager _cancellation = CancellationManager();
   CancelToken? _shelfAddToken;
+  ({String origin, String url, CancelToken token, Future<Book?> request})?
+  _pendingDetails;
 
   BookInfoProvider({
     required BookRepository bookRepository,
@@ -145,7 +147,9 @@ class BookInfoProvider extends ChangeNotifier {
       }
 
       if (book.origin != 'local') {
-        _bookSource = await _bookSourceRepository.getBookSourceByUrl(book.origin);
+        _bookSource = await _bookSourceRepository.getBookSourceByUrl(
+          book.origin,
+        );
       }
     } catch (e) {
       _errorMessage = '加载失败: $e';
@@ -185,13 +189,16 @@ class BookInfoProvider extends ChangeNotifier {
       final existingBook = await _bookRepository.getBookByUrl(
         searchBook.bookUrl,
       );
+      if (cancelToken.isCancelled) return;
 
       if (existingBook != null && existingBook.origin == searchBook.origin) {
-        _book = existingBook;
-        _isInBookshelf = true;
-        _bookSource = await _bookSourceRepository.getBookSourceByUrl(
+        final source = await _bookSourceRepository.getBookSourceByUrl(
           existingBook.origin,
         );
+        if (cancelToken.isCancelled) return;
+        _book = existingBook;
+        _isInBookshelf = true;
+        _bookSource = source;
         return;
       }
 
@@ -218,8 +225,10 @@ class BookInfoProvider extends ChangeNotifier {
         'Error loading book info from search result: $e',
       );
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (!cancelToken.isCancelled) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -326,6 +335,7 @@ class BookInfoProvider extends ChangeNotifier {
       }
 
       final source = await _bookSourceRepository.getBookSourceByUrl(originUrl);
+      if (cancelToken.isCancelled) return _emptyFetchResult();
       if (source == null) {
         AppLogger.instance.debug('[BookInfoProvider] 书源不存在: $originUrl，跳过');
         continue;
@@ -342,11 +352,27 @@ class BookInfoProvider extends ChangeNotifier {
               ? candidate.sourceName
               : source.bookSourceName,
         );
-        final bookInfo = await _bookSourceService.getBookInfo(
+        final request = _bookSourceService.getBookInfo(
           source,
           candidate.bookUrl,
           cancelToken: cancelToken,
         );
+        // The add button is usable while search-result enrichment is loading.
+        // Share only this edition's in-flight lookup, never a completed result.
+        _pendingDetails = (
+          origin: originUrl,
+          url: candidate.bookUrl,
+          token: cancelToken,
+          request: request,
+        );
+        final Book? bookInfo;
+        try {
+          bookInfo = await request;
+        } finally {
+          if (identical(_pendingDetails?.request, request)) {
+            _pendingDetails = null;
+          }
+        }
 
         if (bookInfo != null) {
           final book =
@@ -862,12 +888,24 @@ class BookInfoProvider extends ChangeNotifier {
     }
     _shelfAddToken = cancelToken;
     try {
-      final result = await VerifiedShelfService(
-        books: _bookRepository,
-        chapters: chapters,
-        sources: _bookSourceRepository,
-        sourceService: _bookSourceService,
-      ).add(book, cancelToken);
+      final details = _pendingDetails;
+      final result =
+          await VerifiedShelfService(
+            books: _bookRepository,
+            chapters: chapters,
+            sources: _bookSourceRepository,
+            sourceService: _bookSourceService,
+          ).add(
+            book,
+            cancelToken,
+            pendingDetails:
+                details != null &&
+                    !details.token.isCancelled &&
+                    details.origin == book.origin &&
+                    details.url == book.bookUrl
+                ? details.request
+                : null,
+          );
       if (result.book != null &&
           _book?.bookUrl == book.bookUrl &&
           _book?.origin == book.origin &&
@@ -944,7 +982,9 @@ class BookInfoProvider extends ChangeNotifier {
         _isInBookshelf = shelved != null;
         notifyListeners();
       }
-      return shelved != null || ready.origin == 'local' ? ready : _trialBook(ready);
+      return shelved != null || ready.origin == 'local'
+          ? ready
+          : _trialBook(ready);
     } catch (e) {
       if (cancelToken.isCancelled) return null;
       AppLogger.instance.debug('Error preparing book for read: $e');
@@ -963,7 +1003,8 @@ class BookInfoProvider extends ChangeNotifier {
   );
 
   static bool _sameBookIdentity(Book? current, Book expected) =>
-      current?.bookUrl == expected.bookUrl && current?.origin == expected.origin;
+      current?.bookUrl == expected.bookUrl &&
+      current?.origin == expected.origin;
 
   /// 获取显示用的封面URL（优先使用自定义封面）
   String? get displayCoverUrl {
@@ -1257,6 +1298,7 @@ class BookInfoProvider extends ChangeNotifier {
 
   /// 取消所有进行中的请求
   void cancelAllRequests() {
+    _shelfAddToken?.cancel('User cancelled');
     _cancellation.cancelAll(reason: 'User cancelled');
     _isValidatingChapters = false;
     _isLoading = false;
@@ -1268,6 +1310,7 @@ class BookInfoProvider extends ChangeNotifier {
   /// 重置状态
   void reset() {
     // 取消所有进行中的请求
+    _shelfAddToken?.cancel('Provider reset');
     _cancellation.cancelAll(reason: 'Provider reset');
     _isValidatingChapters = false;
     _isFixingMetadata = false;

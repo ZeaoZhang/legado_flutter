@@ -23,7 +23,7 @@ class TocPage extends StatefulWidget {
 
 class _TocPageState extends State<TocPage> {
   late final TocProvider _provider;
-  final ScrollController _scrollController = ScrollController();
+  int _locationRevision = 0;
 
   @override
   void initState() {
@@ -34,7 +34,6 @@ class _TocPageState extends State<TocPage> {
 
   @override
   void dispose() {
-    _scrollController.dispose();
     _provider.dispose();
     super.dispose();
   }
@@ -68,17 +67,12 @@ class _TocPageState extends State<TocPage> {
 
   /// 跳转到当前章节
   void _scrollToCurrentChapter() {
-    final currentIndex = _provider.currentChapterIndex;
-    if (currentIndex == null) return;
-
-    final position = _provider.getChapterPositionInFilteredList(currentIndex);
-    if (position != null && position >= 0) {
-      _scrollController.animateTo(
-        position * 70.0, // 估算每项高度
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeInOut,
-      );
+    final index = _provider.currentChapterIndex;
+    if (index == null || _provider.isLoading) return;
+    if ((_provider.getChapterPositionInFilteredList(index) ?? -1) < 0) {
+      _provider.setFilterType(FilterType.all);
     }
+    setState(() => _locationRevision++);
   }
 
   /// 显示章节操作菜单
@@ -99,7 +93,7 @@ class _TocPageState extends State<TocPage> {
           Padding(
             padding: const EdgeInsets.all(16.0),
             child: Text(
-              chapter.title,
+              chapter.getDisplayTitle(),
               style: Theme.of(context).textTheme.titleMedium,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
@@ -382,12 +376,16 @@ class _TocPageState extends State<TocPage> {
         appBar: AppBar(
           title: Consumer<TocProvider>(
             builder: (context, provider, child) {
-              final count = provider.totalChapterCount;
+              final count = provider.numbering.count;
               return Text('目录 ($count章)');
             },
           ),
           actions: [
-            IconButton(tooltip: '搜索章节', icon: const Icon(Icons.search), onPressed: _openSearch),
+            IconButton(
+              tooltip: '搜索章节',
+              icon: const Icon(Icons.search),
+              onPressed: _openSearch,
+            ),
             IconButton(
               tooltip: '更多目录操作',
               icon: const Icon(Icons.more_vert),
@@ -451,29 +449,53 @@ class _TocPageState extends State<TocPage> {
                     );
                   }
 
+                  // Volume headings, badges and wrapped titles have different
+                  // heights. Build outwards from the actual current row.
+                  final current = provider.currentChapterIndex;
+                  final position = current == null
+                      ? null
+                      : provider.getChapterPositionInFilteredList(current);
+                  final pivot = position == null || position < 0 ? 0 : position;
+                  const center = ValueKey('toc-current-sliver');
+                  Widget row(int index) {
+                    final chapter = chapters[index];
+                    if (chapter.isVolume) {
+                      return ChapterSectionHeader(
+                        title: chapter.getDisplayTitle(),
+                      );
+                    }
+                    return ChapterListItem(
+                      chapter: chapter,
+                      chapterNumber: provider.numbering.numberAt(chapter.index),
+                      isCurrentReading: chapter.index == current,
+                      onTap: () => _openChapter(chapter),
+                      onLongPress: () => _showChapterMenu(chapter),
+                    );
+                  }
+
                   return RefreshIndicator(
                     onRefresh: _refreshChapters,
-                    child: ListView.builder(
-                      controller: _scrollController,
-                      itemCount: chapters.length,
-                      itemBuilder: (context, index) {
-                        final chapter = chapters[index];
-                        final isCurrentReading =
-                            chapter.index == provider.currentChapterIndex;
-
-                        // 如果是卷标题，显示分卷头部
-                        if (chapter.isVolume) {
-                          return ChapterSectionHeader(title: chapter.title);
-                        }
-
-                        // 显示章节列表项
-                        return ChapterListItem(
-                          chapter: chapter,
-                          isCurrentReading: isCurrentReading,
-                          onTap: () => _openChapter(chapter),
-                          onLongPress: () => _showChapterMenu(chapter),
-                        );
-                      },
+                    child: CustomScrollView(
+                      key: ValueKey((
+                        pivot,
+                        provider.sortType,
+                        provider.filterType,
+                        _locationRevision,
+                      )),
+                      center: center,
+                      anchor: pivot == 0 ? 0 : .25,
+                      slivers: [
+                        if (pivot > 0)
+                          SliverList.builder(
+                            itemCount: pivot,
+                            itemBuilder: (_, i) => row(pivot - 1 - i),
+                          ),
+                        SliverList.builder(
+                          key: center,
+                          itemCount: chapters.length - pivot,
+                          itemBuilder: (_, i) => row(pivot + i),
+                        ),
+                      ],
                     ),
                   );
                 },

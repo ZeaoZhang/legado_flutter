@@ -11,6 +11,28 @@ class ChapterRepository extends BaseRepository {
   ChapterRepository({super.databaseService});
   static const String tableName = 'book_chapters';
 
+  /// Media routing needs only the current chapter's links. Retain the old
+  /// list-position semantics for imported TOCs with non-contiguous indices.
+  Future<List<String>> getChapterMediaUrls(String bookUrl, int position) async {
+    Future<List<Map<String, dynamic>>> at(int offset) => query(
+      tableName,
+      columns: const ['resource_url', 'url'],
+      where: 'book_url = ?',
+      whereArgs: [bookUrl],
+      orderBy: 'index_num ASC',
+      limit: 1,
+      offset: offset,
+    );
+    var rows = await at(position < 0 ? 0 : position);
+    if (rows.isEmpty && position > 0) rows = await at(0);
+    if (rows.isEmpty) return const [];
+    final row = rows.first;
+    return [
+      for (final url in [row['resource_url'], row['url']])
+        if (url is String && url.isNotEmpty) url,
+    ];
+  }
+
   /// 获取书籍的所有章节
   Future<List<BookChapter>> getChaptersByBookUrl(
     String bookUrl, {
@@ -203,7 +225,7 @@ class ChapterRepository extends BaseRepository {
           (savedTitle != null && oldAtIndex?.title != savedTitle
               ? oldChapters
                     .where((chapter) => chapter.title == savedTitle)
-                    .firstOrNull
+                    .singleOrNull
               : oldAtIndex);
       final title = activeChapter?.title ?? savedTitle ?? oldChapter?.title;
       final readingOrder = reverse ? chapters.reversed.toList() : chapters;
@@ -222,16 +244,36 @@ class ChapterRepository extends BaseRepository {
           oldTime > 0 ||
           oldPos > 0 ||
           oldIndex != 0;
-      final index = !hasProgress
-          ? 0
-          : sameAtIndex
-          ? activeIndex
-          : matchChapter(
-              title,
-              readingOrder,
-              reversed: reverse,
-              oldIndex: activeIndex,
-            ).index;
+      var index = hasProgress ? activeIndex : 0;
+      if (hasProgress && !sameAtIndex) {
+        // Prefer the same resource after insertions, before falling back to
+        // title matching. Never commit an ambiguous guess over saved progress.
+        final relocated = oldChapter == null
+            ? -1
+            : readingOrder.indexWhere(sameChapter);
+        if (relocated >= 0 &&
+            readingOrder.indexWhere(sameChapter, relocated + 1) < 0) {
+          index = relocated;
+        } else {
+          final previousIndex = reverse
+              ? oldChapters.length - 1 - activeIndex
+              : activeIndex;
+          final match = matchChapter(
+            title,
+            readingOrder,
+            reversed: reverse,
+            oldIndex: activeIndex,
+            oldVolume:
+                previousIndex >= 0 &&
+                    previousIndex < oldChapters.length &&
+                    oldChapters[previousIndex].title == title
+                ? chapterVolumeAt(oldChapters, previousIndex)
+                : null,
+          );
+          if (match.ambiguous) throw StateError('章节位置不明确，已保留原目录和阅读进度');
+          index = match.index;
+        }
+      }
       final current = readingOrder[index];
       final latest = resolveLatestChapterTitle(
         chapters,

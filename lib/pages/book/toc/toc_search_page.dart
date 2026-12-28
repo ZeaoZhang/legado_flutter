@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/book_chapter.dart';
 import 'package:legado_ios/providers/toc_provider.dart';
+import 'package:legado_ios/utils/chapter_position.dart';
 
 /// 目录搜索页面
 /// 提供章节搜索功能，支持关键词高亮显示
@@ -66,7 +67,7 @@ class _TocSearchPageState extends State<TocSearchPage> {
             controller: _searchController,
             focusNode: _focusNode,
             decoration: InputDecoration(
-              hintText: '搜索章节...',
+              hintText: '章名或章号',
               border: InputBorder.none,
               suffixIcon: _searchController.text.isNotEmpty
                   ? IconButton(
@@ -127,6 +128,7 @@ class _TocSearchPageState extends State<TocSearchPage> {
 
                 return _SearchResultItem(
                   chapter: chapter,
+                  chapterNumber: provider.numbering.numberAt(chapter.index),
                   keyword: keyword,
                   isCurrentReading: isCurrentReading,
                   onTap: () => _openChapter(chapter),
@@ -144,12 +146,14 @@ class _TocSearchPageState extends State<TocSearchPage> {
 /// 显示章节信息，并高亮关键词
 class _SearchResultItem extends StatelessWidget {
   final BookChapter chapter;
+  final int chapterNumber;
   final String keyword;
   final bool isCurrentReading;
   final VoidCallback onTap;
 
   const _SearchResultItem({
     required this.chapter,
+    required this.chapterNumber,
     required this.keyword,
     required this.isCurrentReading,
     required this.onTap,
@@ -205,6 +209,7 @@ class _SearchResultItem extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
+    final title = chapter.getDisplayTitle();
     // 当前阅读章节的背景色
     final backgroundColor = isCurrentReading
         ? colorScheme.primaryContainer.withValues(alpha: 0.3)
@@ -250,21 +255,23 @@ class _SearchResultItem extends StatelessWidget {
                               : FontWeight.normal,
                         ),
                         children: _highlightKeyword(
-                          chapter.title,
+                          title,
                           keyword,
                           highlightColor,
                         ),
                       ),
                     ),
 
-                    // 章节序号
-                    const SizedBox(height: 4),
-                    Text(
-                      '第${chapter.index + 1}章',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                    if (!chapter.isVolume &&
+                        chapterNumberFromTitle(title) == null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        '第$chapterNumber章',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),

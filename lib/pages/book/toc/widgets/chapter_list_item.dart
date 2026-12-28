@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:legado_ios/models/book_chapter.dart';
 import 'package:legado_ios/providers/settings_provider.dart';
+import 'package:legado_ios/utils/chapter_position.dart';
 import 'package:legado_ios/utils/date_utils.dart' as app_date_utils;
 
 /// 章节列表项
 /// 显示章节标题、缓存状态、VIP标识等信息
 class ChapterListItem extends StatelessWidget {
   final BookChapter chapter;
+  final int? chapterNumber;
   final bool isCurrentReading;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
@@ -15,6 +17,7 @@ class ChapterListItem extends StatelessWidget {
   const ChapterListItem({
     super.key,
     required this.chapter,
+    this.chapterNumber,
     required this.isCurrentReading,
     required this.onTap,
     required this.onLongPress,
@@ -24,8 +27,11 @@ class ChapterListItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final settings = context.watch<SettingsProvider>();
-    final chineseConverterType = settings.general.chineseConverterType;
+    final converterType = context.select<SettingsProvider, int>(
+      (settings) => settings.general.chineseConverterType,
+    );
+    final title = chapter.getDisplayTitle(chineseConverterType: converterType);
+    final subtitle = _buildSubtitle(context, title);
 
     // 当前阅读章节的背景色
     final backgroundColor = isCurrentReading
@@ -52,9 +58,7 @@ class ChapterListItem extends StatelessWidget {
                   children: [
                     // 章节标题
                     Text(
-                      chapter.getDisplayTitle(
-                        chineseConverterType: chineseConverterType,
-                      ),
+                      title,
                       style: theme.textTheme.bodyLarge?.copyWith(
                         fontWeight: isCurrentReading
                             ? FontWeight.w700
@@ -69,8 +73,10 @@ class ChapterListItem extends StatelessWidget {
                     ],
 
                     // 章节副信息（章节序号、字数、时间等）
-                    const SizedBox(height: 4),
-                    _buildSubtitle(context),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 4),
+                      subtitle,
+                    ],
                     if (isCurrentReading)
                       Text('当前阅读', style: theme.textTheme.labelSmall),
                   ],
@@ -105,12 +111,14 @@ class ChapterListItem extends StatelessWidget {
   }
 
   /// 构建副标题信息
-  Widget _buildSubtitle(BuildContext context) {
+  Widget? _buildSubtitle(BuildContext context, String title) {
     final theme = Theme.of(context);
     final List<String> infoParts = [];
 
     // 章节序号
-    infoParts.add('第${chapter.index + 1}章');
+    if (chapterNumberFromTitle(title) == null) {
+      infoParts.add('第${chapterNumber ?? chapter.index + 1}章');
+    }
 
     // 字数
     if (chapter.wordCount != null && chapter.wordCount!.isNotEmpty) {
@@ -125,6 +133,7 @@ class ChapterListItem extends StatelessWidget {
       infoParts.add(timeStr);
     }
 
+    if (infoParts.isEmpty) return null;
     return Text(
       infoParts.join(' · '),
       style: theme.textTheme.bodySmall?.copyWith(

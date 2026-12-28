@@ -8,12 +8,22 @@ import 'package:legado_ios/pages/bookshelf/bookshelf_main_page.dart';
 import 'package:legado_ios/providers/book_group_provider.dart';
 import 'package:legado_ios/providers/bookshelf_provider.dart';
 import 'package:legado_ios/services/database/database_service.dart';
+import 'package:legado_ios/utils/book_reading_label.dart';
 import 'package:legado_ios/utils/routes/route_constants.dart';
 import 'package:legado_ios/widgets/common/book_cover_card.dart';
 import 'package:provider/provider.dart';
 
 void main() {
   final lastRead = DateTime(2026, 5, 7, 18, 30).millisecondsSinceEpoch;
+
+  test('书架简短进度优先使用书源给出的章号，忽略分卷占位', () {
+    final book = Book(
+      bookUrl: 'https://example.org/novel',
+      durChapterIndex: 3,
+      durChapterTitle: '第三章 雨夜',
+    );
+    expect(book.readingPositionLabel(compact: true), '读至第3章');
+  });
 
   testWidgets('书架直接打开书籍并恢复保存的位置', (tester) async {
     final recent = Book(

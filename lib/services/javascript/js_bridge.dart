@@ -29,6 +29,7 @@ import 'package:legado_ios/services/web/webview_factory.dart';
 import 'package:legado_ios/services/web/webview_service.dart';
 import 'package:legado_ios/utils/logger.dart';
 import 'package:legado_ios/utils/chinese_converter.dart';
+import 'package:legado_ios/utils/chapter_position.dart';
 import 'package:legado_ios/utils/lenient_json_decoder.dart';
 import 'package:uuid/uuid.dart';
 
@@ -476,13 +477,177 @@ class JsBridge {
     }
   }
 
+  // Child-index paths identify the same node when selected from overlapping
+  // roots, without confusing distinct siblings with identical markup.
+  List<Map<String, dynamic>> _elementsData(
+    Iterable<dom.Element> elements, {
+    dom.Element? root,
+  }) {
+    final paths = <dom.Node, String>{};
+    final indexedParents = <dom.Node>{};
+    if (root != null) paths[root] = '';
+    var treeCount = 0;
+
+    String pathOf(dom.Node node) {
+      final parent = node.parentNode;
+      if (parent == null) return paths[node] = '${treeCount++}';
+      if (indexedParents.add(parent)) {
+        final prefix = paths[parent] ?? pathOf(parent);
+        final children = parent.children;
+        for (var i = 0; i < children.length; i++) {
+          final child = children[i];
+          if (!identical(child, root)) paths[child] = '$prefix/$i';
+        }
+      }
+      return paths[node]!;
+    }
+
+    return [
+      for (final element in elements)
+        {..._elementData(element), 'path': paths[element] ?? pathOf(element)},
+    ];
+  }
+
+  static final _jsoupWhitespace = RegExp(r'[\t\n\f\r \u00a0]+');
+
+  String _jsoupText(dom.Element element) {
+    // jsoup 1.16.2 block tags plus br (a text boundary, despite being inline).
+    const blockTags = {
+      'html',
+      'head',
+      'body',
+      'frameset',
+      'noscript',
+      'meta',
+      'link',
+      'title',
+      'frame',
+      'noframes',
+      'section',
+      'nav',
+      'aside',
+      'hgroup',
+      'header',
+      'footer',
+      'p',
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      'h5',
+      'h6',
+      'ul',
+      'ol',
+      'pre',
+      'div',
+      'blockquote',
+      'hr',
+      'address',
+      'figure',
+      'figcaption',
+      'form',
+      'fieldset',
+      'ins',
+      'del',
+      'dl',
+      'dt',
+      'dd',
+      'li',
+      'table',
+      'caption',
+      'thead',
+      'tfoot',
+      'tbody',
+      'colgroup',
+      'col',
+      'tr',
+      'th',
+      'td',
+      'video',
+      'audio',
+      'canvas',
+      'details',
+      'menu',
+      'plaintext',
+      'template',
+      'article',
+      'main',
+      'svg',
+      'math',
+      'center',
+      'dir',
+      'applet',
+      'marquee',
+      'listing',
+      'br',
+    };
+    final text = StringBuffer();
+    var needsSpace = false;
+
+    void append(dom.Node node, bool preserveWhitespace) {
+      if (node is dom.Text) {
+        final value = node.text;
+        if (preserveWhitespace) {
+          if (needsSpace && value.isNotEmpty) text.write(' ');
+          text.write(value);
+          needsSpace = false;
+        } else {
+          var start = 0;
+          for (final match in _jsoupWhitespace.allMatches(value)) {
+            if (start < match.start) {
+              if (needsSpace) text.write(' ');
+              text.write(value.substring(start, match.start));
+            }
+            needsSpace = text.isNotEmpty;
+            start = match.end;
+          }
+          if (start < value.length) {
+            if (needsSpace) text.write(' ');
+            text.write(value.substring(start));
+            needsSpace = false;
+          }
+        }
+      } else if (node is dom.Element) {
+        final tag = node.localName;
+        if (tag == 'script' || tag == 'style') return;
+        final block = blockTags.contains(tag);
+        if (block && text.isNotEmpty) needsSpace = true;
+        final preserve =
+            preserveWhitespace ||
+            tag == 'pre' ||
+            tag == 'textarea' ||
+            tag == 'title' ||
+            tag == 'plaintext';
+        for (final child in node.nodes) {
+          append(child, preserve);
+        }
+        if (block && text.isNotEmpty) needsSpace = true;
+      }
+    }
+
+    append(element, false);
+    return text.toString().trim();
+  }
+
+  Map<String, dynamic> _elementData(dom.Element element) => {
+    'html': element.outerHtml,
+    'text': _jsoupText(element),
+    'tagName': element.localName ?? '',
+    'attrs': element.attributes.map(
+      (key, value) => MapEntry(key.toString(), value),
+    ),
+  };
+
   /// 处理 java.getElement 同步调用
   dynamic _handleGetElementSync(dynamic args) {
     if (args is! List || args.isEmpty) return null;
     try {
       final rule = args[0]?.toString() ?? '';
+      if (rule.isEmpty) return null;
       var content = args.length > 1 ? args[1] : null;
+      if (content == null) return null;
       final baseUrl = args.length > 2 ? args[2]?.toString() : null;
+      final legacyRegex = rule.trimLeft().startsWith(':');
 
       if (content is String &&
           (content.contains('<') || !content.trim().startsWith('{'))) {
@@ -491,33 +656,17 @@ class JsBridge {
         } catch (_) {}
       }
 
-      final result = rule.trimLeft().startsWith(':')
-          ? _ruleAnalyzer.analyzeLegacyAllInOneSync(
-              rule,
-              content,
-              baseUrl: baseUrl,
-            )
-          : _ruleAnalyzer.analyzeSync(rule, content, baseUrl: baseUrl);
-
-      if (rule.trimLeft().startsWith(':')) return result;
-      dynamic element;
-      if (result is List) {
-        if (result.isNotEmpty) element = result.first;
-      } else if (result != null) {
-        element = result;
+      if (legacyRegex) {
+        return _ruleAnalyzer.analyzeLegacyAllInOneSync(rule, content);
       }
 
-      if (element is dom.Element) {
-        // Convert to JS-compatible map
-        return {
-          'html': element.outerHtml,
-          'text': element.text,
-          'tagName': element.localName ?? '',
-          'attrs': element.attributes.map(
-            (k, v) => MapEntry(k.toString(), v.toString()),
-          ),
-        };
+      // Android's HTML branch returns Jsoup Elements even for zero or one hit.
+      final result = _ruleAnalyzer.analyzeSync(rule, content, baseUrl: baseUrl);
+      if (result is List && result.every((element) => element is dom.Element)) {
+        return _elementsData(result.cast<dom.Element>());
       }
+      if (result is dom.Element) return _elementsData([result]);
+      if (result == null && content is dom.Element) return const [];
       return null;
     } catch (e) {
       return null;
@@ -994,13 +1143,25 @@ class JsBridge {
     }
   }
 
+  // Keep JSON objects intact. Going through HTML parsing first strips fields
+  // containing markup, and would turn the selected rows into DOM nodes.
+  String? _jsonElements(String rule, String content) {
+    if (!rule.startsWith(r'$.') &&
+        !rule.startsWith(r'$[') &&
+        !rule.toLowerCase().startsWith('@json:')) {
+      return null;
+    }
+    final rows = _ruleAnalyzer.analyzeSync(rule, content);
+    if (rows == null) return '[]';
+    return jsonEncode(rows is List ? rows : [rows]);
+  }
+
   /// 同步版 getElements（供 JS 侧 sendMessage 同步取值）
   ///
   /// 说明：
   /// - 在部分运行时（尤其是 JavaScriptCore）中，Dart async handler 会让 JS 侧拿到 Promise/undefined，
   ///   导致 `JSON.parse(sendMessage(...))` 失败；
-  /// - 该同步实现目前聚焦支持“CSS 选择器”场景，用于 Jsoup.parse/select 与 Element.select 等常见用法。
-  /// - 若传入 @xpath:/@json: 等规则，暂返回空数组（后续可按需扩展）。
+  /// - Jsoup.select 只解析 CSS。java.getElements 还支持 JSONPath 和阅读规则。
   String _handleGetElementsSync(dynamic args) {
     if (args is! List || args.length < 2) {
       return '[]';
@@ -1014,14 +1175,45 @@ class JsBridge {
     }
 
     try {
+      final trimmedRule = rule.trim();
+      final lowerRule = trimmedRule.toLowerCase();
+      final cssRule = lowerRule.startsWith('@css:')
+          ? trimmedRule.substring(5).trim()
+          : trimmedRule;
+      final mode = args.length > 2 ? args[2] : null;
+      final cssOnly = mode == 'css' || mode == 'element';
+      if (!cssOnly) {
+        final rows = _jsonElements(trimmedRule, content);
+        if (rows != null) return rows;
+      }
       final document = html_parser.parse(content);
       final body = document.body;
       if (body == null) return '[]';
 
-      final trimmedRule = rule.trim();
-      final lowerRule = trimmedRule.toLowerCase();
+      if (mode == 'element') {
+        final tag = args[3];
+        final root = tag == 'body'
+            ? body
+            : tag == 'html'
+            ? document.documentElement
+            : document.querySelector(tag as String);
+        final parent = root?.parentNode;
+        if (root == null || parent == null) return '[]';
 
-      final cssOnly = args.length > 2 && args[2] == 'css';
+        bool withinRoot(dom.Element element) {
+          for (dom.Node? node = element; node != null; node = node.parentNode) {
+            if (identical(node, root)) return true;
+          }
+          return false;
+        }
+
+        final matches = _ruleAnalyzer.querySelectorAllWithJsoupExtensions(
+          parent,
+          cssRule,
+        );
+        return jsonEncode(_elementsData(matches.where(withinRoot), root: root));
+      }
+
       if (!cssOnly && trimmedRule.startsWith(':')) {
         final regexElements = _ruleAnalyzer.analyzeLegacyAllInOneSync(
           trimmedRule,
@@ -1031,18 +1223,15 @@ class JsBridge {
         return jsonEncode(regexElements ?? []);
       }
 
-      // 暂不支持 XPath/JSONPath 的同步解析（避免引入大量同步重写）
-      if (lowerRule.startsWith('@xpath:') ||
-          lowerRule.startsWith('@json:') ||
-          lowerRule.startsWith('\$.') ||
-          lowerRule.startsWith('\$[')) {
+      if (lowerRule.startsWith('@xpath:')) {
         return '[]';
       }
 
       // java.getElements 使用 Legado 规则；Jsoup.select 仍按原生 CSS 查询。
       final Iterable<dom.Element> elements;
       if (!cssOnly &&
-          (trimmedRule.startsWith('id.') ||
+          (trimmedRule.startsWith('@@') ||
+              trimmedRule.startsWith('id.') ||
               trimmedRule.startsWith('class.') ||
               trimmedRule.startsWith('tag.'))) {
         final nodes = _ruleAnalyzer.analyzeSync(trimmedRule, body);
@@ -1054,31 +1243,13 @@ class JsBridge {
           return '[]';
         }
       } else {
-        final cssRule = lowerRule.startsWith('@css:')
-            ? trimmedRule.substring(5).trim()
-            : trimmedRule;
         elements = _ruleAnalyzer.querySelectorAllWithJsoupExtensions(
-          body,
+          cssOnly ? document : body,
           cssRule,
         );
       }
 
-      final result = elements
-          .map(
-            (element) => {
-              'html': element.outerHtml,
-              'text': element.text,
-              'tagName': element.localName ?? '',
-              'attrs': Map.fromEntries(
-                element.attributes.entries.map(
-                  (e) => MapEntry(e.key.toString(), e.value),
-                ),
-              ),
-            },
-          )
-          .toList();
-
-      return jsonEncode(result);
+      return jsonEncode(_elementsData(elements));
     } catch (e) {
       if (kDebugMode) {
         AppLogger.instance.error('[JsBridge] getElementsSync error: $e');
@@ -2180,39 +2351,8 @@ class JsBridge {
     final chapterName = args[0]?.toString() ?? '';
     if (chapterName.isEmpty) return '0';
 
-    // 1. 优先提取阿拉伯数字
-    final arabicMatch = RegExp(r'\d+').firstMatch(chapterName);
-    if (arabicMatch != null) {
-      return arabicMatch.group(0)!;
-    }
-
-    // 2. 提取中文数字（简化实现）
-    // 支持：一、二、三...九、十、百、千
-    final chineseMap = {
-      '零': 0,
-      '一': 1,
-      '二': 2,
-      '三': 3,
-      '四': 4,
-      '五': 5,
-      '六': 6,
-      '七': 7,
-      '八': 8,
-      '九': 9,
-      '十': 10,
-      '百': 100,
-      '千': 1000,
-      '万': 10000,
-    };
-
-    // 简单匹配：如果包含中文数字，返回对应值
-    for (var entry in chineseMap.entries) {
-      if (chapterName.contains(entry.key)) {
-        return entry.value.toString();
-      }
-    }
-
-    return '0';
+    return (chapterNumberFromTitle(chapterName, allowUnmarked: true) ?? 0)
+        .toString();
   }
 
   /// 获取 Android 设备 ID（对齐 legado Android JsExtensions.androidId）
@@ -3482,6 +3622,8 @@ class JsBridge {
     }
 
     try {
+      final rows = _jsonElements(rule.trim(), content);
+      if (rows != null) return rows;
       // 解析 HTML 内容
       final document = html_parser.parse(content);
       final body = document.body;
@@ -3502,21 +3644,7 @@ class JsBridge {
       final analyzer = AnalyzeByJSoup(body);
       final elements = await analyzer.getElements(rule);
 
-      // 将元素转换为 JS 可用的 JSON 格式
-      final result = elements.map((element) {
-        return {
-          'html': element.outerHtml,
-          'text': element.text,
-          'tagName': element.localName ?? '',
-          'attrs': Map.fromEntries(
-            element.attributes.entries.map(
-              (e) => MapEntry(e.key.toString(), e.value),
-            ),
-          ),
-        };
-      }).toList();
-
-      return jsonEncode(result);
+      return jsonEncode(elements.map(_elementData).toList());
     } catch (e) {
       if (kDebugMode) {
         AppLogger.instance.error('[JsBridge] getElements error: $e');

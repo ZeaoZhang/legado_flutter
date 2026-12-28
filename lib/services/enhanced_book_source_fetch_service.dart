@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:legado_ios/models/book_source.dart';
 import 'package:legado_ios/apis/network/network_str_response.dart';
-import 'package:legado_ios/apis/network/http_client.dart';
+import 'package:legado_ios/apis/network/request_cancellation.dart';
 import 'package:legado_ios/apis/network/ultimate_book_source_client.dart';
 import 'package:legado_ios/apis/source/book_source_request_context.dart';
 import 'package:legado_ios/services/book_source_fetch_service.dart';
@@ -39,7 +39,9 @@ class EnhancedBookSourceFetchService {
     if (_initializingFuture != null) return _initializingFuture!;
     final initFuture = _performInitialize();
     _initializingFuture = initFuture;
-    initFuture.whenComplete(() { _initializingFuture = null; });
+    initFuture.whenComplete(() {
+      _initializingFuture = null;
+    });
     return initFuture;
   }
 
@@ -67,10 +69,12 @@ class EnhancedBookSourceFetchService {
     CancelToken? cancelToken,
     BookSourceRequestContext? requestContext,
   }) async {
+    final token = requestContext?.cancelToken ?? cancelToken;
     // 确保已初始化
     if (!_initialized) {
       await initialize();
     }
+    if (token?.cancelError case final cancelled?) throw cancelled;
 
     // 1. 检查书源健康度（使用 bookSourceUrl 作为唯一标识）
     final sourceId = source.bookSourceUrl;
@@ -106,10 +110,11 @@ class EnhancedBookSourceFetchService {
         isExplore: isExplore,
         enableCookieJar: enableCookieJar,
         timeout: timeout,
-        cancelToken: cancelToken,
+        cancelToken: token,
         requestContext: requestContext,
       );
 
+      if (token?.cancelError case final cancelled?) throw cancelled;
       statusCode = response.statusCode;
 
       // 3. 记录成功
@@ -134,7 +139,7 @@ class EnhancedBookSourceFetchService {
 
       return response;
     } catch (e) {
-      if (HttpClient.shouldSuppressErrorLogForTesting(e)) {
+      if (isExpectedRequestCancellation(token?.cancelError ?? e)) {
         rethrow;
       }
 
@@ -142,7 +147,8 @@ class EnhancedBookSourceFetchService {
       if (e.toString().contains('cloudflare') ||
           e.toString().contains('Cloudflare')) {
         errorType = 'cloudflare';
-      } else if (e.toString().contains('timeout') ||
+      } else if (isDeadlineCancellation(e) ||
+          e.toString().contains('timeout') ||
           e.toString().contains('Timeout')) {
         errorType = 'timeout';
       } else if (e.toString().contains('network') ||

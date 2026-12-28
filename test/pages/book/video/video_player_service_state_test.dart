@@ -1,17 +1,59 @@
+import 'dart:io' as io;
+
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_ios/apis/network/http_client.dart';
+import 'package:legado_ios/models/book.dart';
+import 'package:legado_ios/models/book_chapter.dart';
+import 'package:legado_ios/models/book_source.dart';
 import 'package:legado_ios/pages/book/video/video_play_state.dart';
 import 'package:legado_ios/pages/book/video/video_player_service.dart';
 
+class _Loopback extends io.HttpOverrides {}
+
 void main() {
+  test('video chapter page sends captured option text literally', () async {
+    final server = await io.HttpServer.bind(io.InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final base = 'http://127.0.0.1:${server.port}';
+    final labels = <String?>[];
+    server.listen((request) async {
+      labels.add(request.headers.value('x-title'));
+      request.response.write('<p>No video available</p>');
+      await request.response.close();
+    });
+    await io.HttpOverrides.runWithHttpOverrides(() async {
+      final service = VideoPlayerService(httpClient: HttpClient(dio: Dio()));
+      addTearDown(service.dispose);
+      final book = Book(bookUrl: '$base/book', origin: base, name: 'Video');
+      final source = BookSource(
+        bookSourceUrl: base,
+        bookSourceName: 'Fixture',
+        enabledCookieJar: false,
+        ruleToc: TocRule(
+          chapterList: '-+:links',
+          chapterUrl: r'$1,{"headers":{"X-Title":"$2"}}',
+        ),
+      );
+      final chapter = BookChapter(
+        bookUrl: book.bookUrl,
+        index: 0,
+        title: 'Video',
+        url: '$base/chapter,{"headers":{"X-Title":"@js:0"}}',
+      );
+      await expectLater(
+        service.loadAndPlay(book, chapter, source),
+        throwsA(predicate((e) => e.toString().contains('未解析到可播放视频链接'))),
+      );
+    }, _Loopback());
+    expect(labels, ['@js:0']);
+  }, tags: ['js']);
+
   group('VideoPlayerService state management', () {
     late VideoPlayerService service;
 
     setUp(() {
-      service = VideoPlayerService(
-        httpClient: HttpClient(dio: Dio()),
-      );
+      service = VideoPlayerService(httpClient: HttpClient(dio: Dio()));
     });
 
     tearDown(() {
@@ -86,7 +128,10 @@ void main() {
 
     test('setPlayMode and togglePlayMode do not throw after dispose', () {
       service.dispose();
-      expect(() => service.setPlayMode(VideoPlayMode.singleLoop), returnsNormally);
+      expect(
+        () => service.setPlayMode(VideoPlayMode.singleLoop),
+        returnsNormally,
+      );
       expect(() => service.togglePlayMode(), returnsNormally);
     });
 
@@ -103,56 +148,78 @@ void main() {
       final events = <void>[];
       service.completedStream.listen(events.add);
 
-      service.emulateControllerUpdate(const Duration(seconds: 5), Duration.zero);
+      service.emulateControllerUpdate(
+        const Duration(seconds: 5),
+        Duration.zero,
+      );
       await Future.delayed(Duration.zero);
-      expect(events.length, 0,
-          reason: 'Zero duration must produce no events');
+      expect(events.length, 0, reason: 'Zero duration must produce no events');
     });
 
     test('duplicate terminal updates produce exactly one event', () async {
       final events = <void>[];
       service.completedStream.listen(events.add);
 
-      service.emulateControllerUpdate(const Duration(seconds: 3), const Duration(seconds: 3));
+      service.emulateControllerUpdate(
+        const Duration(seconds: 3),
+        const Duration(seconds: 3),
+      );
       await Future.delayed(Duration.zero);
-      expect(events.length, 1,
-          reason: 'First completion emits one event');
+      expect(events.length, 1, reason: 'First completion emits one event');
 
-      service.emulateControllerUpdate(const Duration(seconds: 3), const Duration(seconds: 3));
+      service.emulateControllerUpdate(
+        const Duration(seconds: 3),
+        const Duration(seconds: 3),
+      );
       await Future.delayed(Duration.zero);
-      expect(events.length, 1,
-          reason: 'Guard prevents duplicate emission');
+      expect(events.length, 1, reason: 'Guard prevents duplicate emission');
 
-      service.emulateControllerUpdate(const Duration(seconds: 5), const Duration(seconds: 3));
+      service.emulateControllerUpdate(
+        const Duration(seconds: 5),
+        const Duration(seconds: 3),
+      );
       await Future.delayed(Duration.zero);
-      expect(events.length, 1,
-          reason: 'Position > duration still guarded');
+      expect(events.length, 1, reason: 'Position > duration still guarded');
     });
 
-    test('re-arm via shared seekTo helper enables second completion event', () async {
-      final events = <void>[];
-      service.completedStream.listen(events.add);
+    test(
+      're-arm via shared seekTo helper enables second completion event',
+      () async {
+        final events = <void>[];
+        service.completedStream.listen(events.add);
 
-      service.emulateControllerUpdate(const Duration(seconds: 3), const Duration(seconds: 3));
-      await Future.delayed(Duration.zero);
-      expect(events.length, 1, reason: 'First video completed');
+        service.emulateControllerUpdate(
+          const Duration(seconds: 3),
+          const Duration(seconds: 3),
+        );
+        await Future.delayed(Duration.zero);
+        expect(events.length, 1, reason: 'First video completed');
 
-      // Re-arm via the same production helper used by seekTo
-      service.resetCompletionForSeekToTest(const Duration(seconds: 1), const Duration(seconds: 3));
+        // Re-arm via the same production helper used by seekTo
+        service.resetCompletionForSeekToTest(
+          const Duration(seconds: 1),
+          const Duration(seconds: 3),
+        );
 
-      service.emulateControllerUpdate(const Duration(seconds: 3), const Duration(seconds: 3));
-      await Future.delayed(Duration.zero);
-      expect(events.length, 2, reason: 'Second completion after re-arm');
-    });
+        service.emulateControllerUpdate(
+          const Duration(seconds: 3),
+          const Duration(seconds: 3),
+        );
+        await Future.delayed(Duration.zero);
+        expect(events.length, 2, reason: 'Second completion after re-arm');
+      },
+    );
 
     test('disposed service produces zero completion events', () async {
       service.dispose();
       final events = <void>[];
       service.completedStream.listen(events.add);
-      service.emulateControllerUpdate(const Duration(seconds: 3), const Duration(seconds: 3));
+      service.emulateControllerUpdate(
+        const Duration(seconds: 3),
+        const Duration(seconds: 3),
+      );
       await Future.delayed(Duration.zero);
-      expect(events.length, 0,
-          reason: 'No events after disposal');
+      expect(events.length, 0, reason: 'No events after disposal');
     });
 
     test('playMode getter reflects initial and updated state', () {
@@ -174,6 +241,5 @@ void main() {
       service.togglePlayMode();
       expect(service.playMode, VideoPlayMode.listLoop);
     });
-
   });
 }

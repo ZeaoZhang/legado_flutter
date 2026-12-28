@@ -68,6 +68,14 @@ class AnalyzeUrl {
   /// 当提供时，变量读写将通过 requestContext 进行，实现并发隔离
   final BookSourceRequestContext? requestContext;
 
+  /// Captured request options must not be scanned as part of the URL script.
+  static final _captureList = RegExp(r'^-?\+?:');
+  static final _captureBinding = RegExp(r'__tocGroup(?:Url)?\d+');
+
+  static bool usesCaptureUrls(BookSource? source) =>
+      _captureList.hasMatch(source?.ruleToc?.chapterList?.trim() ?? '');
+  final bool hasSeparateRequestOptions;
+
   // 静态正则表达式缓存 (避免重复编译)
   static final RegExp _wordOnlyPattern = RegExp(r'^\w+$');
   static final RegExp _trailingCommaInObjectPattern = RegExp(r',\s*}');
@@ -89,7 +97,13 @@ class AnalyzeUrl {
     CookieRepository? cookieRepository,
     http.Client? httpClient,
     this.requestContext,
-  }) : variables = variables ?? {},
+    bool? hasSeparateRequestOptions,
+  }) : hasSeparateRequestOptions =
+           hasSeparateRequestOptions ??
+           (chapter != null &&
+               originalUrl == chapter.url &&
+               usesCaptureUrls(bookSource)),
+       variables = variables ?? {},
        _cookieRepository = cookieRepository ?? CookieRepository(),
        _httpClient = httpClient ?? http.Client() {
     // 优先从 requestContext 加载变量，否则从 BookSource 加载
@@ -282,8 +296,12 @@ class AnalyzeUrl {
       },
     );
 
+    var (url, separateOptions) = hasSeparateRequestOptions
+        ? splitRawRequestOptions(originalUrl)
+        : (originalUrl, null);
+
     // 预取必要的 cookies 并检测是否需要登录
-    final prefetchResult = await _prefetchRequiredCookies();
+    final prefetchResult = await _prefetchRequiredCookies(url);
     if (prefetchResult.needsLogin) {
       // 抛出需要登录异常，携带完整上下文信息
       throw NeedsLoginException(
@@ -297,13 +315,12 @@ class AnalyzeUrl {
       );
     }
 
-    String url = originalUrl;
-
     // -1. 解码 URL 中的 HTML 实体
     // 从 HTML 属性（如 href）提取的 URL 可能包含 HTML 实体编码
     // 例如: &amp; -> &, &lt; -> <, &gt; -> >
     // 这是必要的，因为 Dart 的 html 库不会自动解码属性值中的实体
-    url = _decodeHtmlEntities(url);
+    // Captures have already been decoded before escaping rule delimiters.
+    if (!hasSeparateRequestOptions) url = decodeHtmlEntities(url);
 
     // 0. 检测URL中的WebView标记
     // 支持Android端的标记格式: @webView 或 <webView>
@@ -346,10 +363,11 @@ class AnalyzeUrl {
 
     // 3. 分离URL和选项
     DiagnosticLogger.logStep(DiagnosticLogger.analyzeUrl, 3, '分离URL和选项');
-    final parts = _splitUrlAndOptions(url);
-    final urlPart = parts['url'] ?? '';
+    final (urlPart, generatedOptions) = hasSeparateRequestOptions
+        ? splitRawRequestOptions(url)
+        : _splitUrlAndOptions(url);
     final sanitizedUrlPart = _sanitizeUrlCandidate(urlPart);
-    final optionsPart = parts['options'];
+    final optionsPart = separateOptions ?? generatedOptions;
     DiagnosticLogger.log(
       DiagnosticLogger.analyzeUrl,
       'URL部分: ${_redactedDiagnosticSnippet(sanitizedUrlPart)}',
@@ -408,7 +426,16 @@ class AnalyzeUrl {
     // 5. 解析选项
     if (optionsPart != null && optionsPart.isNotEmpty) {
       DiagnosticLogger.logStep(DiagnosticLogger.analyzeUrl, 5, '解析选项JSON');
-      await _parseOptions(optionsPart);
+      final optionTemplate = bookSource?.ruleToc?.chapterUrl;
+      final expandOptions =
+          separateOptions != null &&
+          optionTemplate != null &&
+          (optionTemplate.contains('{{') || optionTemplate.contains('@get:'));
+      await _parseOptions(
+        expandOptions
+            ? await _replaceVariables(optionsPart, jsonOptions: true)
+            : optionsPart,
+      );
     }
 
     // 6. 如果 webViewDelayTime 没有在 URL 选项中设置（-1表示未设置），尝试使用 BookSource 的默认值
@@ -474,7 +501,6 @@ class AnalyzeUrl {
     final sw = Stopwatch()..start();
     var start = 0;
     var result = url;
-    var jsExecCount = 0;
 
     for (final match in jsPattern.allMatches(url)) {
       // 1) 处理 JS 片段前的普通文本：覆盖 result，并替换 @result 占位符
@@ -491,7 +517,6 @@ class AnalyzeUrl {
       if (jsCode.isNotEmpty) {
         try {
           result = await _evalJS(jsCode, result);
-          jsExecCount++;
         } catch (e) {
           sw.stop();
           DiagnosticLogger.logError(
@@ -563,6 +588,14 @@ class AnalyzeUrl {
       }
       if (chapter != null) {
         context['chapter'] = chapter!.toJson();
+        if (hasSeparateRequestOptions &&
+            processedJsCode.contains('__tocGroup')) {
+          final bindings = chapter!.variableMap;
+          for (final ref in _captureBinding.allMatches(processedJsCode)) {
+            final key = ref[0]!;
+            context[key] = bindings[key] ?? '';
+          }
+        }
       }
 
       if (bookSource?.jsLib?.isNotEmpty != true) {
@@ -1259,7 +1292,7 @@ class AnalyzeUrl {
       }
 
       return resultStr;
-    } catch (e, stackTrace) {
+    } catch (e) {
       throw StateError('JavaScript执行失败: $e');
     }
   }
@@ -1711,7 +1744,7 @@ class AnalyzeUrl {
         );
       }
       return resultStr;
-    } catch (e, stackTrace) {
+    } catch (e) {
       throw StateError('预请求JavaScript执行失败: $e');
     }
   }
@@ -1770,8 +1803,18 @@ class AnalyzeUrl {
   /// 2. 对每个找到的占位符执行替换
   /// 3. 从替换后的位置继续查找下一个占位符
   /// 这样可以避免使用 replaceAll 导致的重复替换问题
-  Future<String> _replaceVariables(String url) async {
+  Future<String> _replaceVariables(
+    String url, {
+    bool jsonOptions = false,
+  }) async {
     String result = url;
+    String literal(String value) {
+      if (!jsonOptions) return value;
+      final encoded = jsonEncode(value);
+      return encoded
+          .substring(1, encoded.length - 1)
+          .replaceAll('{', r'\u007b');
+    }
 
     // 0. 处理 @get:{key} 格式的变量引用（从 RuleAnalyzer 获取存储的变量）
     // 例如：@get:{id}, @get:{bid} 等
@@ -1796,7 +1839,7 @@ class AnalyzeUrl {
           snippet: '$key=${value ?? '(null)'}',
         ),
       );
-      return value ?? '';
+      return literal(value ?? '');
     });
 
     // 0.5. 快速处理常见的 Cookie 清理片段，避免被当作原文编码进 URL
@@ -1823,7 +1866,7 @@ class AnalyzeUrl {
       if (!isJsCode && _wordOnlyPattern.hasMatch(trimmedContent)) {
         final value = variables[trimmedContent];
         if (value != null) {
-          return value.toString();
+          return literal(value.toString());
         }
         // 变量不存在时返回空字符串
         return '';
@@ -1848,7 +1891,7 @@ class AnalyzeUrl {
               ),
             );
           }
-          return evalResult;
+          return literal(evalResult);
         } catch (e) {
           return '';
         }
@@ -1856,6 +1899,8 @@ class AnalyzeUrl {
 
       return '';
     });
+
+    if (jsonOptions) return result;
 
     // 2. 处理分页占位符 <...>
     // 格式: <,_1> 表示第1页用空字符串，第2+页用"_1"
@@ -1990,7 +2035,7 @@ class AnalyzeUrl {
 
   /// 分离URL和选项
   /// URL格式: url 或 url,{options}
-  Map<String, String?> _splitUrlAndOptions(String url) {
+  (String, String?) _splitUrlAndOptions(String url) {
     // 尝试URL解码以便更好地检测JSON选项
     String decodedUrl = url;
     try {
@@ -2002,40 +2047,42 @@ class AnalyzeUrl {
       decodedUrl = url;
     }
 
-    // 通过正则仅匹配末尾的 `,{...}` 结构，避免将查询参数中的逗号误判为选项。
-    // 正则负责锁定逗号位置与整体结构，嵌套大括号通过手动计数校验，保证匹配到最后一个成对的大括号。
-    final match = _optionsPattern.firstMatch(decodedUrl);
+    final (urlPart, options) = splitRawRequestOptions(decodedUrl);
+    return (options == null ? url.trim() : urlPart, options);
+  }
 
-    if (match == null) {
-      return {'url': url.trim(), 'options': null};
+  /// Splits an unencoded `,{...}` suffix without decoding the URL or options.
+  static (String, String?) splitRawRequestOptions(String raw) {
+    final match = _optionsPattern.firstMatch(raw);
+    final options = match?.group(1);
+    if (match == null || options == null || !_hasBalancedBraces(options)) {
+      return (raw.trim(), null);
     }
-
-    final optionsPart = match.group(1)!;
-
-    // 使用栈式计数支持嵌套大括号，防止 `{...{...}...}` 被提前截断。
-    if (!_hasBalancedBraces(optionsPart)) {
-      return {'url': url.trim(), 'options': null};
-    }
-
-    final urlPart = decodedUrl.substring(0, match.start).trim();
-    return {'url': urlPart, 'options': optionsPart.trim()};
+    return (raw.substring(0, match.start).trim(), options);
   }
 
   /// 检查候选选项字符串中的大括号是否平衡
-  bool _hasBalancedBraces(String input) {
+  static bool _hasBalancedBraces(String input) {
     int depth = 0;
+    String? quote;
     for (int i = 0; i < input.length; i++) {
       final char = input[i];
-      if (char == '{') {
+      if (quote != null) {
+        if (char == r'\') {
+          i++;
+        } else if (char == quote) {
+          quote = null;
+        }
+      } else if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '{') {
         depth++;
       } else if (char == '}') {
         depth--;
-        if (depth < 0) {
-          return false;
-        }
+        if (depth < 0) return false;
       }
     }
-    return depth == 0;
+    return depth == 0 && quote == null;
   }
 
   /// 解析选项JSON（双层容错策略）
@@ -2061,7 +2108,7 @@ class AnalyzeUrl {
     try {
       // 尝试URL解码（如果需要）
       String decodedJson = optionsJson;
-      if (optionsJson.contains('%')) {
+      if (!hasSeparateRequestOptions && optionsJson.contains('%')) {
         try {
           decodedJson = Uri.decodeComponent(optionsJson);
         } catch (e) {
@@ -2137,7 +2184,7 @@ class AnalyzeUrl {
                 parsed.map((k, v) => MapEntry(k.toString(), v.toString())),
               );
             }
-          } catch (e, stackTrace) {
+          } catch (e) {
             DiagnosticLogger.logError(
               DiagnosticLogger.analyzeUrl,
               'Malformed headers JSON in options',
@@ -2227,7 +2274,7 @@ class AnalyzeUrl {
           ),
         );
       }
-    } catch (e, stackTrace) {
+    } catch (e) {
       sw.stop();
       if (e is BookSourceConfigException) {
         rethrow;
@@ -2702,7 +2749,7 @@ class AnalyzeUrl {
     if (original != text) {
       DiagnosticLogger.log(
         DiagnosticLogger.analyzeUrl,
-        'URL candidate sanitized: script marker=${hadScriptMarker}, '
+        'URL candidate sanitized: script marker=$hadScriptMarker, '
         'multiLine=${lines.length > 1}',
         level: LogLevel.debug,
         details: _buildDiagnostic(
@@ -2986,7 +3033,7 @@ class AnalyzeUrl {
   ///
   /// 检测 URL 中是否需要特定的 cookie，如果不存在则返回"需要登录"信号。
   /// 返回 [CookiePrefetchResult]，指示是否需要登录、cookie 预取是否成功等。
-  Future<CookiePrefetchResult> _prefetchRequiredCookies() async {
+  Future<CookiePrefetchResult> _prefetchRequiredCookies(String url) async {
     if (_cookieRepository == null) {
       return CookiePrefetchResult.success();
     }
@@ -3008,7 +3055,7 @@ class AnalyzeUrl {
       caseSensitive: false,
     );
 
-    final matches = cookiePattern.allMatches(originalUrl).toList();
+    final matches = cookiePattern.allMatches(url).toList();
 
     if (matches.isEmpty) {
       DiagnosticLogger.log(
@@ -3212,7 +3259,7 @@ class AnalyzeUrl {
   /// - &apos; -> '
   /// - &#数字; -> 对应字符
   /// - &#x十六进制; -> 对应字符
-  String _decodeHtmlEntities(String text) {
+  static String decodeHtmlEntities(String text) {
     if (!text.contains('&')) {
       return text;
     }
@@ -3983,8 +4030,8 @@ $scriptContent
       'traceId': _traceId,
       'source': _sourceName,
       'phase': phase,
-      if (attempt != null) 'attempt': attempt,
-      if (fallback != null) 'fallback': fallback,
+      'attempt': ?attempt,
+      'fallback': ?fallback,
       'fingerprint': fingerprintSource != null
           ? _fingerprint(fingerprintSource)
           : _fingerprint(originalUrl),

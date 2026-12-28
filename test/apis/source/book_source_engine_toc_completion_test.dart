@@ -75,6 +75,35 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
+    'missing or placeholder names use final positions across TOC pages',
+    () async {
+      final chapters = await _loadToc((page, response) {
+        return _json(
+          response,
+          page == 1
+              ? _page([_chapter(1), _chapter(2)..['title'] = '第 章'], '/toc/2')
+              : _page([
+                  _chapter(3)..['title'] = '',
+                  _chapter(4)..['title'] = '第　章 夜雨',
+                ]),
+        );
+      });
+      expect(chapters.map((c) => c.title), [
+        'Chapter 1',
+        '第2章',
+        '第3章',
+        '第4章 夜雨',
+      ]);
+      expect(chapters.map((c) => Uri.parse(c.url).path), [
+        '/chapter/1',
+        '/chapter/2',
+        '/chapter/3',
+        '/chapter/4',
+      ]);
+    },
+  );
+
+  test(
     'HTML TOC runs source helpers and extracts href from the current anchor',
     () async {
       final server = await io.HttpServer.bind(

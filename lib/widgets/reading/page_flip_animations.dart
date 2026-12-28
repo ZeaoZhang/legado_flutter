@@ -34,7 +34,7 @@ class PageFlipAnimationController {
         return _SlidePageTransition(
           animation: animation,
           direction: direction,
-          child: child,
+          child: RepaintBoundary(child: child),
         );
       case PageFlipAnimation.curl:
         return _CurlPageTransition(
@@ -48,19 +48,20 @@ class PageFlipAnimationController {
         return _ScrollPageTransition(
           animation: animation,
           direction: direction,
-          child: child,
+          child: RepaintBoundary(child: child),
         );
       case PageFlipAnimation.cover:
         return _CoverPageTransition(
           animation: animation,
           direction: direction,
-          child: child,
+          child: RepaintBoundary(child: child),
         );
       case PageFlipAnimation.simulation:
         return _SimulationPageTransition(
           animation: animation,
           direction: direction,
-          child: child,
+          // Keep the animated shadow separate from the static page.
+          child: RepaintBoundary(child: child),
         );
       case PageFlipAnimation.none:
         return child;

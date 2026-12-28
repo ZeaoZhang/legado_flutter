@@ -1,5 +1,6 @@
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/book_type.dart';
+import 'package:legado_ios/utils/chapter_position.dart';
 
 /// Presentation only. Never change the saved reading location to match the label.
 extension BookReadingLabel on Book {
@@ -16,6 +17,7 @@ extension BookReadingLabel on Book {
     final verb = audio ? '听至' : '读至';
     if (!compact && title.isNotEmpty) return '$verb · $title';
     if (durChapterIndex < 0) return audio ? '继续收听' : '继续阅读';
-    return '$verb第${durChapterIndex + 1}章';
+    final number = audio ? null : chapterNumberFromTitle(title);
+    return '$verb第${number ?? durChapterIndex + 1}章';
   }
 }

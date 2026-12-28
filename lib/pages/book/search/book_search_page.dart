@@ -112,7 +112,11 @@ class _BookSearchPageState extends State<BookSearchPage> {
   /// 恢复关键词和结果，未完成的搜索由进度栏的“继续”按钮恢复。
   Future<void> _checkResumableSession() async {
     final session = await _searchProvider.loadResumableSession();
-    if (session != null && mounted) {
+    if (session != null &&
+        mounted &&
+        !_didResetSearchState &&
+        !_opening &&
+        _searchController.text.isEmpty) {
       setState(() {
         _searchController.text = session.keyword;
         _searchOptions = session.options ?? const BookSearchOptions.all();
@@ -125,13 +129,16 @@ class _BookSearchPageState extends State<BookSearchPage> {
       return;
     }
     _didResetSearchState = true;
-    _searchProvider.resetSearchViewState(notify: false);
+    _bookshelfSuggestionDebounce?.cancel();
+    _searchProvider.resetSearchViewState(
+      preservePausedSession: false,
+      notify: false,
+    );
   }
 
   @override
   void dispose() {
     _resetSearchStateOnExit();
-    _bookshelfSuggestionDebounce?.cancel();
     _searchController.dispose();
     _searchFocusNode.dispose();
     _scrollController.dispose();
@@ -165,7 +172,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
   /// 执行搜索
   void _performSearch({SearchCandidates? imported}) {
     final keyword = _searchController.text.trim();
-    if (keyword.isNotEmpty) {
+    if (keyword.isNotEmpty && !_didResetSearchState && !_opening) {
+      _bookshelfSuggestionDebounce?.cancel();
       _searchFocusNode.unfocus();
       if (_scrollController.hasClients) _scrollController.jumpTo(0);
       _searchProvider.searchBooksWithOptions(
@@ -206,54 +214,28 @@ class _BookSearchPageState extends State<BookSearchPage> {
     _performSearch();
   }
 
-  /// Freeze ordering before cancellation. The keyed row stays mounted under the
-  /// pushed route; compensate for header/row height changes after reading.
+  // A pushed book keeps this route mounted. End its search before navigating,
+  // without waiting for cancelled sources or persisting a pause snapshot.
   Future<void> _openBook({
     SearchBook? result,
     Book? shelved,
     bool read = false,
-    BuildContext? row,
   }) async {
-    if (_opening) return;
+    if (_opening || _didResetSearchState) return;
     _opening = true;
-    _searchProvider.keepResultOrder();
-    final id = _searchProvider.currentSearchId;
-    final before = row?.findRenderObject() as RenderBox?;
-    final top = before?.localToGlobal(Offset.zero).dy;
     try {
-      if (_searchProvider.isSearching) await _searchProvider.pauseSearch();
-      if (!mounted ||
-          _didResetSearchState ||
-          id != _searchProvider.currentSearchId) {
-        return;
-      }
+      _searchFocusNode.unfocus();
+      _bookshelfSuggestionDebounce?.cancel();
+      _searchController.clear();
+      _searchProvider.resetSearchViewState(preservePausedSession: false);
+      setState(() {
+        _searchOptions = const BookSearchOptions.all();
+        _groupCount = null;
+      });
       await context.push<void>(
         '${shelved == null ? AppRouter.bookInfoFromSearch : AppRouter.bookInfo}${read ? '?read=1' : ''}',
         extra: shelved ?? result,
       );
-      if (!mounted || id != _searchProvider.currentSearchId) return;
-      await _searchProvider.refreshBookshelfStatus();
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted ||
-          row == null ||
-          !row.mounted ||
-          top == null ||
-          !_scrollController.hasClients ||
-          id != _searchProvider.currentSearchId) {
-        return;
-      }
-      final after = row.findRenderObject() as RenderBox?;
-      if (after == null || !after.attached || !after.hasSize) return;
-      final delta = after.localToGlobal(Offset.zero).dy - top;
-      final position = _scrollController.position;
-      if (delta.abs() > 0.5) {
-        _scrollController.jumpTo(
-          (position.pixels + delta).clamp(
-            position.minScrollExtent,
-            position.maxScrollExtent,
-          ),
-        );
-      }
     } finally {
       _opening = false;
     }
@@ -325,11 +307,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
       ),
     );
     if (selection == null || !mounted || !row.mounted) return;
-    await _openBook(
-      result: book.edition(selection.$1),
-      read: selection.$2,
-      row: row,
-    );
+    await _openBook(result: book.edition(selection.$1), read: selection.$2);
   }
 
   Future<bool?> _addSearchResultToBookshelf(SearchBook searchBook) async {
@@ -497,7 +475,9 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 onPressed: () {
                   _bookshelfSuggestionDebounce?.cancel();
                   _searchController.clear();
-                  _searchProvider.onSearchQueryChanged('');
+                  _searchProvider.resetSearchViewState(
+                    preservePausedSession: false,
+                  );
                   setState(() {});
                 },
               ),
@@ -932,14 +912,13 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 onCompare: routes.length < 2
                     ? null
                     : () => _compare(row, result),
-                onTap: () => _openBook(result: result, row: row),
+                onTap: () => _openBook(result: result),
                 onRead: BookType.isWebFile(result.type, result.origin)
                     ? null
                     : () => _openBook(
                         result: result,
                         shelved: shelved,
                         read: true,
-                        row: row,
                       ),
                 keyword: provider.currentKeyword,
                 sourceCount: result.originCount,

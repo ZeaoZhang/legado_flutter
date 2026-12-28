@@ -7,6 +7,7 @@ import 'package:legado_ios/models/book_chapter.dart';
 import 'package:legado_ios/models/read_config.dart';
 import 'package:legado_ios/providers/settings_provider.dart';
 import 'package:legado_ios/ui/theme/reader_chrome_palette.dart';
+import 'package:legado_ios/utils/chapter_position.dart';
 import 'package:provider/provider.dart';
 
 /// A compact iOS-style chapter drawer that inherits the reading scene.
@@ -40,9 +41,19 @@ class _ChapterListWidgetState extends State<ChapterListWidget> {
   bool _searching = false;
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
-  final _searchTitles = <(String, int), String>{};
+  final _searchTitles = <(int, String, int), String>{};
   double? _unfilteredOffset;
   int _listEpoch = 0;
+  late ChapterNumbering _numbers = ChapterNumbering(widget.chapters);
+
+  @override
+  void didUpdateWidget(ChapterListWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.chapters, oldWidget.chapters)) {
+      _numbers = ChapterNumbering(widget.chapters);
+      _searchTitles.clear();
+    }
+  }
 
   @override
   void dispose() {
@@ -306,7 +317,7 @@ class _ChapterListWidgetState extends State<ChapterListWidget> {
   }
 
   Widget _buildPosition(ReaderChromePalette palette, int? position) {
-    final count = widget.chapters.length;
+    final count = _numbers.count;
     if (count == 0) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 0, 8, 4),
@@ -314,7 +325,9 @@ class _ChapterListWidgetState extends State<ChapterListWidget> {
         children: [
           Expanded(
             child: Text(
-              position == null ? '共 $count 章' : '正在读 ${position + 1} / $count',
+              position == null
+                  ? '共 $count 章'
+                  : '正在读 ${_numbers.numberAt(position)} / $count',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 12, color: palette.secondaryTextColor),
@@ -343,21 +356,25 @@ class _ChapterListWidgetState extends State<ChapterListWidget> {
   ) {
     final count = widget.chapters.length;
     final query = _search.text.trim().toLowerCase();
-    final chapterNumber = int.tryParse(
-      RegExp(r'^第?\s*(\d+)\s*章?$').firstMatch(query)?.group(1) ?? '',
-    );
-    final filtered = query.isEmpty
-        ? null
-        : [
-            for (var row = 0; row < count; row++)
-              if (_matchesQuery(
-                widget.chapters[_orderedPosition(row)],
-                converterType,
-                query,
-                chapterNumber,
-              ))
-                row,
-          ];
+    final numbered = chapterNumberPositions(query, widget.chapters);
+    final List<int>? filtered;
+    if (query.isEmpty) {
+      filtered = null;
+    } else if (numbered != null) {
+      filtered = _isReversed
+          ? numbered.reversed.map(_orderedPosition).toList()
+          : numbered;
+    } else {
+      filtered = [
+        for (var row = 0; row < count; row++)
+          if (_matchesQuery(
+            widget.chapters[_orderedPosition(row)],
+            converterType,
+            query,
+          ))
+            row,
+      ];
+    }
     final visibleCount = filtered?.length ?? count;
     if (visibleCount == 0) {
       return Center(
@@ -400,16 +417,10 @@ class _ChapterListWidgetState extends State<ChapterListWidget> {
     );
   }
 
-  bool _matchesQuery(
-    BookChapter chapter,
-    int converterType,
-    String query,
-    int? number,
-  ) {
-    if (number != null) return chapter.index + 1 == number;
+  bool _matchesQuery(BookChapter chapter, int converterType, String query) {
     if (chapter.title.toLowerCase().contains(query)) return true;
     final title = _searchTitles.putIfAbsent(
-      (chapter.title, converterType),
+      (chapter.index, chapter.title, converterType),
       () => chapter
           .getDisplayTitle(chineseConverterType: converterType)
           .toLowerCase(),
@@ -444,10 +455,30 @@ class _ChapterListWidgetState extends State<ChapterListWidget> {
     final displayTitle = chapter.getDisplayTitle(
       chineseConverterType: converterType,
     );
+    if (chapter.isSectionHeader) {
+      return Semantics(
+        header: true,
+        child: Container(
+          alignment: AlignmentDirectional.centerStart,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(
+            displayTitle,
+            maxLines: titleLines,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: palette.secondaryTextColor,
+            ),
+          ),
+        ),
+      );
+    }
     final isCurrent = chapter.index == widget.currentChapterIndex;
     final isCaching = _cachingChapterIndexes.contains(chapter.index);
     final stateLabels = <String>[
-      '第${chapter.index + 1}章',
+      if (!chapter.isVolume && chapterNumberFromTitle(displayTitle) == null)
+        '第${_numbers.numberAt(chapter.index)}章',
       displayTitle,
       if (isCurrent) '当前章节',
       if (chapter.isCached) '已缓存',

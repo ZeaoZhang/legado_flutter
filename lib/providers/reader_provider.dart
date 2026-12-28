@@ -1,5 +1,6 @@
 import 'package:legado_ios/utils/logger.dart';
 import 'package:legado_ios/utils/cancellation_manager.dart';
+import 'package:legado_ios/utils/chapter_position.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:dio/dio.dart';
@@ -200,7 +201,7 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
   // 底部安全区高度（用于分页时预留底部进度条空间）
   double _bottomSafeArea = 0;
   double _bottomOverlayHeight = 0;
-  // 顶部书名栏高度（用于分页时避免正文与顶部书名重叠）
+  // 顶部章节名栏高度（用于分页时避免正文与顶部章节名重叠）
   double _topOverlayHeight = 0;
   // 最近一次用于分页的可用视口尺寸（SafeArea + LayoutBuilder）
   Size? _lastPageSize;
@@ -265,6 +266,13 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
       ? _currentPages[_currentPageIndex]
       : null;
   List<BookChapter> get chapters => _readingService.chapters;
+  int get currentChapterNumber =>
+      _readingService.chapterNumbering.numberAt(currentChapterIndex);
+  int get readableChapterCount => _readingService.chapterNumbering.count;
+  bool get hasNextChapter =>
+      readableRow(chapters, currentChapterIndex + 1) != null;
+  bool get hasPreviousChapter =>
+      readableRow(chapters, currentChapterIndex - 1, backwards: true) != null;
   ReadConfig get readConfig => _readingService.readConfig;
   bool get isPlayingAloud => _readAloudState == ReadAloudState.playing;
 
@@ -623,13 +631,26 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
           ? _spokenLineStarts[_currentParagraph]
           : null;
       final offset = preservePosition
-          ? spokenOffset ?? savedOffset ?? visibleOffset ?? 0
+          ? spokenOffset ??
+                (visibleOffset != null ? _scrollAnchor : null) ??
+                savedOffset ??
+                visibleOffset ??
+                0
           : null;
       _resetSelection();
       _currentPages = pages;
       _pagedBookUrl = bookUrl;
       _scrollAnchor = null;
-      if (offset != null) _restorePageAtOffset(offset);
+      if (offset != null) {
+        _restorePageAtOffset(offset);
+        final restored = currentPage;
+        if (animationType == PageFlipAnimation.scroll &&
+            restored != null &&
+            offset > restored.textStart &&
+            offset <= restored.textEnd) {
+          _scrollAnchor = offset;
+        }
+      }
       AppLogger.instance.debug('已创建 ${pages.length} 页');
       return;
     }
@@ -693,10 +714,7 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
       _nextChapter(pageSize: pageSize);
 
   Future<bool> _nextChapter({Size? pageSize, bool forAloud = false}) async {
-    if (_isDisposed ||
-        _isLoading ||
-        _changingSource ||
-        currentChapterIndex + 1 >= chapters.length) {
+    if (_isDisposed || _isLoading || _changingSource || !hasNextChapter) {
       return false;
     }
     if (!forAloud) _invalidateAloud();
@@ -752,10 +770,7 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     Size? pageSize,
     bool startAtLastPage = false,
   }) async {
-    if (_isDisposed ||
-        _isLoading ||
-        _changingSource ||
-        currentChapterIndex <= 0) {
+    if (_isDisposed || _isLoading || _changingSource || !hasPreviousChapter) {
       return false;
     }
     _invalidateAloud();
@@ -889,14 +904,13 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
   void jumpToPage(int pageIndex) {
     if (!_canTrackPage(pageIndex)) return;
     _scrollJumpRevision++;
+    final moved = pageIndex != currentPageIndex;
+    final save = moved || _scrollAnchor != null;
+    if (moved) _resetSelection();
+    _currentPageIndex = pageIndex;
     _scrollAnchor = null;
-    _trackPage(pageIndex, notifyIfUnchanged: true);
-  }
-
-  /// Track the visible scroll position without asking the view to jump.
-  void trackScrollPage(int pageIndex) {
-    if (!_canTrackPage(pageIndex)) return;
-    _trackPage(pageIndex);
+    if (save) unawaited(_saveCurrentPosition());
+    notifyListeners();
   }
 
   bool _canTrackPage(int pageIndex) =>
@@ -906,46 +920,52 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
       pageIndex >= 0 &&
       pageIndex < _currentPages.length;
 
-  void _trackPage(int pageIndex, {bool notifyIfUnchanged = false}) {
-    if (_currentPageIndex != pageIndex) {
-      _resetSelection();
-      _currentPageIndex = pageIndex;
-      _scrollAnchor = null;
-      unawaited(_saveCurrentPosition());
-    } else if (!notifyIfUnchanged) {
-      return;
-    }
-    notifyListeners();
-  }
-
   ReadingPreset? _previousTypography;
   bool get canUndoTypography => _previousTypography != null;
   bool _applyingTypography = false;
   int? _scrollAnchor;
+  int? get scrollRestoreOffset => _scrollAnchor;
 
   // A scroll viewport can straddle two pages. Remember the first fully
   // visible line, not the beginning of the mostly scrolled-away page.
-  void rememberVisibleLine(double pixels, double height) {
-    if (_isDisposed || isLoading || pixels < 0 || height <= 0) return;
+  void rememberVisibleLine(
+    double pixels,
+    double height, {
+    bool settled = true,
+  }) {
+    if (animationType != PageFlipAnimation.scroll ||
+        pixels < 0 ||
+        height <= 0) {
+      return;
+    }
     final index = (pixels / height).floor();
-    if (index != currentPageIndex || index >= currentPages.length) return;
+    if (!_canTrackPage(index)) return;
+    final moved = index != currentPageIndex;
+    if (moved) {
+      _resetSelection();
+      _currentPageIndex = index;
+    }
     final top = pixels - index * height;
     final page = currentPages[index];
+    int? anchor;
     for (final line in page.lines) {
-      if (!line.isTitle && line.lineTop >= top) {
-        _scrollAnchor = line.lineStart;
-        return;
+      if (!line.isTitle && line.lineTop >= top - 0.5) {
+        anchor = line.lineStart;
+        break;
       }
     }
-    _scrollAnchor = index + 1 < currentPages.length
-        ? currentPages[index + 1].textStart
-        : page.textEnd;
+    _scrollAnchor =
+        anchor ??
+        (index + 1 < currentPages.length
+            ? currentPages[index + 1].textStart
+            : page.textEnd);
+    // Track the line continuously for a mid-drag exit, but don't write all
+    // intermediate pages during a single fling.
+    if (settled && _scrollAnchor != currentBook?.durChapterPos) {
+      unawaited(_saveCurrentPosition());
+    }
+    if (moved) notifyListeners();
   }
-
-  final _typographyOffsets = Expando<int>();
-
-  /// Character offset preserved when the current pages were set by a preset.
-  int? get typographyScrollOffset => _typographyOffsets[_currentPages];
 
   Future<bool> undoTypography() async {
     final previous = _previousTypography;
@@ -1017,7 +1037,6 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
         _pageFactory = factory;
         factory = null;
         _currentPages = pages;
-        _typographyOffsets[pages] = offset;
         _restorePageAtOffset(offset);
         _scrollAnchor = animationType == PageFlipAnimation.scroll
             ? offset
@@ -1694,7 +1713,7 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     }
     _ownsAloudQueue = false;
     _ttsProgress = 1;
-    if (_ttsConfig.autoPlayNext && currentChapterIndex + 1 < chapters.length) {
+    if (_ttsConfig.autoPlayNext && hasNextChapter) {
       unawaited(_continueAloud(++_aloudGeneration));
     } else {
       notifyListeners();
@@ -1875,13 +1894,13 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     }
     final book = currentBook!;
     final savedOffset = book.durChapterPos;
-    final offset =
+    final keepSavedOffset =
         (isLifecycleSave || preserveSavedOffset) &&
-            book.durChapterIndex == currentChapterIndex &&
-            savedOffset >= page.textStart &&
-            savedOffset <= page.textEnd
-        ? savedOffset
-        : page.textStart;
+        book.durChapterIndex == currentChapterIndex &&
+        savedOffset >= page.textStart &&
+        savedOffset <= page.textEnd;
+    final offset =
+        _scrollAnchor ?? (keepSavedOffset ? savedOffset : page.textStart);
 
     await _readingService.saveProgress(
       chapterIndex: currentChapterIndex,

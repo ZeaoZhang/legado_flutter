@@ -660,13 +660,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
 
     _lastScrollBoundaryChapterIndex = currentChapterIndex;
-    final chapterTotal = provider.chapters.isNotEmpty
-        ? provider.chapters.length
-        : 1;
-    final chapterTitle = provider.currentChapter?.title ?? '';
+    final chapterTotal = provider.readableChapterCount;
+    final number = provider.currentChapterNumber;
+    final chapterTitle = provider.currentChapter?.getDisplayTitle() ?? '';
     final message = chapterTitle.isEmpty
-        ? '已进入第 ${currentChapterIndex + 1}/$chapterTotal 章'
-        : '已进入第 ${currentChapterIndex + 1}/$chapterTotal 章 · $chapterTitle';
+        ? '已进入第 $number/$chapterTotal 章'
+        : '已进入第 $number/$chapterTotal 章 · $chapterTitle';
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _showReadingHint(message);
@@ -1131,7 +1130,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       return;
     }
 
-    final anchor = pagesChanged ? provider.typographyScrollOffset : null;
+    final anchor = pagesChanged ? provider.scrollRestoreOffset : null;
     _scrollPages = pages;
     _scrollPageHeight = pageHeight;
     _scrollJumpRevision = jumpRevision;
@@ -1200,7 +1199,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
     final enablePanGesture = provider.animationType != PageFlipAnimation.scroll;
 
-    if (provider.currentPages.isEmpty) {
+    // Measure the SafeArea during loading so the first pagination already
+    // uses the same viewport as the painter, including header and footer.
+    if (provider.currentPages.isEmpty &&
+        !provider.isLoading &&
+        provider.currentBook != null) {
       return GestureDetector(
         onTapDown: _handleTap,
         onPanStart: enablePanGesture ? _handlePanStart : null,
@@ -1256,6 +1259,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       );
     }
 
+    final headerHeight = provider.readConfig.showTopTitle
+        ? _topStatusBarReservedSpace +
+              MediaQuery.textScalerOf(context).scale(11) -
+              11
+        : 0.0;
+    final scrollMode = provider.animationType == PageFlipAnimation.scroll;
     return GestureDetector(
       onPanStart: enablePanGesture ? _handlePanStart : null,
       onPanUpdate: enablePanGesture ? _trackPageDrag : null,
@@ -1266,6 +1275,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           children: [
             // 主要的文本内容区域 - 填充整个可用空间
             Positioned.fill(
+              // A scrolling line can otherwise pass directly under the fixed
+              // chapter title, especially when restoring a mid-page anchor.
+              top: scrollMode ? headerHeight : 0.0,
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   // LayoutBuilder 自动提供精确的可用尺寸
@@ -1276,11 +1288,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   // SafeArea already consumed the system bar insets;
                   // pass zero so the factory doesn't deduct them again.
                   const bottomSafeArea = 0.0;
-                  final topOverlayHeight = provider.readConfig.showTopTitle
-                      ? _topStatusBarReservedSpace +
-                            MediaQuery.textScalerOf(context).scale(11) -
-                            11
-                      : 0.0;
+                  final topOverlayHeight = scrollMode ? 0.0 : headerHeight;
                   final bottomOverlayHeight = _shouldShowBottomBar(provider)
                       ? _bottomStatusBarReservedSpace
                       : 0.0;
@@ -1315,6 +1323,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                     });
                   }
 
+                  if (provider.currentPages.isEmpty) {
+                    return const SizedBox.expand();
+                  }
                   // Compute shared layout metrics for TextPagePainter.
                   final layoutMetrics = ReaderTextLayoutMetrics.resolve(
                     provider.readConfig,
@@ -1336,24 +1347,16 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                           return false;
                         }
 
-                        if (notification is ScrollUpdateNotification) {
-                          final offset = notification.metrics.pixels;
-                          final pageHeight = newSize.height;
-                          if (pageHeight > 0) {
-                            final index = (offset / pageHeight).floor();
-                            if (index != provider.currentPageIndex &&
-                                index >= 0 &&
-                                index < provider.currentPages.length) {
-                              provider.trackScrollPage(index);
-                            }
-                          }
-                        }
-                        if (notification is ScrollEndNotification) {
-                          const boundaryTolerance = 12.0;
+                        if (notification is ScrollUpdateNotification ||
+                            notification is ScrollEndNotification) {
                           provider.rememberVisibleLine(
                             notification.metrics.pixels,
                             newSize.height,
+                            settled: notification is ScrollEndNotification,
                           );
+                        }
+                        if (notification is ScrollEndNotification) {
+                          const boundaryTolerance = 12.0;
                           final pixels = notification.metrics.pixels;
                           final minExtent =
                               notification.metrics.minScrollExtent;
@@ -1388,7 +1391,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                             config: provider.readConfig,
                             bookTitle: provider.currentBook?.name ?? '',
                             bookAuthor: provider.currentBook?.author ?? '',
-                            totalChapters: provider.chapters.length,
+                            totalChapters: provider.readableChapterCount,
+                            chapterNumber: provider.currentChapterNumber,
                             footerMetaText: _buildFooterMetaText(provider),
                             footerReservedSpace: bottomOverlayHeight,
                             horizontalInset: layoutMetrics.leftInset,
@@ -1429,7 +1433,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                       config: provider.readConfig,
                       bookTitle: provider.currentBook?.name ?? '',
                       bookAuthor: provider.currentBook?.author ?? '',
-                      totalChapters: provider.chapters.length,
+                      totalChapters: provider.readableChapterCount,
+                      chapterNumber: provider.currentChapterNumber,
                       footerMetaText: _buildFooterMetaText(provider),
                       footerReservedSpace: bottomOverlayHeight,
                       horizontalInset: layoutMetrics.leftInset,
@@ -1449,7 +1454,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   /// 构建章节切换过渡占位层
   Widget _buildChapterTransitionPlaceholder(ReadBookProvider provider) {
     final hint = provider.loadingHint ?? '正在切换章节...';
-    final chapterTitle = provider.currentChapter?.title ?? '';
+    final chapterTitle = provider.currentChapter?.getDisplayTitle() ?? '';
     final palette = ReaderChromePalette.fromConfig(provider.readConfig);
 
     return Positioned.fill(
@@ -2250,12 +2255,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       return const SizedBox.shrink();
     }
 
-    final bookTitle = (provider.currentBook?.name ?? '')
-        .replaceAll('\n', ' ')
-        .trim();
-    if (bookTitle.isEmpty) {
-      return const SizedBox.shrink();
-    }
+    final chapter = provider.currentChapter;
+    if (chapter == null) return const SizedBox.shrink();
+    final page = provider.currentPage;
+    final chapterTitle =
+        page != null &&
+            page.chapterIndex == chapter.index &&
+            page.title.trim().isNotEmpty
+        ? page.title
+        : chapter.getDisplayTitle();
     final titleStyle = TextStyle(
       color: palette.secondaryTextColor,
       fontSize: 11,
@@ -2280,7 +2288,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   11,
               child: Center(
                 child: Text(
-                  bookTitle,
+                  chapterTitle.replaceAll(RegExp(r'[\r\n]+'), ' ').trim(),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,

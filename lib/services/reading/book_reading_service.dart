@@ -89,6 +89,12 @@ class BookReadingService {
   /// A retry continues this reader's last intent; it must not supersede a
   /// newer navigation from another reader for the same book.
   int get navigationRevisionForRetry => _navigationIntentRevision;
+  CancelToken _readerRequests = CancelToken();
+
+  CancelToken _beginReaderSession() {
+    _readerRequests.cancel('Reader session changed');
+    return _readerRequests = CancelToken();
+  }
 
   Future<void> finishPreloading() async {
     await Future.wait(_preloads);
@@ -144,6 +150,14 @@ class BookReadingService {
 
   /// 当前章节列表
   List<BookChapter> _chapters = [];
+  List<BookChapter> _chapterView = const [];
+  ChapterNumbering _numbering = ChapterNumbering(const []);
+
+  void _setChapters(List<BookChapter> rows) {
+    _chapters = rows;
+    _chapterView = UnmodifiableListView(rows);
+    _numbering = ChapterNumbering(rows);
+  }
 
   /// 当前章节索引
   int _currentChapterIndex = 0;
@@ -171,7 +185,8 @@ class BookReadingService {
 
   // Getters
   Book? get currentBook => _currentBook;
-  List<BookChapter> get chapters => UnmodifiableListView(_chapters);
+  List<BookChapter> get chapters => _chapterView;
+  ChapterNumbering get chapterNumbering => _numbering;
   int get currentChapterIndex => _currentChapterIndex;
   BookChapter? get currentChapter =>
       _chapters.isNotEmpty && _currentChapterIndex < _chapters.length
@@ -187,12 +202,13 @@ class BookReadingService {
     ReadConfig? config,
     bool sourceChanged = false,
   }) async {
+    final session = _beginReaderSession();
     _chapterLoadGeneration++;
     _tocLoadRevision++;
     _availabilityFailure = null;
     _currentChapterContent = null;
     _currentChapterUsesTitleFallback = false;
-    _chapters = [];
+    _setChapters([]);
     _readableChapters.clear();
     try {
       // 1. 强制从数据库重新加载最新的书籍信息，确保进度是最新的
@@ -206,24 +222,30 @@ class BookReadingService {
       }
       _navigationIntentRevision = _navigationRevision;
       await _progressWrites[book.bookUrl];
+      _throwIfCancelled(session);
       final freshBook = await _bookRepository.getBookByUrl(book.bookUrl);
+      _throwIfCancelled(session);
       _currentBook = freshBook ?? book;
 
       _readConfig = config ?? _currentBook!.readConfig ?? _readConfig;
 
       // 加载章节列表
-      await loadChapters();
+      await loadChapters(cancelToken: session);
+      _throwIfCancelled(session);
 
       // 恢复阅读进度 - 使用数据库中保存的最新进度
       final saved = _currentBook!;
       if (_chapters.isEmpty) throw StateError('目录为空');
       if (_openLatest && !sourceChanged) {
-        final index = _readConfig.reverseToc
-            ? _chapters.indexWhere((c) => !c.isVolume)
-            : _chapters.lastIndexWhere((c) => !c.isVolume);
+        final index = latestChapterIndex(
+          _chapters,
+          reversed: _readConfig.reverseToc,
+          preferredTitle: saved.latestChapterTitle,
+        );
         if (index < 0) throw StateError('暂无可读章节');
         _openLatest = false;
-        await _loadChapter(index, cancelToken: CancelToken());
+        await _loadChapter(index, cancelToken: session);
+        _throwIfCancelled(session);
         // Do not write the target before the body is available. The reader
         // saves this position only after successful pagination/navigation.
         _currentBook = saved.copyWith(
@@ -244,6 +266,7 @@ class BookReadingService {
           reversed: _readConfig.reverseToc,
           oldIndex: saved.durChapterIndex,
         );
+        if (match.ambiguous) throw StateError('章节位置不明确，请从目录选择章节');
         _currentChapterIndex = match.index;
         _currentBook = saved.copyWith(
           durChapterIndex: match.index,
@@ -254,13 +277,22 @@ class BookReadingService {
         );
       }
 
+      if (currentChapter?.isSectionHeader == true) {
+        final target =
+            readableRow(_chapters, _currentChapterIndex) ??
+            readableRow(_chapters, _currentChapterIndex, backwards: true);
+        if (target != null) _currentChapterIndex = target;
+      }
+
       // 预加载当前章节
       await loadChapter(_currentChapterIndex);
+      _throwIfCancelled(session);
 
       AppLogger.instance.debug(
         '书籍已打开: ${_currentBook!.name}, 当前章节: $_currentChapterIndex, 进度: ${_currentBook!.durChapterPos}',
       );
     } catch (e) {
+      if (session.isCancelled) rethrow;
       if (ChapterCacheService.isConnectionFailure(e)) {
         _availabilityFailure = const ReaderConnectionFailure();
       }
@@ -338,6 +370,12 @@ class BookReadingService {
       }
     }
 
+    final cachedIndices = local && book.origin == 'local'
+        ? await _cacheService.localCachedIndices(
+            book.bookUrl,
+            checkActive: checkActive,
+          )
+        : null;
     final checked = <BookChapter>[];
     for (var index = 0; index < sourceOrder.length; index++) {
       checkActive();
@@ -345,7 +383,9 @@ class BookReadingService {
       // An online cache hit requires parsing the entire response. Treat TOC
       // flags as unverified until reading, recovery or a visible row needs it.
       final isCached =
-          local && await _cacheService.isCached(book.bookUrl, chapter.index);
+          local &&
+          (cachedIndices?.contains(chapter.index) ??
+              await _cacheService.isCached(book.bookUrl, chapter.index));
       checked.add(
         chapter.copyWith(
           bookUrl: book.bookUrl,
@@ -377,7 +417,7 @@ class BookReadingService {
       _currentBook = updatedBook;
       _currentChapterIndex = updatedBook.durChapterIndex;
     }
-    _chapters = reversed ? _reverseChapters(checked) : checked;
+    _setChapters(reversed ? _reverseChapters(checked) : checked);
   }
 
   static List<BookChapter> _reverseChapters(List<BookChapter> chapters) {
@@ -484,11 +524,10 @@ class BookReadingService {
     }
 
     final bookAtStart = _currentBook!;
+    final session = _readerRequests;
     final bookUrlAtStart = bookAtStart.bookUrl;
     final chapter = _chapters[chapterIndex];
-    final nextChapterUrl = chapterIndex + 1 < _chapters.length
-        ? _chapters[chapterIndex + 1].url
-        : null;
+    final nextChapterUrl = _nextChapterUrl(chapterIndex);
     final loadGeneration = ++_chapterLoadGeneration;
     bool ownsLoad() =>
         _currentBook?.bookUrl == bookUrlAtStart &&
@@ -514,15 +553,30 @@ class BookReadingService {
         await _cacheService.clearChapterCache(bookUrlAtStart, chapterIndex);
       }
 
-      // 尝试从缓存获取内容 (使用正确的API)
-      String? content = forceRefresh || onlineRefetch
-          ? null
-          : isLocal
-          ? await _cacheService.getCachedChapterContent(
-              bookUrlAtStart,
-              chapterIndex,
-            )
-          : await _cacheService.getCachedOnlineChapter(bookAtStart, chapter);
+      String? content;
+      if (isLocal) {
+        if (!forceRefresh && !onlineRefetch) {
+          content = await _cacheService.getCachedChapterContent(
+            bookUrlAtStart,
+            chapterIndex,
+          );
+        }
+      } else if (cacheOnly) {
+        content = await _cacheService.getCachedOnlineChapter(
+          bookAtStart,
+          chapter,
+        );
+      } else {
+        content = await _cacheService.getChapterContent(
+          bookAtStart,
+          chapter,
+          useCache: !forceRefresh && !onlineRefetch,
+          reportConnectionFailure: true,
+          nextChapterUrl: nextChapterUrl,
+          propagateAuthException: true,
+          cancelToken: cancelToken ?? session,
+        );
+      }
 
       // Online files are validated by source and chapter, never deleted by
       // reader index (which can refer to a different chapter in reverse TOC).
@@ -563,23 +617,6 @@ class BookReadingService {
               AppLogger.instance.error('缓存章节失败: $e');
             }
           }
-        } else {
-          final cached = await _cacheService.cacheChapter(
-            bookAtStart,
-            chapter,
-            forceRefresh: forceRefresh || onlineRefetch,
-            reportConnectionFailure: true,
-            nextChapterUrl: nextChapterUrl,
-            propagateAuthException: true,
-            cancelToken: cancelToken,
-          );
-          _throwIfCancelled(cancelToken);
-          if (cached) {
-            content = await _cacheService.getCachedOnlineChapter(
-              bookAtStart,
-              chapter,
-            );
-          }
         }
       }
 
@@ -610,12 +647,14 @@ class BookReadingService {
         );
       }
 
-      // Do not launch uncancellable preloads from a request-scoped refresh.
+      // A request-scoped refresh must not outlive its caller.
       if (cancelToken == null && !onlineRefetch && !cacheOnly) {
         final preload = _preloadAdjacentChapters(chapterIndex).catchError((
           Object error,
         ) {
-          AppLogger.instance.warning('预加载未完成：$error');
+          if (!session.isCancelled) {
+            AppLogger.instance.warning('预加载未完成：$error');
+          }
         });
         _preloads.add(preload);
         preload.whenComplete(() => _preloads.remove(preload));
@@ -640,7 +679,9 @@ class BookReadingService {
           _availabilityFailure = const ReaderConnectionFailure();
         }
       }
-      AppLogger.instance.error('加载章节失败: $e');
+      if (!session.isCancelled && cancelToken?.isCancelled != true) {
+        AppLogger.instance.error('加载章节失败: $e');
+      }
       rethrow;
     }
   }
@@ -742,12 +783,13 @@ class BookReadingService {
     String body, {
     required bool isCurrentChapterCached,
   }) {
+    _beginReaderSession();
     _chapterLoadGeneration++;
     _tocLoadRevision++;
     _openLatest = false;
     _currentBook = book;
     _navigationRevision = reserveNavigationRevision();
-    _chapters = List.of(chapters);
+    _setChapters(List.of(chapters));
     _currentChapterIndex = book.durChapterIndex;
     _currentChapterContent = body;
     _currentChapterUsesTitleFallback = false;
@@ -779,9 +821,7 @@ class BookReadingService {
     // 因此在第一个 await 之前快照所有任务输入。
     final bookUrl = book.bookUrl;
     final chapter = _chapters[chapterIndex];
-    final nextChapterUrl = chapterIndex + 1 < _chapters.length
-        ? _chapters[chapterIndex + 1].url
-        : null;
+    final nextChapterUrl = _nextChapterUrl(chapterIndex);
     final epubConfig = _epubConfig;
 
     try {
@@ -931,6 +971,11 @@ class BookReadingService {
     return null;
   }
 
+  String? _nextChapterUrl(int index) {
+    final next = readableRow(_chapters, index + 1);
+    return next == null ? null : _chapters[next].url;
+  }
+
   /// 预加载相邻章节
   Future<void> _preloadAdjacentChapters(int currentIndex) async {
     final currentBook = _currentBook;
@@ -939,101 +984,40 @@ class BookReadingService {
     if (currentBook == null) return;
     if (currentIndex < 0 || currentIndex >= chapters.length) return;
 
-    final isLocal = _isLocalBook(currentBook);
-    File? file;
-    bool isEpub = false;
-    bool isPdf = false;
-    if (isLocal) {
-      file = await _getBookFile(currentBook.bookUrl);
+    final file = _isLocalBook(currentBook)
+        ? await _getBookFile(currentBook.bookUrl)
+        : null;
+    for (final index in [
+      readableRow(chapters, currentIndex + 1),
+      readableRow(chapters, currentIndex - 1, backwards: true),
+    ]) {
       if (generation != _chapterLoadGeneration) return;
-      isEpub = _isEpubBook(currentBook);
-      isPdf = _isPdfBook(currentBook);
-    }
-
-    // 预加载下一章
-    if (currentIndex + 1 < chapters.length) {
-      final nextChapter = chapters[currentIndex + 1];
-      final cachedNext = isLocal
-          ? await _cacheService.getCachedChapterContent(
-              currentBook.bookUrl,
-              currentIndex + 1,
-            )
-          : await _cacheService.getCachedOnlineChapter(
-              currentBook,
-              nextChapter,
-            );
-
-      if (generation != _chapterLoadGeneration) return;
-      if (cachedNext != null && cachedNext.trim().isNotEmpty) {
-        if (!isLocal) _markChapterCached(currentBook, nextChapter);
+      if (index == null) continue;
+      final chapter = chapters[index];
+      if (file != null) {
+        final cached = await _cacheService.getCachedChapterContent(
+          currentBook.bookUrl,
+          index,
+        );
+        if (generation != _chapterLoadGeneration) return;
+        if (cached != null && cached.trim().isNotEmpty) continue;
+        await _preloadChapter(
+          file,
+          chapter,
+          index,
+          _isEpubBook(currentBook),
+          _isPdfBook(currentBook),
+          charset: currentBook.charset,
+        );
       } else {
-        // 异步预加载
-        if (isLocal && file != null) {
-          await _preloadChapter(
-            file,
-            nextChapter,
-            currentIndex + 1,
-            isEpub,
-            isPdf,
-            charset: currentBook.charset,
-          );
-        } else {
-          // 获取下下章URL（用于多页内容边界检测）
-          String? nextNextChapterUrl;
-          if (currentIndex + 2 < chapters.length) {
-            nextNextChapterUrl = chapters[currentIndex + 2].url;
-          }
-          final saved = await _cacheService.cacheChapter(
-            currentBook,
-            nextChapter,
-            nextChapterUrl: nextNextChapterUrl,
-          );
-          if (saved && generation == _chapterLoadGeneration) {
-            _markChapterCached(currentBook, nextChapter);
-          }
-        }
-      }
-    }
-
-    // 预加载上一章
-    if (generation != _chapterLoadGeneration) return;
-    if (currentIndex > 0) {
-      final prevChapter = chapters[currentIndex - 1];
-      final cachedPrev = isLocal
-          ? await _cacheService.getCachedChapterContent(
-              currentBook.bookUrl,
-              currentIndex - 1,
-            )
-          : await _cacheService.getCachedOnlineChapter(
-              currentBook,
-              prevChapter,
-            );
-
-      if (generation != _chapterLoadGeneration) return;
-      if (cachedPrev != null && cachedPrev.trim().isNotEmpty) {
-        if (!isLocal) _markChapterCached(currentBook, prevChapter);
-      } else {
-        // 异步预加载
-        if (isLocal && file != null) {
-          await _preloadChapter(
-            file,
-            prevChapter,
-            currentIndex - 1,
-            isEpub,
-            isPdf,
-            charset: currentBook.charset,
-          );
-        } else {
-          // 预加载上一章时，当前章节URL就是它的下一章URL
-          final prevNextChapterUrl = chapters[currentIndex].url;
-          final saved = await _cacheService.cacheChapter(
-            currentBook,
-            prevChapter,
-            nextChapterUrl: prevNextChapterUrl,
-          );
-          if (saved && generation == _chapterLoadGeneration) {
-            _markChapterCached(currentBook, prevChapter);
-          }
+        final saved = await _cacheService.cacheChapter(
+          currentBook,
+          chapter,
+          cancelToken: _readerRequests,
+          nextChapterUrl: _nextChapterUrl(index),
+        );
+        if (saved && generation == _chapterLoadGeneration) {
+          _markChapterCached(currentBook, chapter);
         }
       }
     }
@@ -1118,20 +1102,22 @@ class BookReadingService {
 
   /// 切换到下一章
   Future<bool> nextChapter() async {
-    if (_currentChapterIndex + 1 < _chapters.length) {
-      await loadChapter(_currentChapterIndex + 1);
-      return true;
-    }
-    return false;
+    final next = readableRow(_chapters, _currentChapterIndex + 1);
+    if (next == null) return false;
+    await loadChapter(next);
+    return true;
   }
 
   /// 切换到上一章
   Future<bool> previousChapter() async {
-    if (_currentChapterIndex > 0) {
-      await loadChapter(_currentChapterIndex - 1);
-      return true;
-    }
-    return false;
+    final previous = readableRow(
+      _chapters,
+      _currentChapterIndex - 1,
+      backwards: true,
+    );
+    if (previous == null) return false;
+    await loadChapter(previous);
+    return true;
   }
 
   Future<String> loadOfflineChapter(int index) =>
@@ -1149,7 +1135,7 @@ class BookReadingService {
       _chapterLoadGeneration++;
       final book = _currentBook!;
       _currentChapterIndex = _chapters.length - 1 - _currentChapterIndex;
-      _chapters = _reverseChapters(_chapters);
+      _setChapters(_reverseChapters(_chapters));
       _currentBook = book.copyWith(
         durChapterIndex: _currentChapterIndex,
         durChapterTitle: currentChapter?.title,
@@ -1240,8 +1226,8 @@ class BookReadingService {
 
   /// 获取章节进度百分比
   double getChapterProgress() {
-    if (_chapters.isEmpty) return 0.0;
-    return (_currentChapterIndex + 1) / _chapters.length;
+    if (_numbering.count == 0) return 0.0;
+    return _numbering.numberAt(_currentChapterIndex) / _numbering.count;
   }
 
   /// 获取全书字数统计
@@ -1305,7 +1291,9 @@ class BookReadingService {
   /// 相对路径由 FileService 按导入存储规则解析。
   Future<File> _getBookFile(String bookUrl) {
     final resolver = _resolveBookFile;
-    return resolver != null ? resolver(bookUrl) : _fileService.resolveBookFile(bookUrl);
+    return resolver != null
+        ? resolver(bookUrl)
+        : _fileService.resolveBookFile(bookUrl);
   }
 
   /// 搜索章节内容
@@ -1470,10 +1458,11 @@ class BookReadingService {
 
   /// 关闭书籍
   void closeBook() {
+    _readerRequests.cancel('Reader closed');
     _chapterLoadGeneration++;
     _tocLoadRevision++;
     _currentBook = null;
-    _chapters = [];
+    _setChapters([]);
     _currentChapterIndex = 0;
     _currentChapterContent = null;
     _currentChapterUsesTitleFallback = false;

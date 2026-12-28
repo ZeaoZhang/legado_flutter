@@ -45,10 +45,9 @@ class _MediaReaderPageState extends State<MediaReaderPage> {
 
   /// 检测媒体类型并重定向到对应的阅读器
   Future<void> _detectAndRedirect() async {
+    if (!mounted) return;
     try {
-      setState(() {
-        _errorMessage = null;
-      });
+      if (_errorMessage != null) setState(() => _errorMessage = null);
 
       if (BookType.isWebFile(widget.book.type, widget.book.origin)) {
         setState(() {
@@ -175,27 +174,13 @@ class _MediaReaderPageState extends State<MediaReaderPage> {
   Future<media.MediaContentType> _detectMediaTypeFromChapterCache(
     Book book,
   ) async {
+    if (!mounted) return media.MediaContentType.unknown;
     try {
       final chapterRepo = context.read<ChapterRepository>();
-      final chapters = await chapterRepo.getChaptersByBookUrl(
+      final candidateUrls = await chapterRepo.getChapterMediaUrls(
         book.bookUrl,
-        orderBy: 'index_num ASC',
+        book.durChapterIndex,
       );
-      if (chapters.isEmpty) {
-        return media.MediaContentType.unknown;
-      }
-
-      var targetIndex = book.durChapterIndex;
-      if (targetIndex < 0 || targetIndex >= chapters.length) {
-        targetIndex = 0;
-      }
-      final chapter = chapters[targetIndex];
-
-      final candidateUrls = <String>[
-        if (chapter.resourceUrl != null && chapter.resourceUrl!.isNotEmpty)
-          chapter.resourceUrl!,
-        if (chapter.url.isNotEmpty) chapter.url,
-      ];
       for (final url in candidateUrls) {
         final detected = _mediaTypeDetector.detectFromExtension(url);
         if (detected == media.MediaContentType.audio) {

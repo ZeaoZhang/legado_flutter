@@ -21,7 +21,7 @@ Future<T> _awaitCancelable<T>(Future<T> operation, CancelToken? cancelToken) {
 
 void _consumeCompleterErrors<T>(Completer<T> completer) {
   unawaited(
-    completer.future.then<void>((_) {}, onError: (Object _, StackTrace __) {}),
+    completer.future.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
   );
 }
 
@@ -661,6 +661,7 @@ class HeadlessWebViewService implements WebViewService {
     Duration timeout = const Duration(seconds: 5),
     Duration delayTime = Duration.zero,
     bool trackRedirect = true,
+    String? chapterContentRule,
     CancelToken? cancelToken,
   }) async {
     if (html == null && url == null) {

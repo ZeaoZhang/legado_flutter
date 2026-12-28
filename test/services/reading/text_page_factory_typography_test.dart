@@ -67,6 +67,40 @@ class _PaginationScenario {
 
 void main() {
   test(
+    'short paragraphs, blank lines and wrapped text retain their page offsets and a usable header',
+    () async {
+      final pages = await _paginate(
+        BookChapter(
+          bookUrl: 'local',
+          url: 'chapter',
+          index: 7,
+          title: '第 章 夜雨',
+        ),
+        List.generate(40, (i) => '　　短句$i。\n\n　　清晨的山路有些湿滑，雨还在下。').join('\n'),
+        _testConfig(paragraphSpacing: 4, showTitle: true),
+        pageSize: const Size(275, 320),
+      );
+      expect(pages.length, greaterThan(2));
+      for (final (i, page) in pages.indexed) {
+        expect(page.title, '第8章 夜雨');
+        expect(page.pageIndex, i);
+        expect(page.totalPages, pages.length);
+        expect(
+          page.textStart,
+          page.lines.firstWhere((line) => !line.isTitle).lineStart,
+        );
+        expect(page.textEnd, page.lines.last.lineEnd);
+        for (final line in page.lines.where(
+          (e) => !e.isTitle && e.text.isNotEmpty,
+        )) {
+          expect(line.textLayout, isNotEmpty);
+          expect(line.lineEnd - line.lineStart + 1, line.text.length);
+        }
+      }
+    },
+  );
+
+  test(
     'late pagination preserves bold text and Chinese punctuation after a layout change',
     () async {
       const body = '　　「山月」……中文与 English，保留所有标点。';

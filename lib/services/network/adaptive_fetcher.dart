@@ -200,13 +200,11 @@ class AdaptiveFetcher {
     bool autoResolveLoginRequired = false,
     bool recordDomainFailures = true,
   }) async {
-    if (cancelToken?.isCancelled == true) {
-      throw DioException.requestCancelled(
-        requestOptions: RequestOptions(path: url),
-        reason: 'Request cancelled',
-      );
+    void checkActive() {
+      if (cancelToken?.cancelError case final cancelled?) throw cancelled;
     }
 
+    checkActive();
     final stopwatch = Stopwatch()..start();
     int attempts = 0;
     final String host = Uri.tryParse(url)?.host ?? '';
@@ -238,6 +236,7 @@ class AdaptiveFetcher {
     // HTTP success and ordinary transport errors must not initialize WebKit.
     final startsWithWebView = startStrategy == DomainStrategyType.webView;
     var webViewReady = startsWithWebView && await _ensureWebViewRuntimeReady();
+    checkActive();
     // A cached WebView strategy may outlive runtime availability. Try HTTP
     // in that case, but don't probe again after its response.
     final strategies = startsWithWebView
@@ -256,12 +255,7 @@ class AdaptiveFetcher {
     String? lastFailureReason;
 
     for (final strategy in strategies) {
-      if (cancelToken?.isCancelled == true) {
-        throw DioException.requestCancelled(
-          requestOptions: RequestOptions(path: url),
-          reason: 'Request cancelled',
-        );
-      }
+      checkActive();
       attempts++;
 
       try {
@@ -286,6 +280,7 @@ class AdaptiveFetcher {
           webViewDelayTime: webViewDelayTime,
         );
 
+        checkActive();
         final detection = _antiBotHandler.detectOnly(response);
         if (detection == AntiBotDetectionResult.cloudflareChallenge) {
           stopwatch.stop();
@@ -380,12 +375,7 @@ class AdaptiveFetcher {
         if (!startsWithWebView && cancelToken?.isCancelled != true) {
           webViewReady = await _ensureWebViewRuntimeReady();
         }
-        if (cancelToken?.isCancelled == true) {
-          throw DioException.requestCancelled(
-            requestOptions: RequestOptions(path: url),
-            reason: 'Request cancelled',
-          );
-        }
+        checkActive();
         if (!webViewReady) {
           // 已经没有下一阶段时做“硬/软”分流：
           // - 登录页：必须依赖 WebView，继续抛错。
@@ -429,6 +419,10 @@ class AdaptiveFetcher {
         // 阶段间延迟
         await Future.delayed(_stageDelay);
       } catch (e) {
+        // Closing a search says nothing about the host or its preferred
+        // transport. Preserve the token reason before updating either cache.
+        checkActive();
+        if (e is DioException && CancelToken.isCancel(e)) rethrow;
         lastException = e is Exception ? e : Exception(e.toString());
         lastFailureReason = e.toString();
 
@@ -442,14 +436,6 @@ class AdaptiveFetcher {
             '[AdaptiveFetcher] 阶段 ${strategy.name} 失败: $e',
             name: 'AdaptiveFetcher',
             level: 900,
-          );
-        }
-
-        // 检查是否取消
-        if (cancelToken?.isCancelled == true) {
-          throw DioException.requestCancelled(
-            requestOptions: RequestOptions(path: url),
-            reason: 'Request cancelled',
           );
         }
 

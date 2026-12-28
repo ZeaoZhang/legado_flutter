@@ -32,14 +32,23 @@ typedef CacheProgressCallback =
 
 class _ChapterCacheResult {
   const _ChapterCacheResult(
-    this.isSuccess, [
+    this.body, [
     this.authException,
     this.connectionFailed = false,
   ]);
   final bool connectionFailed;
 
-  final bool isSuccess;
+  final String? body;
+  bool get isSuccess => body != null;
   final NeedsLoginException? authException;
+}
+
+class _ChapterCacheRequest {
+  _ChapterCacheRequest(this.owner);
+
+  final CancelToken? owner;
+  final result = Completer<_ChapterCacheResult>();
+  bool startedDownload = false;
 }
 
 /// 章节缓存服务
@@ -75,12 +84,7 @@ class ChapterCacheService {
     if (!await saved) throw StateError('无法保存缓存并发设置');
   }
 
-  // Set of chapters currently being cached (to avoid duplicate caching)
-  final Set<String> _cachingChapters = {};
-
-  // 等待缓存完成的 Completer 映射
-  final Map<String, Completer<_ChapterCacheResult>> _cachingCompleters = {};
-  final Map<String, CancelToken> _cacheOwners = {};
+  final _cacheRequests = <String, _ChapterCacheRequest>{};
 
   // Cancellation token set
   final Map<String, CancelToken> _cancelTokens = {};
@@ -246,6 +250,34 @@ class ChapterCacheService {
     return _onlineCache.getChapterCacheFilePath(bookUrl, chapterIndex);
   }
 
+  /// A local TOC can have thousands of chapters but only a few cached
+  /// files. Enumerate those files once instead of looking up the book and
+  /// resolving a cache path for every chapter.
+  Future<Set<int>> localCachedIndices(
+    String bookUrl, {
+    required void Function() checkActive,
+  }) async {
+    final cached = <int>{};
+    final pattern = RegExp(r'^chapter_(0|[1-9]\d*)\.txt$');
+    try {
+      final directory = await getCacheDirectory(bookUrl);
+      await for (final entry in directory.list(followLinks: false)) {
+        checkActive();
+        if (entry is! File) continue;
+        final match = pattern.firstMatch(entry.uri.pathSegments.last);
+        final index = match == null ? null : int.tryParse(match[1]!);
+        if (index == null) continue;
+        final stat = await entry.stat();
+        if (stat.type == FileSystemEntityType.file && stat.size > 0) {
+          cached.add(index);
+        }
+      }
+    } on FileSystemException {
+      // A missing cache must not prevent opening the original book.
+    }
+    return cached;
+  }
+
   /// 检查章节是否已缓存
   Future<bool> isCached(String bookUrl, int chapterIndex) async {
     final filePath = await getChapterCacheFilePath(bookUrl, chapterIndex);
@@ -260,7 +292,7 @@ class ChapterCacheService {
   /// 检查章节是否正在缓存中
   bool isChapterCaching(String bookUrl, int chapterIndex) {
     final cacheKey = '${bookUrl}_$chapterIndex';
-    return _cachingChapters.any(
+    return _cacheRequests.keys.any(
       (key) => key == cacheKey || key.startsWith('$cacheKey:'),
     );
   }
@@ -274,10 +306,11 @@ class ChapterCacheService {
   }) async {
     _throwIfCancelled(cancelToken);
     final cacheKey = '${bookUrl}_$chapterIndex';
-    final completer = _cachingCompleters.entries
+    final completer = _cacheRequests.entries
         .where((entry) => entry.key.startsWith('$cacheKey:'))
         .firstOrNull
-        ?.value;
+        ?.value
+        .result;
     if (completer != null) {
       final result = await _awaitCacheOrCancellation(completer, cancelToken);
       _throwIfCancelled(cancelToken);
@@ -365,6 +398,29 @@ class ChapterCacheService {
     bool reportConnectionFailure = false,
     CancelToken? cancelToken,
   }) async {
+    final body = await getChapterContent(
+      book,
+      chapter,
+      useCache: !forceRefresh,
+      nextChapterUrl: nextChapterUrl,
+      propagateAuthException: propagateAuthException,
+      reportConnectionFailure: reportConnectionFailure,
+      cancelToken: cancelToken,
+    );
+    return body != null;
+  }
+
+  /// Readers and preloaders share the body only for the lifetime of a request.
+  /// Publish new text only after validation and a successful cache write.
+  Future<String?> getChapterContent(
+    Book book,
+    BookChapter chapter, {
+    bool useCache = true,
+    String? nextChapterUrl,
+    bool propagateAuthException = false,
+    bool reportConnectionFailure = false,
+    CancelToken? cancelToken,
+  }) async {
     _throwIfCancelled(cancelToken);
     final cacheKey =
         '${book.bookUrl}_${chapter.index}:${ChapterCacheRepository.onlineChapterKey(book, chapter)}';
@@ -372,35 +428,41 @@ class ChapterCacheService {
     // Register before the first await. A resumed task may join an old run
     // while it is draining cancellation; let it take over when that run exits.
     while (true) {
-      final existing = _cachingCompleters[cacheKey];
+      final existing = _cacheRequests[cacheKey];
       if (existing == null) break;
-      final owner = _cacheOwners[cacheKey];
-      final result = await _awaitCacheOrCancellation(existing, cancelToken);
+      final result = await _awaitCacheOrCancellation(
+        existing.result,
+        cancelToken,
+      );
       _throwIfCancelled(cancelToken);
-      if (!result.isSuccess && owner?.isCancelled == true) continue;
+      if (!result.isSuccess && existing.owner?.isCancelled == true) continue;
+      // A forced refresh can reuse a download, but not a disk-only result.
+      if (!useCache && !existing.startedDownload) continue;
       if (reportConnectionFailure && result.connectionFailed) {
         throw const BookSourceNetworkException(message: '暂时无法连接书源');
       }
-      return _resolveCacheResult(
-        result,
-        propagateAuthException: propagateAuthException,
-      );
+      if (propagateAuthException && result.authException != null) {
+        throw result.authException!;
+      }
+      return result.body;
     }
 
-    _cachingChapters.add(cacheKey);
-    final completer = Completer<_ChapterCacheResult>();
-    _cachingCompleters[cacheKey] = completer;
-    if (cancelToken != null) _cacheOwners[cacheKey] = cancelToken;
+    final request = _ChapterCacheRequest(cancelToken);
+    _cacheRequests[cacheKey] = request;
+    final completer = request.result;
 
     try {
-      if (!forceRefresh &&
-          await getCachedOnlineChapter(book, chapter) != null) {
+      if (useCache) {
+        final body = await getCachedOnlineChapter(book, chapter);
         _throwIfCancelled(cancelToken);
-        completer.complete(const _ChapterCacheResult(true));
-        return true;
+        if (body != null) {
+          completer.complete(_ChapterCacheResult(body));
+          return body;
+        }
       }
 
       // 下载章节内容（带重试机制）
+      request.startedDownload = true;
       String? content;
       int retryCount = 0;
 
@@ -448,8 +510,8 @@ class ChapterCacheService {
       }
 
       if (content == null || content.isEmpty) {
-        completer.complete(const _ChapterCacheResult(false));
-        return false;
+        completer.complete(const _ChapterCacheResult(null));
+        return null;
       }
 
       _throwIfCancelled(cancelToken);
@@ -468,40 +530,38 @@ class ChapterCacheService {
           case ChapterBodyIssue.server:
             throw const BookSourceNetworkException(message: '书源暂时不可用');
           case ChapterBodyIssue.invalid:
-            completer.complete(const _ChapterCacheResult(false));
-            return false;
+            completer.complete(const _ChapterCacheResult(null));
+            return null;
         }
       }
 
-      completer.complete(const _ChapterCacheResult(true));
-      return true;
+      completer.complete(_ChapterCacheResult(content));
+      return content;
     } catch (e) {
       if (cancelToken?.isCancelled == true) {
         if (!completer.isCompleted) {
-          completer.complete(const _ChapterCacheResult(false));
+          completer.complete(const _ChapterCacheResult(null));
         }
         rethrow;
       }
       if (e is NeedsLoginException) {
         if (!completer.isCompleted) {
-          completer.complete(_ChapterCacheResult(false, e));
+          completer.complete(_ChapterCacheResult(null, e));
         }
         if (propagateAuthException) {
           rethrow;
         }
-        return false;
+        return null;
       }
       AppLogger.instance.debug('缓存章节失败: ${chapter.title}, 错误: $e');
       final connectionFailed = isConnectionFailure(e);
       if (!completer.isCompleted) {
-        completer.complete(_ChapterCacheResult(false, null, connectionFailed));
+        completer.complete(_ChapterCacheResult(null, null, connectionFailed));
       }
       if (reportConnectionFailure && connectionFailed) rethrow;
-      return false;
+      return null;
     } finally {
-      _cachingChapters.remove(cacheKey);
-      _cachingCompleters.remove(cacheKey);
-      _cacheOwners.remove(cacheKey);
+      _cacheRequests.remove(cacheKey);
     }
   }
 
@@ -518,17 +578,6 @@ class ChapterCacheService {
     }.contains(type),
     _ => false,
   };
-
-  bool _resolveCacheResult(
-    _ChapterCacheResult result, {
-    required bool propagateAuthException,
-  }) {
-    final authException = result.authException;
-    if (propagateAuthException && authException != null) {
-      throw authException;
-    }
-    return result.isSuccess;
-  }
 
   /// 批量缓存章节
   ///
@@ -689,41 +738,6 @@ class ChapterCacheService {
     } catch (e) {
       AppLogger.instance.debug('获取缓存大小失败: $e');
       return 0;
-    }
-  }
-
-  /// 获取章节内容（优先从缓存读取）
-  ///
-  /// [book] 书籍信息
-  /// [chapter] 章节信息
-  /// [useCache] 是否使用缓存
-  /// [nextChapterUrl] 下一章节URL（用于多页内容边界检测）
-  /// 返回章节内容
-  Future<String?> getChapterContent(
-    Book book,
-    BookChapter chapter, {
-    bool useCache = true,
-    String? nextChapterUrl,
-  }) async {
-    try {
-      // 如果使用缓存，先尝试从缓存读取
-      if (useCache) {
-        final cachedContent = await getCachedOnlineChapter(book, chapter);
-        if (cachedContent != null) {
-          return cachedContent;
-        }
-      }
-
-      final saved = await cacheChapter(
-        book,
-        chapter,
-        forceRefresh: !useCache,
-        nextChapterUrl: nextChapterUrl,
-      );
-      return saved ? await getCachedOnlineChapter(book, chapter) : null;
-    } catch (e) {
-      AppLogger.instance.debug('获取章节内容失败: $e');
-      return null;
     }
   }
 

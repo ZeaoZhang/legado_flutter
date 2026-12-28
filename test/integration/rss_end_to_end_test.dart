@@ -219,7 +219,10 @@ void main() {
         ruleTitle: '@css:.title@text',
         ruleLink: '@css:.link@href',
       );
-      await RssTemplateEngine().setVariable('https://example.com', 'keyword123');
+      await RssTemplateEngine().setVariable(
+        'https://example.com',
+        'keyword123',
+      );
 
       await repository.insertOrUpdateSource(testSource);
 
@@ -343,7 +346,7 @@ void main() {
       }
     });
 
-    test('HTTP 错误应该被正确处理', () async {
+    test('唯一频道返回 404 时报告刷新失败且不提交更新时间', () async {
       final testSource = RssSource(
         sourceUrl: 'https://example.com/404',
         sourceName: 'HTTP 错误测试源',
@@ -370,14 +373,28 @@ void main() {
         },
       );
 
-      // HTTP 错误不应该导致整个刷新失败，只是没有文章
-      final result = await mockService.refreshSource('https://example.com/404');
-      expect(result.fetched, equals(0), reason: '404错误不应该获取到文章');
+      final before = await repository.getSourceByUrl(testSource.sourceUrl);
+      await expectLater(
+        mockService.refreshSource(testSource.sourceUrl),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'source',
+            contains(testSource.sourceName),
+          ),
+        ),
+      );
+      final after = await repository.getSourceByUrl(testSource.sourceUrl);
+      expect(after!.lastUpdateTime, before!.lastUpdateTime);
+      expect(
+        await repository.getArticlesByOrigin(testSource.sourceUrl),
+        isEmpty,
+      );
     });
   });
 
   group('RSS 文章去重测试', () {
-    test('重复刷新应该更新现有文章而不是重复插入', () async {
+    test('相同内容跳过更新，标题变化时只更新原文章', () async {
       final testSource = RssSource(
         sourceUrl: 'https://example.com/rss',
         sourceName: '去重测试源',
@@ -396,7 +413,7 @@ void main() {
 
       await repository.insertOrUpdateSource(testSource);
 
-      final mockHtml = '''
+      var mockHtml = '''
         <div class="article">
           <a class="link" href="/article1"><h2 class="title">文章1</h2></a>
         </div>
@@ -430,12 +447,19 @@ void main() {
         'https://example.com/rss',
       );
       expect(result2.inserted, equals(0), reason: '不应该重复插入');
-      expect(result2.updated, equals(1), reason: '应该更新现有文章');
+      expect(result2.fetched, 1);
+      expect(result2.updated, 0, reason: '相同内容无需重复更新');
+
+      mockHtml = mockHtml.replaceFirst('文章1', '更新后的标题');
+      final changed = await mockService.refreshSource(testSource.sourceUrl);
+      expect((changed.inserted, changed.updated), (0, 1));
 
       final articles2 = await repository.getArticlesByOrigin(
         'https://example.com/rss',
       );
       expect(articles2.length, equals(1), reason: '文章数量不应该增加');
+      expect(articles2.single.link, articles1.single.link);
+      expect(articles2.single.title, '更新后的标题');
     });
   });
 }

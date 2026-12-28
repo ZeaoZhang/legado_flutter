@@ -438,7 +438,9 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
             if (showStack)
-              Expanded(child: _buildCenteredFloatingShortcuts(provider, palette)),
+              Expanded(
+                child: _buildCenteredFloatingShortcuts(provider, palette),
+              ),
             panel,
           ],
         );
@@ -750,13 +752,12 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
     required bool showChapterTitle,
   }) {
     final palette = ReaderChromePalette.fromConfig(provider.readConfig);
-    final chapterCount = provider.chapters.length;
-    final chapterIndex = provider.currentChapterIndex;
+    final chapterCount = provider.readableChapterCount;
     final pageCount = provider.currentPages.length;
     final pageIndex = provider.currentPageIndex;
-    final chapterTitle = provider.currentChapter?.title.trim();
+    final chapterTitle = provider.currentChapter?.getDisplayTitle();
     final location = <String>[
-      if (chapterCount > 0) '${chapterIndex + 1}/$chapterCount 章',
+      if (chapterCount > 0) '${provider.currentChapterNumber}/$chapterCount 章',
       if (pageCount > 0) '${pageIndex + 1}/$pageCount 页',
     ];
     return Padding(
@@ -789,7 +790,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
                 icon: CupertinoIcons.chevron_left,
                 label: '上一章',
                 palette: palette,
-                enabled: chapterIndex > 0,
+                enabled: provider.hasPreviousChapter,
                 onTap: () => provider.previousChapter(
                   pageSize: provider.currentPageSize,
                 ),
@@ -822,7 +823,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
                 icon: CupertinoIcons.chevron_right,
                 label: '下一章',
                 palette: palette,
-                enabled: chapterIndex + 1 < chapterCount,
+                enabled: provider.hasNextChapter,
                 onTap: () =>
                     provider.nextChapter(pageSize: provider.currentPageSize),
               ),
@@ -1951,7 +1952,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
       ),
       _CompactToggleRow(
         key: const ValueKey('reader-settings-row-display-top-title'),
-        label: '顶部书名',
+        label: '顶部章节名',
         value: config.showTopTitle,
         palette: palette,
         onChanged: (value) =>

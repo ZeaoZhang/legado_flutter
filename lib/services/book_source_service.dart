@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
+import 'package:legado_ios/apis/network/request_cancellation.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/book_source.dart';
 import 'package:legado_ios/models/book_chapter.dart';
@@ -63,14 +64,6 @@ class BookSourceSearchFailure {
     required this.timestamp,
   });
 }
-
-/// Canonical cancellation reasons that SHOULD be treated as expected
-/// (no failure event, no error state).
-const _expectedCancelReasons = <String>{
-  'reset search view state',
-  'user stopped search',
-  'user paused search',
-};
 
 class BookSourceService {
   static Future<void> _variableStoreSaveQueue = Future<void>.value();
@@ -142,6 +135,11 @@ class BookSourceService {
       final results = await searchFuture.timeout(
         timeout,
         onTimeout: () async {
+          if (isExpectedRequestCancellation(
+            requestContext.cancelToken.cancelError,
+          )) {
+            return _awaitCancelledSearchCleanup(searchFuture);
+          }
           final elapsedMs = DateTime.now().difference(startTime).inMilliseconds;
           final host =
               Uri.tryParse(source.bookSourceUrl)?.host ?? source.bookSourceUrl;
@@ -160,7 +158,7 @@ class BookSourceService {
             ),
           );
           requestContext.cancel('source search timeout');
-          return _awaitTimedOutSearchCleanup(searchFuture);
+          return _awaitCancelledSearchCleanup(searchFuture);
         },
       );
 
@@ -205,7 +203,7 @@ class BookSourceService {
     final elapsedMs = DateTime.now().difference(startTime).inMilliseconds;
 
     // 1. Expected cancellation — no failure event
-    if (_isExpectedCancellation(error)) {
+    if (isExpectedRequestCancellation(error)) {
       return <SearchBook>[];
     }
 
@@ -238,36 +236,11 @@ class BookSourceService {
     return <SearchBook>[];
   }
 
-  /// Return the cancellation reason from a [DioException], reading from
-  /// [DioException.error] first (where Dio 5.9.2 stores
-  /// [CancelToken.cancel] reason), then falling back to [DioException.message].
-  String _normalizeCancelReason(DioException error) {
-    return error.error?.toString() ?? error.message ?? '';
-  }
-
-  /// True when the error is a user-initiated or system-level expected
-  /// cancellation that SHOULD NOT produce a failure event or error state.
-  bool _isExpectedCancellation(Object error) {
-    if (error is DioException && error.type == DioExceptionType.cancel) {
-      final msg = _normalizeCancelReason(error);
-      // Internal timeout is NOT expected — it's classified as timedOut above.
-      if (msg == 'source search timeout') return false;
-      if (_expectedCancelReasons.contains(msg)) return true;
-      // Any other cancel from a known reason phrase is also expected.
-      if (msg.startsWith('user ') || msg.startsWith('reset ')) return true;
-      // Broad fallback: if it's a cancel but not our timeout marker, treat as expected.
-      return true;
-    }
-    return false;
-  }
-
   /// Classify an error into the appropriate [BookSourceSearchOutcomeType].
   ///
   /// Priority: timeout → WebView → rule/config/JSON/JS → login → generic.
   BookSourceSearchOutcomeType _classifyOutcome(Object error) {
-    if (error is DioException &&
-        error.type == DioExceptionType.cancel &&
-        _normalizeCancelReason(error) == 'source search timeout') {
+    if (isDeadlineCancellation(error)) {
       return BookSourceSearchOutcomeType.timedOut;
     }
     if (error is WebViewUnavailableException) {
@@ -339,21 +312,15 @@ class BookSourceService {
     }
   }
 
-  Future<List<SearchBook>> _awaitTimedOutSearchCleanup(
+  Future<List<SearchBook>> _awaitCancelledSearchCleanup(
     Future<List<SearchBook>> searchFuture,
   ) async {
     try {
       // Do not release the caller's per-source concurrency slot while the
-      // engine still owns request resources. The timeout handler has already
-      // cancelled the request context; HTTP/AJAX work should now settle via
-      // its cancellation token or its transport timeout.
+      // engine still owns request resources after a cancellation or timeout.
       await searchFuture;
-    } catch (error) {
-      if (error is DioException && error.type == DioExceptionType.cancel) {
-        return <SearchBook>[];
-      }
-      // Cleanup errors are silent — the timeout outcome is already emitted.
-      return <SearchBook>[];
+    } catch (_) {
+      // Late failures must not publish a second outcome.
     }
     return <SearchBook>[];
   }

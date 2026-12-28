@@ -10,6 +10,7 @@ import 'package:gbk_codec/gbk_codec.dart';
 import 'package:legado_ios/apis/network/anti_crawler_header_builder.dart';
 import 'package:legado_ios/apis/network/encoding_detector.dart';
 import 'package:legado_ios/apis/network/rate_limit_manager.dart';
+import 'package:legado_ios/apis/network/request_cancellation.dart';
 import 'package:legado_ios/apis/network/proxy_manager.dart';
 import 'package:legado_ios/apis/network/proxy_config.dart';
 import 'package:legado_ios/apis/network/cookie_manager.dart';
@@ -708,7 +709,7 @@ class HttpClient {
       }
       return response;
     } on DioException catch (e) {
-      if (_shouldSuppressExpectedCancelLog(e)) {
+      if (isExpectedRequestCancellation(e)) {
         rethrow;
       }
 
@@ -791,20 +792,9 @@ class HttpClient {
     }
   }
 
-  static bool _shouldSuppressExpectedCancelLog(Object error) {
-    if (error is! DioException || error.type != DioExceptionType.cancel) {
-      return false;
-    }
-    final text = '${error.message ?? ''} ${error.error ?? ''}';
-    return text.contains('reset search view state') ||
-        text.contains('user stopped search') ||
-        text.contains('user paused search') ||
-        text.contains('source search finished');
-  }
-
   @visibleForTesting
   static bool shouldSuppressErrorLogForTesting(Object error) =>
-      _shouldSuppressExpectedCancelLog(error);
+      isExpectedRequestCancellation(error);
 
   static String _redactedUrlForLog(String rawUrl) {
     final uri = Uri.tryParse(rawUrl);
@@ -1439,12 +1429,12 @@ class RetryInterceptor extends Interceptor {
 class ErrorHandlingInterceptor extends Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
-    String errorMessage = _getErrorMessage(err);
-    AppLogger.instance.error(
-      '[HTTP ERROR] ${err.requestOptions.uri}: $errorMessage',
-    );
-
-    // 可以在这里添加错误日志记录
+    if (!isExpectedRequestCancellation(err)) {
+      final url = HttpClient._redactedUrlForLog(
+        err.requestOptions.uri.toString(),
+      );
+      AppLogger.instance.error('[HTTP ERROR] $url: ${_getErrorMessage(err)}');
+    }
     super.onError(err, handler);
   }
 

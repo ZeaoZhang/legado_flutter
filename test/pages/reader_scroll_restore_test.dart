@@ -17,6 +17,7 @@ import 'package:legado_ios/repositories/reading_stats_repository.dart';
 import 'package:legado_ios/services/book_source_service.dart';
 import 'package:legado_ios/services/cache/preload_service.dart';
 import 'package:legado_ios/services/purchase/reading_presets.dart';
+import 'package:legado_ios/services/reading/book_reading_service.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/services/javascript/rule_js_executor.dart';
 import 'package:legado_ios/widgets/reading/page_flip_animations.dart';
@@ -87,12 +88,23 @@ void main() {
     ).insertOrUpdateBook(book);
   });
 
-  testWidgets('preset apply and undo align the current text in the viewport', (
-    tester,
-  ) async {
+  // Pump the same widget zone as the reader's serialized preference writes
+  // while allowing the native SQLite rule lookup to finish.
+  Future<T> settleReader<T>(WidgetTester tester, Future<T> work) async {
+    var done = false;
+    final result = work.whenComplete(() => done = true);
+    for (var i = 0; i < 200 && !done; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    expect(done, isTrue, reason: 'Reader operation stalled');
+    return result;
+  }
+
+  Future<void> mountReader(WidgetTester tester) async {
     final sources = BookSourceRepository(databaseService: databaseService);
-    await tester.binding.setSurfaceSize(const Size(360, 1800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MultiProvider(
         providers: [
@@ -112,6 +124,105 @@ void main() {
         child: MaterialApp(home: ReaderPage(book: book)),
       ),
     );
+  }
+
+  testWidgets('scroll saves the first visible line across reader disposal', (
+    tester,
+  ) async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool('reader.guide.scroll', true);
+    await tester.binding.setSurfaceSize(const Size(360, 660));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final viewport = find.byType(ListView);
+    Future<ReadBookProvider> open() async {
+      await mountReader(tester);
+      for (var i = 0; i < 200 && viewport.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      return tester.element(viewport).read<ReadBookProvider>();
+    }
+
+    Future<void> close() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settleReader(tester, BookReadingService.waitForProgressWrites());
+      await tester.pump();
+    }
+
+    try {
+      final reader = await open();
+      final controller = tester.widget<ListView>(viewport).controller!;
+      final height = tester.getSize(viewport).height;
+      final page = reader.currentPages[3];
+      final line = page.lines.firstWhere((line) => line.lineTop > 120);
+      final db = await databaseService.database;
+      await tester.runAsync(() async {
+        await db.execute('CREATE TEMP TABLE saved_offsets (pos INTEGER)');
+        await db.execute('''
+          CREATE TEMP TRIGGER record_scroll AFTER UPDATE OF dur_chapter_pos ON books
+          BEGIN
+            INSERT INTO saved_offsets VALUES (NEW.dur_chapter_pos);
+          END
+        ''');
+      });
+      final scroll = controller.animateTo(
+        3 * height + line.lineTop - 2,
+        duration: const Duration(milliseconds: 600),
+        curve: Curves.linear,
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(reader.currentPageIndex, 2);
+      await tester.pumpAndSettle();
+      await scroll;
+      await tester.pump();
+      expect(reader.currentPageIndex, 3);
+      await settleReader(tester, BookReadingService.waitForProgressWrites());
+      final writes = await tester.runAsync(() => db.query('saved_offsets'));
+      expect(writes?.map((row) => row['pos']), [line.lineStart]);
+      await close();
+      final saved = await tester.runAsync(
+        () => BookRepository(
+          databaseService: databaseService,
+        ).getBookByUrl(book.bookUrl),
+      );
+      expect(saved?.durChapterPos, line.lineStart);
+      final restored = await open();
+      expect(restored.currentPageIndex, 3);
+      expect(
+        tester.getTopLeft(viewport).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(find.text('第1章')).dy),
+      );
+      final scrolling = tester.widget<ListView>(viewport).controller!;
+      expect(scrolling.offset, closeTo(3 * height + line.lineTop, 1));
+      // Jumping explicitly to the same page must clear the in-page anchor.
+      restored.jumpToPage(3);
+      await tester.pumpAndSettle();
+      expect(scrolling.offset, closeTo(3 * height, 1));
+      await close();
+      final jumped = await tester.runAsync(
+        () => BookRepository(
+          databaseService: databaseService,
+        ).getBookByUrl(book.bookUrl),
+      );
+      expect(jumped?.durChapterPos, page.textStart);
+    } finally {
+      await close();
+      RuleJsExecutor.instance.dispose();
+    }
+  });
+
+  testWidgets('preset apply and undo align the current text in the viewport', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 1800));
+    tester.view.padding = const FakeViewPadding(top: 72, bottom: 48);
+    addTearDown(tester.view.resetPadding);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await mountReader(tester);
 
     TextPageWidget? visiblePage() {
       final viewport = find.byType(ListView);
@@ -128,14 +239,16 @@ void main() {
     }
 
     Future<void> waitForVisiblePage(
-      bool Function(TextPageWidget) matches,
-    ) async {
+      bool Function(TextPageWidget) matches, {
+      VoidCallback? onFrame,
+    }) async {
       final deadline = DateTime.now().add(const Duration(seconds: 4));
       while (DateTime.now().isBefore(deadline)) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
         await tester.pump();
+        onFrame?.call();
         final page = visiblePage();
         if (page != null && matches(page)) return;
       }
@@ -144,32 +257,38 @@ void main() {
       );
     }
 
-    // Pump the same widget zone as the reader's serialized preference writes
-    // while allowing the native SQLite rule lookup to finish.
-    Future<T> settleReader<T>(Future<T> work) async {
-      var done = false;
-      final result = work.whenComplete(() => done = true);
-      for (var i = 0; i < 200 && !done; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
-      expect(done, isTrue, reason: 'Reader operation stalled');
-      return result;
-    }
-
     try {
+      var showedEmptyState = false;
+      final firstLayouts = <Object>{};
       await waitForVisiblePage(
-        (widget) =>
-            widget.page.pageIndex == 0 &&
-            widget.page.height > 1500 &&
-            widget.page.textEnd >= book.durChapterPos,
+        (widget) {
+          firstLayouts.add(widget.page);
+          return widget.page.pageIndex == 0 &&
+              widget.page.height ==
+                  tester.getSize(find.byType(ListView)).height &&
+              widget.page.textEnd >= book.durChapterPos;
+        },
+        onFrame: () =>
+            showedEmptyState |= find.text('暂无内容').evaluate().isNotEmpty,
       );
       await tester.pumpAndSettle();
+      firstLayouts.add(visiblePage()!.page);
+      expect(
+        firstLayouts,
+        hasLength(1),
+        reason: 'paginate directly inside SafeArea',
+      );
+      expect(
+        showedEmptyState,
+        isFalse,
+        reason: 'hide empty state while opening',
+      );
+      tester.view.resetPadding();
       expect(find.text('滚动阅读手势'), findsOneWidget);
       await tester.tap(find.text('跳过'));
       await tester.pumpAndSettle();
+      expect(find.text('第1章'), findsOneWidget);
+      expect(find.text(book.name), findsNothing);
       await tester.binding.setSurfaceSize(const Size(360, 420));
       await waitForVisiblePage(
         (widget) =>
@@ -249,7 +368,10 @@ void main() {
       final firstVisible = firstFullyVisibleOffset();
       final original = provider.readConfig;
       final large = ReadingPresets.snapshot(original.copyWith(textSize: 29));
-      expect(await settleReader(provider.applyTypography(large)), isTrue);
+      expect(
+        await settleReader(tester, provider.applyTypography(large)),
+        isTrue,
+      );
       await expectAlignedText(firstVisible, 0);
       expect(provider.readConfig.textSize, 29);
       final next = provider.currentPageIndex + 2;
@@ -261,32 +383,41 @@ void main() {
         reason: 'explicit navigation should align the page start',
       );
 
-      await settleReader(provider.jumpToChapter(1));
+      await settleReader(tester, provider.jumpToChapter(1));
       await waitForVisiblePage((view) => view.page.chapterIndex == 1);
+      expect(find.text('第2章'), findsOneWidget);
+      expect(find.text('第1章'), findsNothing);
       await tester.runAsync(() async => provider.jumpToPage(targetIndex));
       await waitForVisiblePage((view) => view.page.pageIndex == targetIndex);
       controller.jumpTo(controller.offset + 120);
       await tester.pump();
       final later = firstFullyVisibleOffset();
-      expect(await settleReader(provider.undoTypography()), isTrue);
+      expect(await settleReader(tester, provider.undoTypography()), isTrue);
       await expectAlignedText(later, 1);
       expect(provider.canUndoTypography, isFalse);
       expect(provider.readConfig.textSize, original.textSize);
-      await settleReader(provider.updateAnimationType(PageFlipAnimation.none));
+      await settleReader(
+        tester,
+        provider.updateAnimationType(PageFlipAnimation.none),
+      );
       await tester.pumpAndSettle();
       expect(find.text('翻页阅读手势'), findsOneWidget);
       await tester.tap(find.text('开始阅读'));
       await tester.pumpAndSettle();
-      expect(await settleReader(provider.applyTypography(large)), isTrue);
+      expect(
+        await settleReader(tester, provider.applyTypography(large)),
+        isTrue,
+      );
       await tester.pumpAndSettle();
       final visible = tester
           .widget<TextPageWidget>(find.byType(TextPageWidget))
           .page;
       expect(later, inInclusiveRange(visible.textStart, visible.textEnd));
       expect(visible.chapterIndex, 1);
+      expect(find.text('第2章'), findsOneWidget);
       await tester.runAsync(() => provider.nextPage());
       final advanced = provider.currentPage!.textStart;
-      expect(await settleReader(provider.undoTypography()), isTrue);
+      expect(await settleReader(tester, provider.undoTypography()), isTrue);
       await tester.pumpAndSettle();
       final restored = tester
           .widget<TextPageWidget>(find.byType(TextPageWidget))

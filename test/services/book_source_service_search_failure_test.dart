@@ -193,6 +193,29 @@ void main() {
       );
     });
 
+    test(
+      'a cancelled search settling past its deadline emits no timeout',
+      () async {
+        final token = CancelToken();
+        final service = BookSourceService(
+          BookSourceRepository(),
+          bookSourceEngine: _ThrowingEngine(
+            StateError('late completion'),
+            delay: const Duration(milliseconds: 55),
+          ),
+        );
+        final result = service.searchBook(
+          _testSource(),
+          '测试',
+          timeout: const Duration(milliseconds: 15),
+          cancelToken: token,
+        );
+        token.cancel('reset search view state');
+        expect(await result, isEmpty);
+        expect(capturedFailures, isEmpty);
+      },
+    );
+
     test('user cancellation returns [] and emits no failure event', () async {
       final service = BookSourceService(
         BookSourceRepository(),
@@ -514,6 +537,13 @@ void main() {
       );
 
       expect(HttpClient.shouldSuppressErrorLogForTesting(cancelError), isTrue);
+      for (final reason in ['source search timeout', '书源验证超时']) {
+        final deadline = CancelToken()..cancel(reason);
+        expect(
+          HttpClient.shouldSuppressErrorLogForTesting(deadline.cancelError!),
+          isFalse,
+        );
+      }
     });
   });
 

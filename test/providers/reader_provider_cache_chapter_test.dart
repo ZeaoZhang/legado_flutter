@@ -674,17 +674,21 @@ class _SwitchCache extends ChapterCacheService {
   }
 
   @override
-  Future<bool> cacheChapter(
+  Future<String?> getChapterContent(
     Book book,
     BookChapter chapter, {
-    bool forceRefresh = false,
+    bool useCache = true,
     String? nextChapterUrl,
     bool propagateAuthException = false,
     bool reportConnectionFailure = false,
     CancelToken? cancelToken,
   }) async {
+    if (useCache) {
+      final body = await getCachedOnlineChapter(book, chapter);
+      if (body != null) return body;
+    }
     if (reportConnectionFailure) throw const ReaderConnectionFailure();
-    return false;
+    return null;
   }
 }
 
@@ -741,24 +745,28 @@ class _RetryCache extends ChapterCacheService {
   ) async => chapter.index == 0 ? '正文 A' : (_servingB ? '正文 B' : null);
 
   @override
-  Future<bool> cacheChapter(
+  Future<String?> getChapterContent(
     Book book,
     BookChapter chapter, {
-    bool forceRefresh = false,
+    bool useCache = true,
     String? nextChapterUrl,
     bool propagateAuthException = false,
     bool reportConnectionFailure = false,
     CancelToken? cancelToken,
   }) async {
-    if (!propagateAuthException) return false;
+    if (useCache) {
+      final body = await getCachedOnlineChapter(book, chapter);
+      if (body != null) return body;
+    }
+    if (!propagateAuthException) return null;
     if (!_retried) {
       _retried = true;
-      return false;
+      return null;
     }
     retryStarted.complete();
     await recovery.future;
     _servingB = true;
-    return true;
+    return '正文 B';
   }
 }
 

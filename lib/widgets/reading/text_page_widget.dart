@@ -16,6 +16,7 @@ class TextPageWidget extends StatefulWidget {
   final String bookTitle;
   final String bookAuthor;
   final int totalChapters;
+  final int? chapterNumber;
   final String footerMetaText;
   final double footerReservedSpace;
   final double horizontalInset;
@@ -29,6 +30,7 @@ class TextPageWidget extends StatefulWidget {
     this.bookTitle = '',
     this.bookAuthor = '',
     this.totalChapters = 0,
+    this.chapterNumber,
     this.footerMetaText = '',
     this.footerReservedSpace = 0,
     this.horizontalInset = 0,
@@ -159,6 +161,7 @@ class _TextPageWidgetState extends State<TextPageWidget> {
               bookTitle: widget.bookTitle,
               bookAuthor: widget.bookAuthor,
               totalChapters: widget.totalChapters,
+              chapterNumber: widget.chapterNumber,
               footerMetaText: widget.footerMetaText,
               footerReservedSpace: widget.footerReservedSpace,
               horizontalInset:
@@ -194,6 +197,7 @@ class TextPagePainter extends CustomPainter {
   final String bookTitle;
   final String bookAuthor;
   final int totalChapters;
+  final int? chapterNumber;
   final String footerMetaText;
   final double footerReservedSpace;
   final int? selectionStart;
@@ -216,6 +220,7 @@ class TextPagePainter extends CustomPainter {
     this.bookTitle = '',
     this.bookAuthor = '',
     this.totalChapters = 0,
+    this.chapterNumber,
     this.footerMetaText = '',
     this.footerReservedSpace = 0,
     this.selectionStart,
@@ -404,7 +409,7 @@ class TextPagePainter extends CustomPainter {
     final safeTotalChapters = totalChapters > 0 ? totalChapters : 1;
     final leftText = footerMetaText.trim();
     final centerText = showProgress
-        ? '${page.chapterIndex + 1}/$safeTotalChapters 章'
+        ? '${chapterNumber ?? page.chapterIndex + 1}/$safeTotalChapters 章'
         : '';
     final rightText = showProgress
         ? '${page.pageIndex + 1}/$safeTotalPages 页'
@@ -477,6 +482,7 @@ class TextPagePainter extends CustomPainter {
         oldDelegate.bookTitle != bookTitle ||
         oldDelegate.bookAuthor != bookAuthor ||
         oldDelegate.totalChapters != totalChapters ||
+        oldDelegate.chapterNumber != chapterNumber ||
         oldDelegate.footerMetaText != footerMetaText ||
         oldDelegate.footerReservedSpace != footerReservedSpace ||
         oldDelegate.horizontalInset != horizontalInset ||

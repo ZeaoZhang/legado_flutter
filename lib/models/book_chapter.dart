@@ -47,6 +47,15 @@ class BookChapter {
   @JsonKey(name: 'is_volume')
   final bool isVolume;
 
+  /// The rule engine assigns a synthetic title + index URL to unlinked
+  /// volume headings. A volume with a description or a real URL is readable.
+  bool get isSectionHeader =>
+      isVolume &&
+      (tag == null || tag!.trim().isEmpty) &&
+      title.isNotEmpty &&
+      url.startsWith(title) &&
+      int.tryParse(url.substring(title.length)) != null;
+
   // 基础URL
   @JsonKey(name: 'base_url')
   final String baseUrl;
@@ -204,6 +213,31 @@ class BookChapter {
   @override
   int get hashCode => bookUrl.hashCode ^ index.hashCode;
 
+  // Some sites render the number separately (e.g. CSS counters). Preserve
+  // the rest of the name and use the canonical index, never the filtered row.
+  static final _blankNumber = RegExp(r'^第[\s\u200B-\u200D\uFEFF]*章');
+
+  static bool isMissingTitle(String value) {
+    final text = value.trim();
+    return text.isEmpty ||
+        text == 'null' ||
+        text == 'undefined' ||
+        text == '[]' ||
+        text == '{}' ||
+        text == '[object Object]';
+  }
+
+  static bool needsTitleFallback(String value) =>
+      isMissingTitle(value) || _blankNumber.hasMatch(value.trimLeft());
+
+  static String titleWithFallback(String value, int index) {
+    final text = value.trim();
+    if (isMissingTitle(text)) return '第${index + 1}章';
+    if (!text.startsWith('第')) return text;
+    final match = _blankNumber.firstMatch(text);
+    return match == null ? text : '第${index + 1}章${text.substring(match.end)}';
+  }
+
   /// 获取显示用的章节标题(清理后的标题)
   ///
   /// 参考 Kotlin 版本 BookChapter.getDisplayTitle() 和 BookHelp.getPureChapterName() 逻辑
@@ -218,7 +252,7 @@ class BookChapter {
   /// - 1: 转为简体
   /// - 2: 转为繁体
   String getDisplayTitle({int chineseConverterType = 0}) {
-    var displayTitle = title;
+    var displayTitle = titleWithFallback(title, index);
 
     // 1. 清理换行符
     displayTitle = displayTitle.replaceAll(RegExp(r'[\r\n]+'), '');
@@ -232,7 +266,7 @@ class BookChapter {
     // 清理开头的标签模式: [付费], {VIP}, (新) 等
     // 匹配: 开头的括号 + 非括号内容(不包含空格或短文本) + 闭合括号
     displayTitle = displayTitle.replaceFirst(
-      RegExp(r'^[\[\{(【《〔〖][^\[\]\{\}()【】《》〔〕〖〗\s]{1,4}[\]\})】》〕〗]\s*'),
+      RegExp(r'^[\[\{(【《〔〖][^\[\]\{\}()【】《》〔〕〖〗\s]{1,4}[\]\})】》〕〗]\s*(?=\S)'),
       '',
     );
 
@@ -268,6 +302,6 @@ class BookChapter {
         break; // 不转换
     }
 
-    return displayTitle;
+    return titleWithFallback(displayTitle, index);
   }
 }

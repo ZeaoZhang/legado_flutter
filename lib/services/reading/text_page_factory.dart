@@ -40,7 +40,6 @@ class TextPageFactory {
     double bottomOverlayHeight = 0,
     double topOverlayHeight = 0,
   }) async {
-    final pages = <TextPage>[];
     // Snapshot metrics before awaiting rules: a newer layout can dispose
     // the old factory while this pagination pass is suspended.
     final estimatedLineHeight = _prototypePainter.preferredLineHeight;
@@ -62,8 +61,9 @@ class TextPageFactory {
       rules,
       isTitle: true,
     );
-    final processedTitle = BookMetadataSanitizer.sanitizeChapterTitle(
-      replacedTitle,
+    final processedTitle = BookChapter.titleWithFallback(
+      BookMetadataSanitizer.sanitizeChapterTitle(replacedTitle),
+      chapter.index,
     );
 
     // Calculate available area for text via shared layout metrics.
@@ -85,58 +85,51 @@ class TextPageFactory {
       return [_buildEmptyPage(chapter, pageSize, processedTitle)];
     }
 
-    // Split content into paragraphs and then into lines using TextPainter
-    final paragraphs = processedContent.split('\n'); // Use processedContent
-    final allInternalLines =
-        <_InternalTextLine>[]; // Use an internal class to hold TextPainter data
+    final textStyle = config.textStyle.copyWith(
+      color: config.textColor,
+      letterSpacing: config.letterSpacing,
+      height: config.lineSpacing,
+    );
+    final paragraphExtraHeight = config.paragraphSpacing.clamp(0.0, 40.0);
+    final paragraphs = processedContent.split('\n');
+    final lines = <TextLine>[];
 
     int globalCharIndex = 0;
     for (final paragraph in paragraphs) {
       if (paragraph.isEmpty) {
-        // Add an empty line for paragraph spacing or empty lines
-        allInternalLines.add(
-          _createInternalTextLine(
-            '',
-            globalCharIndex,
-            availableWidth,
-            estimatedLineHeight,
-            isTitle: false,
-            isParagraphStart: false,
+        lines.add(
+          TextLine(
+            textSpan: TextSpan(text: '', style: textStyle),
+            textLayout: const [],
+            lineTop: 0,
+            lineBottom: estimatedLineHeight,
+            height: estimatedLineHeight,
+            lineStart: globalCharIndex,
+            lineEnd: globalCharIndex - 1,
             isParagraphEnd: true,
           ),
         );
-        globalCharIndex += 1; // Account for the newline character
+        globalCharIndex++;
         continue;
       }
 
-      final textStyle = config.textStyle.copyWith(
-        color: config.textColor,
-        letterSpacing: config.letterSpacing,
-        height: config.lineSpacing,
-      );
-
+      final paragraphSpan = TextSpan(text: paragraph, style: textStyle);
       final textPainter = TextPainter(
-        text: TextSpan(text: paragraph, style: textStyle),
+        text: paragraphSpan,
         textDirection: TextDirection.ltr,
         textAlign: config.textAlign,
       );
       try {
         textPainter.layout(maxWidth: availableWidth);
 
-        final lines = textPainter.computeLineMetrics();
-
-        // Track the character offset within the paragraph
-        final paragraphExtraHeight = config.paragraphSpacing.clamp(0.0, 40.0);
+        final metrics = textPainter.computeLineMetrics();
         int paragraphCharOffset = 0;
-        for (int lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-          final lineMetric = lines[lineIndex];
-          // Use the current character offset to get the line boundary
+        for (int lineIndex = 0; lineIndex < metrics.length; lineIndex++) {
+          final lineMetric = metrics[lineIndex];
           final lineRange = textPainter.getLineBoundary(
             TextPosition(offset: paragraphCharOffset),
           );
-          final lineText = paragraph.substring(lineRange.start, lineRange.end);
-
-          final isLastLine = lineIndex == lines.length - 1;
+          final isLastLine = lineIndex == metrics.length - 1;
           final availableParagraphSpacing = isLastLine
               ? (contentHeight - lineMetric.height).clamp(0.0, double.infinity)
               : 0.0;
@@ -146,14 +139,34 @@ class TextPageFactory {
                   .clamp(0.0, availableParagraphSpacing)
                   .toDouble();
 
-          allInternalLines.add(
-            _createInternalTextLine(
-              lineText,
-              globalCharIndex + lineRange.start,
-              availableWidth,
-              effectiveHeight,
+          // A full single-line paragraph already has the exact layout we need.
+          // Wrapped fragments need their own origin and alignment for selection.
+          final whole =
+              lineRange.start == 0 && lineRange.end == paragraph.length;
+          final span = whole
+              ? paragraphSpan
+              : TextSpan(
+                  text: lineRange.textInside(paragraph),
+                  style: textStyle,
+                );
+          final selection = TextSelection(
+            baseOffset: 0,
+            extentOffset: lineRange.end - lineRange.start,
+          );
+          final boxes = whole
+              ? textPainter.getBoxesForSelection(selection)
+              : _measureWrappedLine(span, selection, availableWidth);
+          lines.add(
+            TextLine(
+              textSpan: span,
+              textLayout: boxes,
+              lineTop: 0,
+              lineBottom: effectiveHeight,
+              height: effectiveHeight,
+              lineStart: globalCharIndex + lineRange.start,
+              lineEnd: globalCharIndex + lineRange.end - 1,
               isParagraphStart: lineIndex == 0,
-              isParagraphEnd: lineIndex == lines.length - 1,
+              isParagraphEnd: isLastLine,
             ),
           );
 
@@ -169,108 +182,11 @@ class TextPageFactory {
     // A line taller than the entire content area cannot be laid out without
     // clipping. Return a safe page and let the reader relayout when its
     // viewport becomes large enough.
-    if (allInternalLines.any((line) => line.height > contentHeight)) {
+    if (lines.any((line) => line.height > contentHeight)) {
       return [_buildEmptyPage(chapter, pageSize, processedTitle)];
     }
 
-    // Paginate the lines. The opening paragraph rhythm changes line heights,
-    // so apply it while deciding page breaks instead of only after a page has
-    // already been selected. Otherwise the first page can overflow its
-    // reserved bottom inset after the extra spacing is added.
-    List<TextLine> currentPageLines = [];
-    int pageIndex = 0;
-    int pageTextStart = 0;
-
-    for (int i = 0; i < allInternalLines.length; i++) {
-      final internalLine = allInternalLines[i];
-      final currentLine = internalLine.toTextLine();
-      final candidatePageLines = List<TextLine>.from(currentPageLines);
-
-      if (config.showTitle && pageIndex == 0 && candidatePageLines.isEmpty) {
-        final titleLine = _createTitleLine(processedTitle, availableWidth);
-        // 额外给标题下方留出少量间距，避免标题与正文贴得太紧
-        candidatePageLines.add(
-          _copyTextLineWithHeight(titleLine, titleLine.height + 12.0),
-        );
-      }
-
-      candidatePageLines.add(currentLine);
-      final candidateLinesForLayout = pageIndex == 0
-          ? _applyOpeningParagraphRhythm(
-              candidatePageLines,
-              maxLineHeight: contentHeight,
-            )
-          : candidatePageLines;
-
-      // Check if adding this line exceeds page height, including any opening
-      // rhythm that will be present when the page is laid out.
-      final candidateExceedsContentHeight =
-          _pageLinesHeight(candidateLinesForLayout) > contentHeight;
-      if (candidateExceedsContentHeight && currentPageLines.isNotEmpty) {
-        final pageLinesToFinalize = pageIndex == 0
-            ? _applyOpeningParagraphRhythm(
-                currentPageLines,
-                maxLineHeight: contentHeight,
-              )
-            : currentPageLines;
-        // Finalize current page
-        pages.add(
-          _buildTextPage(
-            chapter.copyWith(title: processedTitle), // Use processedTitle
-            pageSize,
-            pageIndex,
-            pageLinesToFinalize,
-            pageTextStart,
-            allInternalLines[i - 1].lineEnd, // End of previous line
-            topInset: metrics.topInset,
-          ),
-        );
-        pageIndex++;
-        pageTextStart = internalLine.lineStart; // Start of new page
-        currentPageLines = [currentLine];
-      } else if (candidateExceedsContentHeight &&
-          pageIndex == 0 &&
-          candidatePageLines.any((line) => line.isTitle)) {
-        // On a short viewport the title is optional decoration. Preserve the
-        // first body line rather than allowing the title to push it off-page.
-        final bodyOnlyLines = _applyOpeningParagraphRhythm([
-          currentLine,
-        ], maxLineHeight: contentHeight);
-        if (_pageLinesHeight(bodyOnlyLines) > contentHeight) {
-          return [_buildEmptyPage(chapter, pageSize, processedTitle)];
-        }
-        currentPageLines = [currentLine];
-      } else if (candidateExceedsContentHeight) {
-        return [_buildEmptyPage(chapter, pageSize, processedTitle)];
-      } else {
-        currentPageLines = candidatePageLines;
-      }
-    }
-
-    // Add the last page if not empty
-    if (currentPageLines.isNotEmpty) {
-      var lastPageLines = currentPageLines;
-      if (pageIndex == 0) {
-        lastPageLines = _applyOpeningParagraphRhythm(
-          lastPageLines,
-          maxLineHeight: contentHeight,
-        );
-      }
-      pages.add(
-        _buildTextPage(
-          chapter.copyWith(title: processedTitle), // Use processedTitle
-          pageSize,
-          pageIndex,
-          lastPageLines,
-          pageTextStart,
-          allInternalLines.last.lineEnd, // End of last line
-          topInset: metrics.topInset,
-        ),
-      );
-    }
-
-    // 如果没有生成任何页面（内容为空或只有空白），返回一个占位页面
-    if (pages.isEmpty) {
+    if (lines.isEmpty) {
       return [
         _buildPlaceholderPage(
           chapter,
@@ -283,23 +199,64 @@ class TextPageFactory {
       ];
     }
 
-    // Update totalPages for each page
-    final updatedPages = pages.map((page) {
+    // Only the opening page needs to reconsider paragraph spacing as lines
+    // arrive. Later pages have fixed line heights, so accumulate each once.
+    final pages = <List<TextLine>>[];
+    var current = <TextLine>[];
+    var height = 0.0;
+    if (config.showTitle) {
+      final title = _createTitleLine(processedTitle, availableWidth);
+      current.add(_copyTextLineWithHeight(title, title.height + 12));
+    }
+    List<TextLine> opening(List<TextLine> page) =>
+        _applyOpeningParagraphRhythm(page, maxLineHeight: contentHeight);
+
+    for (final line in lines) {
+      if (pages.isEmpty) {
+        final candidate = [...current, line];
+        if (_pageLinesHeight(opening(candidate)) <= contentHeight) {
+          current = candidate;
+          continue;
+        }
+        // Never leave the first body line on a page by itself after a
+        // title-only page. Drop the decorative title on short viewports.
+        if (current.length == 1 && current.first.isTitle) {
+          current = [line];
+          continue;
+        }
+        if (current.isEmpty) {
+          return [_buildEmptyPage(chapter, pageSize, processedTitle)];
+        }
+        pages.add(opening(current));
+        current = [];
+      } else if (height + line.height > contentHeight) {
+        pages.add(current);
+        current = [];
+        height = 0;
+      }
+      current.add(line);
+      height += line.height;
+    }
+    if (current.isNotEmpty) {
+      pages.add(pages.isEmpty ? opening(current) : current);
+    }
+
+    // Build each page once, after the total page count is known.
+    return List.generate(pages.length, (index) {
+      final pageLines = pages[index];
       return TextPage(
-        lines: page.lines,
-        title: page.title,
-        pageIndex: page.pageIndex,
+        lines: _layoutPageLines(pageLines, topInset: metrics.topInset),
+        title: processedTitle,
+        pageIndex: index,
         totalPages: pages.length,
         chapterIndex: chapter.index,
         chapterTitle: chapter.title,
-        width: page.width,
-        height: page.height,
-        textStart: page.textStart,
-        textEnd: page.textEnd,
+        width: pageSize.width,
+        height: pageSize.height,
+        textStart: index == 0 ? 0 : pageLines.first.lineStart,
+        textEnd: pageLines.last.lineEnd,
       );
-    }).toList();
-
-    return updatedPages;
+    });
   }
 
   List<TextLine> _applyOpeningParagraphRhythm(
@@ -399,82 +356,22 @@ class TextPageFactory {
     }
   }
 
-  _InternalTextLine _createInternalTextLine(
-    String text,
-    int globalCharIndex,
+  List<TextBox> _measureWrappedLine(
+    TextSpan span,
+    TextSelection selection,
     double availableWidth,
-    double lineHeight, {
-    bool isTitle = false,
-    bool isParagraphStart = false,
-    bool isParagraphEnd = false,
-    LineMetrics? lineMetric,
-  }) {
-    final textStyle = config.textStyle.copyWith(
-      color: config.textColor,
-      letterSpacing: config.letterSpacing,
-      fontWeight: isTitle || config.textBold
-          ? FontWeight.bold
-          : FontWeight.normal,
-      fontSize: isTitle
-          ? config.textStyle.fontSize! * 1.2
-          : config.textStyle.fontSize,
-      height: config.lineSpacing,
-    );
-
-    final textPainter = TextPainter(
-      text: TextSpan(text: text, style: textStyle),
+  ) {
+    final painter = TextPainter(
+      text: span,
       textDirection: TextDirection.ltr,
-      textAlign: isTitle ? TextAlign.center : config.textAlign,
+      textAlign: config.textAlign,
     );
     try {
-      textPainter.layout(maxWidth: availableWidth);
-
-      final effectiveLineHeight =
-          lineMetric?.height ??
-          (lineHeight > 0 ? lineHeight : textPainter.preferredLineHeight);
-
-      return _InternalTextLine(
-        textSpan: TextSpan(text: text, style: textStyle),
-        textLayout: textPainter.getBoxesForSelection(
-          TextSelection(baseOffset: 0, extentOffset: text.length),
-        ),
-        lineTop: 0, // Will be adjusted by TextPagePainter
-        lineBottom: effectiveLineHeight, // Will be adjusted
-        lineStart: globalCharIndex,
-        lineEnd: globalCharIndex + text.length - 1,
-        isTitle: isTitle,
-        isParagraphStart: isParagraphStart,
-        isParagraphEnd: isParagraphEnd,
-        height: effectiveLineHeight,
-        lineMetric: lineMetric,
-      );
+      painter.layout(maxWidth: availableWidth);
+      return painter.getBoxesForSelection(selection);
     } finally {
-      textPainter.dispose();
+      painter.dispose();
     }
-  }
-
-  TextPage _buildTextPage(
-    BookChapter chapter,
-    Size pageSize,
-    int pageIndex,
-    List<TextLine> lines,
-    int textStart,
-    int textEnd, {
-    double topInset = 0,
-  }) {
-    final positionedLines = _layoutPageLines(lines, topInset: topInset);
-    return TextPage(
-      lines: positionedLines,
-      title: chapter.title,
-      pageIndex: pageIndex,
-      totalPages: 0, // Will be updated later
-      chapterIndex: chapter.index,
-      chapterTitle: chapter.title,
-      width: pageSize.width,
-      height: pageSize.height,
-      textStart: textStart,
-      textEnd: textEnd,
-    );
   }
 
   TextPage _buildEmptyPage(
@@ -587,50 +484,5 @@ class TextPageFactory {
 
   void dispose() {
     _prototypePainter.dispose();
-  }
-}
-
-// Internal class to hold TextPainter related data before converting to TextLine
-class _InternalTextLine {
-  final TextSpan textSpan;
-  final List<TextBox> textLayout;
-  final double lineTop;
-  final double lineBottom;
-  final int lineStart;
-  final int lineEnd;
-  final bool isTitle;
-  final bool isParagraphStart;
-  final bool isParagraphEnd;
-  final double height;
-  final LineMetrics?
-  lineMetric; // Store LineMetrics for more accurate height/width
-
-  _InternalTextLine({
-    required this.textSpan,
-    required this.textLayout,
-    required this.lineTop,
-    required this.lineBottom,
-    required this.lineStart,
-    required this.lineEnd,
-    this.isTitle = false,
-    this.isParagraphStart = false,
-    this.isParagraphEnd = false,
-    required this.height,
-    this.lineMetric,
-  });
-
-  TextLine toTextLine() {
-    return TextLine(
-      textSpan: textSpan,
-      textLayout: textLayout,
-      lineTop: lineTop,
-      lineBottom: lineBottom,
-      lineStart: lineStart,
-      lineEnd: lineEnd,
-      isTitle: isTitle,
-      isParagraphStart: isParagraphStart,
-      isParagraphEnd: isParagraphEnd,
-      height: height,
-    );
   }
 }

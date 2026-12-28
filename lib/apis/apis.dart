@@ -23,7 +23,7 @@ export 'source/book_source_debug_service.dart';
 export 'source/book_source_engine.dart';
 export 'source/book_source_import_export_service.dart';
 export 'source/book_source_rule_engine.dart';
-export 'source/book_source_validation_service.dart' hide Semaphore;
+export 'source/book_source_validation_service.dart';
 
 // Sync APIs
 // export 'sync/sync_service.dart';
