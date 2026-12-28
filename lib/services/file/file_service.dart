@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as path;
-import 'package:gbk_codec/gbk_codec.dart' show gbk_bytes;
+import 'package:charset/charset.dart' show gbk;
 import 'package:legado_ios/constants/book_file_formats.dart';
 import 'package:legado_ios/constants/app_constants.dart';
 import 'package:legado_ios/utils/logger.dart';
@@ -306,7 +306,7 @@ class FileService {
               // UTF-8解码失败，自动尝试GBK（容错机制）
               AppLogger.instance.error('UTF-8解码失败，尝试GBK: $e');
               try {
-                return gbk_bytes.decode(bytes);
+                return gbk.decode(bytes, allowMalformed: true);
               } catch (gbkError) {
                 // GBK也失败，使用宽容模式的UTF-8
                 AppLogger.instance.error('GBK解码也失败，使用UTF-8宽容模式: $gbkError');
@@ -333,14 +333,14 @@ class FileService {
           case 'gb2312':
           case 'gb18030':
             // 使用GBK解码器
-            return gbk_bytes.decode(bytes);
+            return gbk.decode(bytes, allowMalformed: true);
           default:
             // 默认尝试UTF-8，失败则尝试GBK
             try {
               return utf8.decode(bytes, allowMalformed: false);
             } catch (e) {
               AppLogger.instance.error('默认UTF-8解码失败，尝试GBK: $e');
-              return gbk_bytes.decode(bytes);
+              return gbk.decode(bytes, allowMalformed: true);
             }
         }
       } else {
@@ -436,7 +436,7 @@ class FileService {
     String? gbkDecoded;
 
     try {
-      gbkDecoded = gbk_bytes.decode(sample);
+      gbkDecoded = gbk.decode(sample, allowMalformed: true);
 
       // 统计中文字符
       final chinesePattern = RegExp(r'[\u4e00-\u9fa5]');
@@ -502,7 +502,7 @@ class FileService {
       final List<int> fallbackBytes = fileLength > bytes.length
           ? await file.readAsBytes()
           : bytes;
-      final decoded = gbk_bytes.decode(fallbackBytes);
+      final decoded = gbk.decode(fallbackBytes, allowMalformed: true);
       // 检查是否有明显的乱码特征
       final garbledCount = RegExp(r'[�\uFFFD锟斤拷]').allMatches(decoded).length;
       if (garbledCount < 10) {

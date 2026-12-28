@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gbk_codec/gbk_codec.dart';
+import 'package:charset/charset.dart' show gbk;
 import 'package:legado_ios/apis/network/charset_recognizer.dart';
 
 void main() {
@@ -56,7 +56,7 @@ void main() {
       final recognizer = CharsetRecognizer();
 
       final matches = recognizer.detectAll(
-        Uint8List.fromList(gbk_bytes.encode('第一章 这是一个测试标题')),
+        Uint8List.fromList(gbk.encode('第一章 这是一个测试标题')),
       );
 
       expect(matches.map((match) => match.name), contains('GB18030'));

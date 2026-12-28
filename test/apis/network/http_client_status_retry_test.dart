@@ -2,7 +2,6 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gbk_codec/gbk_codec.dart';
 import 'package:legado_ios/apis/network/http_client.dart' as legado;
 
 class _StatusSequenceAdapter implements HttpClientAdapter {
@@ -43,7 +42,14 @@ void main() {
     final adapter = _StatusSequenceAdapter(
       [200],
       responseBody: ResponseBody.fromBytes(
-        gbk_bytes.encode(html),
+        // Fixed GB2312 wire bytes, independent of the decoder under test.
+        [
+          ...'<html><title>'.codeUnits,
+          0xcd, 0xc6, 0xca, 0xe9, 0xcd, 0xf8,
+          ...'</title><a>'.codeUnits,
+          0xd0, 0xfe, 0xbb, 0xc3, 0xd0, 0xa1, 0xcb, 0xb5,
+          ...'</a></html>'.codeUnits,
+        ],
         200,
         headers: {Headers.contentTypeHeader: ['text/html; charset=gb2312']},
       ),

@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gbk_codec/gbk_codec.dart' show gbk_bytes;
+import 'package:charset/charset.dart' show gbk;
 import 'package:legado_ios/services/file/txt_parser.dart';
 import 'package:legado_ios/repositories/chapter_repository.dart';
 import 'package:legado_ios/services/database/database_service.dart';
@@ -222,12 +222,12 @@ Third body.
 第二章：结束
 　　本章正文乙。
 ''';
-    await file.writeAsBytes(gbk_bytes.encode(source));
+    await file.writeAsBytes(gbk.encode(source));
     final parser = TxtParser();
 
     final chapters = await parser.parseChapters(file);
     final secondTitleStart = source.indexOf('第二章：结束');
-    final expectedFirstEnd = gbk_bytes
+    final expectedFirstEnd = gbk
         .encode(source.substring(0, secondTitleStart))
         .length;
     final firstContent = await parser.getChapterContent(file, chapters.first);

@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gbk_codec/gbk_codec.dart';
+import 'package:charset/charset.dart' show gbk;
 import 'package:legado_ios/apis/network/encoding_detector.dart';
 
 void main() {
@@ -65,7 +65,7 @@ void main() {
     test('无声明的 GBK 书目不受长 ASCII 页头影响', () {
       final html =
           '<html><!--${'x' * 9000}--><h4>山海纪</h4><small>云舟 / 著</small></html>';
-      final bytes = Uint8List.fromList(gbk_bytes.encode(html));
+      final bytes = Uint8List.fromList(gbk.encode(html));
       expect(
         EncodingDetector.decode(
           bytes: bytes,
@@ -78,7 +78,7 @@ void main() {
       const text = '第一章 山海之间的故事，这是一个中文小说正文测试。';
       expect(
         EncodingDetector.decode(
-          bytes: Uint8List.fromList(gbk_bytes.encode(text)),
+          bytes: Uint8List.fromList(gbk.encode(text)),
           contentType: 'text/html; charset=utf-8',
         ),
         text,
@@ -104,7 +104,7 @@ void main() {
 
     test('声明 GB2312 时按 GBK 解码中文内容', () {
       const text = '第一章 测试标题';
-      final bytes = Uint8List.fromList(gbk_bytes.encode(text));
+      final bytes = Uint8List.fromList(gbk.encode(text));
 
       expect(
         EncodingDetector.decode(bytes: bytes, declaredEncoding: 'gb2312'),

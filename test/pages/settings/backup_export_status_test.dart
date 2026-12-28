@@ -123,6 +123,7 @@ void main() {
     );
     expect(find.text('正在导出数据...'), findsNothing);
     expect(find.text('导出文件已生成，已取消分享'), findsOneWidget);
+    expect(find.text(p.basename(shares.single.single)), findsOneWidget);
 
     shareResult = PlatformException(code: 'failed');
     await pumpUntil(
@@ -131,6 +132,10 @@ void main() {
       action: () => tester.tap(find.text('导出数据')),
     );
     expect(find.text('正在导出数据...'), findsNothing);
+
+    for (final share in shares) {
+      expect(find.text(p.basename(share.single)), findsOneWidget);
+    }
 
     shareResult = 'ok';
     await pumpUntil(

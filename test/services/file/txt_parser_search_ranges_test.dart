@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gbk_codec/gbk_codec.dart' show gbk_bytes;
+import 'package:charset/charset.dart' show gbk;
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/services/file/file_service.dart';
 import 'package:legado_ios/services/file/txt_parser.dart';
@@ -112,7 +112,7 @@ void main() {
   test('GBK 字节范围按保存编码直接解码', () async {
     final file = File('${tempDir.path}/gbk.txt');
     const source = '第一章：开始\n　　甲段正文。\n第二章：继续\n　　乙段正文。\n';
-    await file.writeAsBytes(gbk_bytes.encode(source));
+    await file.writeAsBytes(gbk.encode(source));
     final parser = TxtParser();
     final chapters = await parser.parseChapters(file);
     final counting = _CountingFile(file);
@@ -168,7 +168,7 @@ void main() {
   test('编码兼容回退按整文件统计乱码，与旧版阈值一致', () async {
     final file = File('${tempDir.path}/compat_fallback.txt');
     final head = <int>[0xB5, ...List.filled(16383, 0x41)];
-    final tail = gbk_bytes.encode('锟斤拷' * 4);
+    final tail = gbk.encode('锟斤拷' * 4);
     await file.writeAsBytes([...head, ...tail]);
     expect(await file.length(), greaterThan(16384));
     expect(await FileService().detectFileEncoding(file), 'utf-8');

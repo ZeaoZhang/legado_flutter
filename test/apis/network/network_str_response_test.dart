@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gbk_codec/gbk_codec.dart';
+import 'package:charset/charset.dart' show gbk;
 import 'package:http_mock_adapter/http_mock_adapter.dart';
 import 'package:legado_ios/apis/network/http_client.dart';
 import 'package:legado_ios/apis/network/network_str_response.dart';
@@ -30,7 +30,7 @@ void main() {
       final response = Response<Uint8List>(
         requestOptions: RequestOptions(path: 'https://example.com/gbk'),
         statusCode: 200,
-        data: Uint8List.fromList(gbk_bytes.encode(text)),
+        data: Uint8List.fromList(gbk.encode(text)),
         headers: Headers.fromMap({
           'content-type': ['text/plain; charset=gbk'],
         }),

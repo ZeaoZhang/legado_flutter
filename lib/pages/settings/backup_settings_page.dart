@@ -43,6 +43,8 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
   bool _isLoading = false;
   String? _statusMessage;
   List<Map<String, dynamic>> _backupFiles = [];
+  int _backupListRevision = 0;
+  late final Future<void> _initialLoad;
 
   // 自动备份设置
   bool _autoBackupEnabled = false;
@@ -52,7 +54,7 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
   @override
   void initState() {
     super.initState();
-    _initConfigRepo();
+    _initialLoad = _initConfigRepo();
   }
 
   Future<void> _initConfigRepo() async {
@@ -119,6 +121,7 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
   }
 
   Future<void> _loadBackupFiles() async {
+    final revision = ++_backupListRevision;
     try {
       final backupDir = await _backupService.backupDirectory();
       final transferDir = p.join(
@@ -143,7 +146,7 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
           AppLogger.instance.error('加载备份信息失败: ${file.path}', e);
         }
       }
-      if (!mounted) return;
+      if (!mounted || revision != _backupListRevision) return;
 
       setState(() {
         _backupFiles = backupInfos;
@@ -195,6 +198,8 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
       _statusMessage = '正在导出数据...';
     });
     try {
+      await _initialLoad;
+      if (!mounted) return;
       final dir = await getApplicationDocumentsDirectory();
       final stamp = DateTime.now().microsecondsSinceEpoch;
       final name = 'legado_transfer_$stamp.${TransferArchive.extension}';
@@ -202,14 +207,21 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
         p.join(dir.path, 'backups', name),
       );
       if (!mounted) return;
+      // The archive is already durable, regardless of the share sheet result.
+      // Do not let an older directory scan overwrite this newly created row.
+      final info = await _backupService.getBackupInfo(path);
+      if (!mounted) return;
+      setState(() {
+        _backupListRevision++;
+        _backupFiles.removeWhere((file) => file['path'] == path);
+        _backupFiles.insert(0, info);
+      });
       final outcome = await ShareHelper.shareFileOutcome(
         path,
         context: context,
         subject: 'Legado 数据导出',
         reportFailure: false,
       );
-      if (!mounted) return;
-      await _loadBackupFiles();
       if (!mounted) return;
       setState(() {
         _statusMessage = switch (outcome) {

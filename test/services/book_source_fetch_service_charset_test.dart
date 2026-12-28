@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:gbk_codec/gbk_codec.dart';
+import 'package:charset/charset.dart' show gbk;
 import 'package:legado_ios/models/book_source.dart';
 import 'package:legado_ios/services/book_source_fetch_service.dart';
 import 'package:legado_ios/services/network/domain_strategy_cache.dart';
@@ -41,7 +41,7 @@ void main() {
           request.response.add(
             request.uri.query == 'utf8'
                 ? utf8.encode(html)
-                : gbk_bytes.encode(html),
+                : gbk.encode(html),
           );
           await request.response.close();
           return;
@@ -55,7 +55,7 @@ void main() {
             HttpHeaders.contentTypeHeader,
             'text/html',
           );
-          request.response.add(gbk_bytes.encode(html));
+          request.response.add(gbk.encode(html));
           await request.response.close();
           return;
         }

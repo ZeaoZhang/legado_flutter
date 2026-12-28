@@ -65,9 +65,9 @@ runs:
         path: |
           ~/.pub-cache
           ${{ inputs.working-directory }}/.dart_tool
-        key: pub-${{ runner.os }}-${{ hashFiles('**/pubspec.lock') }}
+        key: pub-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pubspec.lock') }}
         restore-keys: |
-          pub-${{ runner.os }}-
+          pub-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Get dependencies
       shell: bash
@@ -111,9 +111,9 @@ runs:
         path: |
           ${{ inputs.working-directory }}/ios/Pods
           ~/Library/Caches/CocoaPods
-        key: pods-ios-${{ runner.os }}-${{ hashFiles('**/ios/Podfile.lock') }}
+        key: pods-ios-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/ios/Podfile.lock') }}
         restore-keys: |
-          pods-ios-${{ runner.os }}-
+          pods-ios-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Install iOS CocoaPods
       if: inputs.platform == 'ios'
@@ -129,9 +129,9 @@ runs:
         path: |
           ${{ inputs.working-directory }}/macos/Pods
           ~/Library/Caches/CocoaPods
-        key: pods-macos-${{ runner.os }}-${{ hashFiles('**/macos/Podfile.lock') }}
+        key: pods-macos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/macos/Podfile.lock') }}
         restore-keys: |
-          pods-macos-${{ runner.os }}-
+          pods-macos-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Install macOS CocoaPods
       if: inputs.platform == 'macos'

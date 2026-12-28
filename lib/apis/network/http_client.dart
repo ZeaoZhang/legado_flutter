@@ -6,7 +6,7 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
-import 'package:gbk_codec/gbk_codec.dart';
+import 'package:charset/charset.dart' show gbk;
 import 'package:legado_ios/apis/network/anti_crawler_header_builder.dart';
 import 'package:legado_ios/apis/network/encoding_detector.dart';
 import 'package:legado_ios/apis/network/rate_limit_manager.dart';
@@ -527,7 +527,7 @@ class HttpClient {
           // 情况1: 已有自定义 Content-Type，保持不变
           // 如果需要 GBK 编码，进行编码
           if (requestCharset != null && requestCharset.toUpperCase() == 'GBK') {
-            outgoingData = gbk_bytes.encode(data);
+            outgoingData = gbk.encode(data);
           }
           AppLogger.instance.debug(
             '[HttpClient] POST 使用自定义 Content-Type: $existingContentType',
@@ -541,7 +541,7 @@ class HttpClient {
         } else {
           // 情况3: 默认表单格式
           if (requestCharset != null && requestCharset.toUpperCase() == 'GBK') {
-            outgoingData = gbk_bytes.encode(data);
+            outgoingData = gbk.encode(data);
             outgoingHeaders['Content-Type'] =
                 'application/x-www-form-urlencoded; charset=GBK';
           } else {
@@ -672,7 +672,7 @@ class HttpClient {
           String decoded;
           final charsetUpper = responseCharset.toUpperCase();
           if (charsetUpper == 'GBK' || charsetUpper == 'GB2312') {
-            decoded = gbk_bytes.decode(Uint8List.fromList(bytes));
+            decoded = gbk.decode(Uint8List.fromList(bytes), allowMalformed: true);
             AppLogger.instance.debug(
               '[HttpClient] GBK 解码完成，结果长度: ${decoded.length} 字符',
             );

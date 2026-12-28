@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
-import 'package:gbk_codec/gbk_codec.dart' show gbk_bytes;
+import 'package:charset/charset.dart' show gbk;
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/book_chapter.dart';
 import 'package:legado_ios/models/txt_toc_rule.dart';
@@ -727,7 +727,7 @@ class TxtParser {
       case 'gbk':
       case 'gb2312':
       case 'gb18030':
-        return gbk_bytes.encode(content).length;
+        return gbk.encode(content).length;
       default:
         return utf8.encode(content).length;
     }
@@ -745,7 +745,7 @@ class TxtParser {
       case 'gbk':
       case 'gb2312':
       case 'gb18030':
-        return gbk_bytes.decode(bytes);
+        return gbk.decode(bytes, allowMalformed: true);
       default:
         return utf8.decode(bytes, allowMalformed: false);
     }

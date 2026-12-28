@@ -8,7 +8,7 @@ import 'package:html/dom.dart' as dom;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
-import 'package:gbk_codec/gbk_codec.dart';
+import 'package:charset/charset.dart' show gbk;
 import 'package:html/parser.dart' as html_parser;
 import 'package:legado_ios/apis/network/cookie_manager.dart' as app_cookie;
 import 'package:legado_ios/apis/network/network_response.dart';
@@ -1927,7 +1927,7 @@ class JsBridge {
 
     List<int> bytes;
     if (charset == 'GBK' || charset == 'GB2312' || charset == 'GB18030') {
-      bytes = gbk_bytes.encode(str);
+      bytes = gbk.encode(str);
     } else {
       bytes = utf8.encode(str);
     }
@@ -1965,7 +1965,7 @@ class JsBridge {
     }
 
     if (charset == 'GBK' || charset == 'GB2312' || charset == 'GB18030') {
-      return gbk_bytes.decode(Uint8List.fromList(bytes));
+      return gbk.decode(Uint8List.fromList(bytes), allowMalformed: true);
     }
     return utf8.decode(bytes, allowMalformed: true);
   }

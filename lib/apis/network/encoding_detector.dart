@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:gbk_codec/gbk_codec.dart';
+import 'package:charset/charset.dart' show gbk;
 import 'package:legado_ios/apis/network/charset_recognizer.dart';
 import 'package:legado_ios/utils/logger.dart';
 
@@ -509,8 +509,8 @@ class EncodingDetector {
           return utf8.decode(bytes, allowMalformed: false);
 
         case 'gbk':
-          // Use gbk_codec package for GBK/GB2312/GB18030
-          return gbk_bytes.decode(bytes);
+          // Use the GBK mapping for the GB2312 family.
+          return gbk.decode(bytes, allowMalformed: true);
 
         case 'iso-8859-1':
         case 'windows-1252':
@@ -534,7 +534,7 @@ class EncodingDetector {
               );
             }
             try {
-              return gbk_bytes.decode(bytes);
+              return gbk.decode(bytes, allowMalformed: true);
             } catch (gbkError) {
               // GBK 兜底也失败时返回 null 交由上层处理
               if (kDebugMode) {

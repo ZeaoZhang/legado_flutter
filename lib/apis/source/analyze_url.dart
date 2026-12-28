@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:dio/dio.dart';
-import 'package:gbk_codec/gbk_codec.dart';
+import 'package:charset/charset.dart' show gbk;
 import 'package:http/http.dart' as http;
 import 'package:legado_ios/apis/source/book_source_request_context.dart';
 import 'package:legado_ios/models/book.dart';
@@ -3381,7 +3381,7 @@ class AnalyzeUrl {
       List<int> bytes;
       try {
         bytes = normalizedCharset == 'gbk' || normalizedCharset == 'gb2312'
-            ? gbk_bytes.encode(segment)
+            ? gbk.encode(segment)
             : queryEncoding.encode(segment);
       } catch (_) {
         // Java's URLEncoder replaces characters that a declared charset
@@ -3393,7 +3393,7 @@ class AnalyzeUrl {
           try {
             bytes.addAll(
               normalizedCharset == 'gbk' || normalizedCharset == 'gb2312'
-                  ? gbk_bytes.encode(character)
+                  ? gbk.encode(character)
                   : queryEncoding.encode(character),
             );
           } catch (_) {
@@ -3574,7 +3574,7 @@ class AnalyzeUrl {
 
     if (lowerCharset == 'gbk' || lowerCharset == 'gb2312') {
       try {
-        final bytes = gbk_bytes.encode(value);
+        final bytes = gbk.encode(value);
         final encoded = StringBuffer();
         for (final byte in bytes) {
           encoded.write(

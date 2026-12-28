@@ -157,7 +157,8 @@ dependencies:
   flutter_local_notifications: ^19.4.2
   flutter_cloud_kit: ^0.0.3
   siri_shortcuts: ^0.0.1
-  gbk_codec: ^0.4.0
+  # Const GBK tables avoid building large map literals in the Dart VM.
+  charset: ^2.0.1
   meta: any
   image: any
   any_date: ^1.2.1
