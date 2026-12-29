@@ -1,6 +1,8 @@
 import 'package:flutter/cupertino.dart';
+import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
+import 'package:legado_ios/widgets/common/ios_style_widgets.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_row_icon.dart';
 import 'package:legado_ios/services/enhanced_book_source_fetch_service.dart';
 import 'package:legado_ios/services/analytics/book_source_analytics.dart';
@@ -16,7 +18,7 @@ import 'package:legado_ios/widgets/common/app_color_tokens.dart';
 /// 1. 总体统计（成功率、响应时间等）
 /// 2. 书源健康度排名
 /// 3. 错误类型分布
-/// 4. 技术指标（WebView使用率、Cloudflare触发率等）
+/// 4. 技术指标（WebView 使用率、Cloudflare 触发率等）
 class BookSourceMonitorDashboard extends StatefulWidget {
   const BookSourceMonitorDashboard({super.key});
 
@@ -58,20 +60,9 @@ class _BookSourceMonitorDashboardState
       backgroundColor: backgroundColor,
       body: CustomScrollView(
         slivers: [
-          // iOS 风格导航栏
-          CupertinoSliverNavigationBar(
-            largeTitle: const Text('书源监控'),
-            backgroundColor: backgroundColor,
-            border: null,
-            leading: CupertinoButton(
-              padding: EdgeInsets.zero,
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                }
-              },
-              child: const Icon(CupertinoIcons.back, semanticLabel: '返回'),
-            ),
+          settingsNavigationBar(
+            context,
+            '书源监控',
             trailing: CupertinoButton(
               padding: EdgeInsets.zero,
               onPressed: _loadData,
@@ -82,32 +73,43 @@ class _BookSourceMonitorDashboardState
             ),
           ),
           // 内容
-          _isLoading
-              ? const SliverFillRemaining(
-                  child: Center(child: CupertinoActivityIndicator(radius: 14)),
-                )
-              : SliverToBoxAdapter(
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 16),
-                      // 总体统计
-                      _buildOverviewSection(tokens),
-                      const SizedBox(height: 24),
-                      // 书源健康度
-                      _buildHealthSection(tokens),
-                      const SizedBox(height: 24),
-                      // 技术指标
-                      _buildTechnicalSection(tokens),
-                      const SizedBox(height: 24),
-                      // 失败分析
-                      _buildErrorSection(tokens),
-                      const SizedBox(height: 24),
-                      // 操作
-                      _buildActionSection(tokens),
-                      const SizedBox(height: 32),
-                    ],
-                  ),
-                ),
+          if (_isLoading)
+            const SliverFillRemaining(
+              child: Center(child: CupertinoActivityIndicator(radius: 14)),
+            )
+          else if ((_report?.totalRequests ?? 0) == 0 &&
+              (_report?.cacheLookups ?? 0) == 0 &&
+              (_healthSummary?['total'] ?? 0) == 0)
+            const SliverFillRemaining(
+              child: AppStatusPanel(
+                icon: CupertinoIcons.chart_bar,
+                title: '暂无请求记录',
+                message: '搜索或阅读后，可查看最近 7 天的书源请求。',
+              ),
+            )
+          else
+            SettingsContentSliver(
+              child: Column(
+                children: [
+                  const SizedBox(height: 16),
+                  // 总体统计
+                  _buildOverviewSection(tokens),
+                  const SizedBox(height: 16),
+                  // 书源健康度
+                  _buildHealthSection(tokens),
+                  const SizedBox(height: 16),
+                  // 技术指标
+                  _buildTechnicalSection(tokens),
+                  const SizedBox(height: 16),
+                  // 失败分析
+                  _buildErrorSection(tokens),
+                  const SizedBox(height: 16),
+                  // 操作
+                  _buildActionSection(tokens),
+                  const SizedBox(height: 32),
+                ],
+              ),
+            ),
         ],
       ),
     );
@@ -117,7 +119,7 @@ class _BookSourceMonitorDashboardState
     if (_report == null) return const SizedBox();
 
     return SettingSection(
-      title: '总体统计（最近7天）',
+      title: '最近 7 天',
       children: [
         _buildStatTile(
           '总请求数',
@@ -145,10 +147,10 @@ class _BookSourceMonitorDashboardState
     if (_healthSummary == null) return const SizedBox();
 
     return SettingSection(
-      title: '书源健康度',
+      title: '书源健康度（累计）',
       children: [
         _buildStatTile(
-          '总书源数',
+          '已监控书源',
           '${_healthSummary!['total']}',
           CupertinoIcons.book,
           tokens.primary,
@@ -191,13 +193,13 @@ class _BookSourceMonitorDashboardState
       title: '技术指标',
       children: [
         _buildStatTile(
-          'Cloudflare触发率',
+          'Cloudflare 触发率',
           '${(_report!.cloudflareRate * 100).toStringAsFixed(1)}%',
           CupertinoIcons.shield,
           tokens.subtitleText,
         ),
         _buildStatTile(
-          'WebView使用率',
+          'WebView 使用率',
           '${(_report!.webViewUsageRate * 100).toStringAsFixed(1)}%',
           CupertinoIcons.globe,
           tokens.primary,
@@ -209,8 +211,10 @@ class _BookSourceMonitorDashboardState
           tokens.warning,
         ),
         _buildStatTile(
-          '缓存命中率',
-          '${(_report!.cacheHitRate * 100).toStringAsFixed(1)}%',
+          '章节缓存命中率',
+          _report!.cacheLookups > 0
+              ? '${(_report!.cacheHitRate * 100).toStringAsFixed(1)}%'
+              : '暂无数据',
           CupertinoIcons.arrow_2_circlepath,
           tokens.success,
         ),
@@ -251,7 +255,7 @@ class _BookSourceMonitorDashboardState
               color: tokens.success,
             ),
             title: '暂无失败记录',
-            subtitle: '所有书源运行正常',
+            subtitle: '最近 7 天未记录到失败请求',
           ),
       ],
     );
@@ -269,12 +273,13 @@ class _BookSourceMonitorDashboardState
         ),
         SettingActionTile(
           title: '书源健康度排名',
-          subtitle: '查看书源健康度Top 20',
+          subtitle: '按健康度查看前 20 个书源',
           leading: const SettingRowIcon(CupertinoIcons.list_number),
           onTap: _showHealthRanking,
         ),
         SettingActionTile(
           title: '重置所有统计',
+          showChevron: false,
           subtitle: '清除所有监控数据',
           leading: SettingRowIcon(CupertinoIcons.trash, color: tokens.warning),
           onTap: _resetAllStats,
@@ -289,10 +294,13 @@ class _BookSourceMonitorDashboardState
     IconData icon,
     Color color,
   ) {
-    return SettingActionTile(
+    return IOSListTile(
       leading: SettingRowIcon(icon, color: color),
       title: title,
-      subtitle: value,
+      trailing: Text(
+        value,
+        style: TextStyle(color: AppColorTokens.of(context).subtitleText),
+      ),
     );
   }
 
@@ -601,9 +609,19 @@ class _BookSourceMonitorDashboardState
       ),
     );
 
-    if (confirm == true) {
-      await _fetchService.resetAll();
-      _loadData();
+    if (confirm == true && mounted) {
+      try {
+        await _fetchService.resetAll();
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('部分统计未能清除，请重试')));
+        await _loadData();
+        return;
+      }
+      if (!mounted) return;
+      await _loadData();
 
       if (mounted) {
         // 使用 iOS 风格提示

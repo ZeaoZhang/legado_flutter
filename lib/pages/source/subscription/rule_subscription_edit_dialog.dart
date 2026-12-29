@@ -76,32 +76,16 @@ class _RuleSubscriptionEditDialogState
             DropdownButtonFormField<RuleSubscriptionType>(
               initialValue: _selectedType,
               decoration: const InputDecoration(labelText: '订阅类型'),
-              items: RuleSubscriptionType.values.map((type) {
-                final isImplemented = RuleSubscription.isTypeImplemented(type);
-                return DropdownMenuItem(
-                  value: type,
-                  enabled: isImplemented,
-                  child: Row(
-                    children: [
-                      Text(
-                        _getTypeDisplayName(type),
-                        style: TextStyle(
-                          color: isImplemented
-                              ? null
-                              : Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      if (!isImplemented) ...[
-                        const SizedBox(width: 8),
-                        Text(
-                          '(开发中)',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ],
-                  ),
-                );
-              }).toList(),
+              isExpanded: true,
+              items: [
+                for (final type in RuleSubscriptionType.values)
+                  if (RuleSubscription.isTypeImplemented(type) || type == _selectedType)
+                    DropdownMenuItem(
+                      value: type,
+                      enabled: RuleSubscription.isTypeImplemented(type),
+                      child: Text(_getTypeDisplayName(type)),
+                    ),
+              ],
               onChanged: (value) {
                 if (value != null) {
                   setState(() {

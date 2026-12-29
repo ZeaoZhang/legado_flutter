@@ -9,11 +9,25 @@ import 'package:legado_ios/models/book_type.dart';
 import 'package:legado_ios/repositories/book_repository.dart';
 import 'package:legado_ios/repositories/chapter_cache_repository.dart';
 import 'package:legado_ios/services/reading/read_config_manager.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/services/file/file_service.dart';
 import 'package:legado_ios/services/book/book_deletion_service.dart';
 import 'package:legado_ios/services/reading/book_reading_service.dart';
 import 'package:legado_ios/utils/logger.dart';
+
+/// 枚举名沿用已保存的排序键，书架菜单和通用设置展示同一组选项。
+enum BookshelfSort {
+  name('按书名'),
+  author('按作者'),
+  lastReadTime('按最近阅读'),
+  addTime('按添加时间'),
+  updateTime('按更新时间'),
+  progress('按阅读进度');
+
+  const BookshelfSort(this.label);
+  final String label;
+}
 
 /// Enhanced Bookshelf Provider with state persistence and lifecycle management
 ///
@@ -40,13 +54,14 @@ class BookshelfProvider extends ChangeNotifier {
   /// 初始化锁，防止并发初始化导致的竞态条件
   /// 使用 Lock 替代简单的 bool 标志，确保线程安全
   final Lock _initLock = Lock();
+  final _preferencesLock = Lock();
 
   List<Book> _books = [];
   bool _isLoading = false;
   int _booksLoadRevision = 0;
   String? _error;
   int _currentGroupId = BookGroup.idAll;
-  String _sortType = 'lastReadTime';
+  BookshelfSort _sort = BookshelfSort.lastReadTime;
   String _viewMode = 'grid'; // 'grid' or 'list'
   bool _isInitialized = false;
 
@@ -86,7 +101,7 @@ class BookshelfProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get error => _error;
   int get currentGroupId => _currentGroupId;
-  String get sortType => _sortType;
+  String get sortType => _sort.name;
   String get viewMode => _viewMode;
   bool get isInitialized => _isInitialized;
   int get bookCount => books.length; // 使用过滤后的数量
@@ -123,7 +138,7 @@ class BookshelfProvider extends ChangeNotifier {
     final canOpenLatest = await _chapterCache.hasKnownLatestChapter(book);
     try {
       final preferences = await SharedPreferences.getInstance();
-      final config = await ReadConfigManager(
+      final config = ReadConfigManager(
         sharedPreferences: preferences,
       ).loadReadConfig();
       final offline = await _chapterCache.getOfflineReadingRange(
@@ -214,16 +229,20 @@ class BookshelfProvider extends ChangeNotifier {
       }
 
       // Load sort preference
-      _sortType = prefs.getString(_prefKeySortType) ?? 'lastReadTime';
+      final savedSort = prefs.getString(_prefKeySortType);
+      _sort = BookshelfSort.values.firstWhere(
+        (sort) => sort.name == savedSort,
+        orElse: () => BookshelfSort.lastReadTime,
+      );
 
       // Load view mode
-      _viewMode = prefs.getString(_prefKeyViewMode) ?? 'grid';
+      _viewMode = prefs.getString(_prefKeyViewMode) == 'list' ? 'list' : 'grid';
 
       // Load hide missing files preference
       _hideMissingFileBooks = prefs.getBool(_prefKeyHideMissingFiles) ?? true;
 
       AppLogger.instance.debug(
-        '[$_tag] Loaded persisted state - Group: $_currentGroupId, Sort: $_sortType, View: $_viewMode, HideMissing: $_hideMissingFileBooks',
+        '[$_tag] Loaded persisted state - Group: $_currentGroupId, Sort: $sortType, View: $_viewMode, HideMissing: $_hideMissingFileBooks',
       );
     } catch (e, stackTrace) {
       AppLogger.instance.error(
@@ -235,25 +254,13 @@ class BookshelfProvider extends ChangeNotifier {
     }
   }
 
-  /// Persist current state to SharedPreferences
-  Future<void> _persistState() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-
-      await prefs.setInt(_prefKeyCurrentGroup, _currentGroupId);
-      await prefs.setString(_prefKeySortType, _sortType);
-      await prefs.setString(_prefKeyViewMode, _viewMode);
-      await prefs.setBool(_prefKeyHideMissingFiles, _hideMissingFileBooks);
-
-      AppLogger.instance.debug('[$_tag] State persisted successfully');
-    } catch (e, stackTrace) {
-      AppLogger.instance.error(
-        '[$_tag] Failed to persist state',
-        e,
-        stackTrace,
-      );
-    }
-  }
+  // A group switch must not overwrite a pending layout or sort change.
+  Future<bool> _persist(Map<String, Object> values) =>
+      _preferencesLock.synchronized(() async {
+        final prefs = await SharedPreferences.getInstance();
+        final saved = await SettingsService(prefs).savePreferences(values);
+        return saved == SettingsSaveResult.saved;
+      });
 
   Future<void> reloadAfterReading() async {
     // An empty group cannot have a recent item. Imports refresh it explicitly.
@@ -537,31 +544,27 @@ class BookshelfProvider extends ChangeNotifier {
 
     // Claim the load before persistence yields to another group switch.
     final revision = _booksLoadRevision + 1;
-    await Future.wait([_persistState(), loadBooks()]);
+    await Future.wait<void>([
+      _persist({_prefKeyCurrentGroup: groupId}).then<void>((_) {}),
+      loadBooks(),
+    ]);
 
     if (revision == _booksLoadRevision) _checkBooksFileExistenceAsync();
   }
 
   /// Set view mode (grid or list)
-  Future<void> setViewMode(String mode) async {
-    if (_viewMode == mode) return;
-
-    if (mode != 'grid' && mode != 'list') {
-      AppLogger.instance.warning('[$_tag] Invalid view mode: $mode');
-      return;
-    }
-
+  Future<bool> setViewMode(String mode) async {
+    if (mode != 'grid' && mode != 'list') return false;
+    if (!await _persist({_prefKeyViewMode: mode})) return false;
     _viewMode = mode;
-    await _persistState();
-    notifyListeners();
-
-    AppLogger.instance.debug('[$_tag] View mode changed to: $mode');
+    if (_mounted) notifyListeners();
+    return true;
   }
 
   /// 切换是否隐藏文件不存在的书籍
   Future<void> toggleHideMissingFileBooks() async {
     _hideMissingFileBooks = !_hideMissingFileBooks;
-    await _persistState();
+    await _persist({_prefKeyHideMissingFiles: _hideMissingFileBooks});
     notifyListeners();
 
     final hiddenCount = getMissingFileBooks().length;
@@ -575,7 +578,7 @@ class BookshelfProvider extends ChangeNotifier {
     if (_hideMissingFileBooks == hide) return;
 
     _hideMissingFileBooks = hide;
-    await _persistState();
+    await _persist({_prefKeyHideMissingFiles: _hideMissingFileBooks});
     notifyListeners();
 
     AppLogger.instance.debug('[$_tag] Hide missing file books set to: $hide');
@@ -647,6 +650,7 @@ class BookshelfProvider extends ChangeNotifier {
       if (success) {
         _books.removeWhere((book) => book.bookUrl == bookUrl);
         _fileExistenceCache.remove(bookUrl);
+        _selectedBooks.remove(bookUrl);
         AppLogger.instance.info('[$_tag] 成功删除书籍: ${book.name}');
       } else {
         throw Exception('删除书籍失败');
@@ -655,7 +659,6 @@ class BookshelfProvider extends ChangeNotifier {
       _setLoading(false);
       return success;
     } catch (e) {
-      _error = e.toString();
       _setLoading(false);
       AppLogger.instance.error('[$_tag] 删除书籍失败', e);
       return false;
@@ -687,9 +690,12 @@ class BookshelfProvider extends ChangeNotifier {
         deleteOriginalFile: deleteOriginalFile,
       );
 
-      // 从本地列表中移除成功删除的书籍
-      _books.removeWhere((book) => bookUrls.contains(book.bookUrl));
-      for (final url in bookUrls) {
+      // 同名书籍也要按 URL 区分，失败项保留在书架上，方便重试。
+      final removed = booksToDelete.map((book) => book.bookUrl).toSet()
+        ..removeAll(result['failedBookUrls'] as List<String>);
+      _books.removeWhere((book) => removed.contains(book.bookUrl));
+      _selectedBooks.removeAll(removed);
+      for (final url in removed) {
         _fileExistenceCache.remove(url);
       }
 
@@ -700,7 +706,6 @@ class BookshelfProvider extends ChangeNotifier {
       _setLoading(false);
       return result;
     } catch (e) {
-      _error = e.toString();
       _setLoading(false);
       AppLogger.instance.error('[$_tag] 批量删除书籍失败', e);
       return {
@@ -786,16 +791,14 @@ class BookshelfProvider extends ChangeNotifier {
   /// 批量更新书籍分组
   Future<void> updateBooksGroup(List<String> bookUrls, int groupId) async {
     try {
-      await _repository.batchUpdateGroup(bookUrls, groupId);
-
-      // 重新加载当前分组的书籍
-      await loadBooks();
-      // 异步检查文件存在性（不阻塞）
-      _checkBooksFileExistenceAsync();
+      final changed = await _repository.batchUpdateGroup(bookUrls, groupId);
+      if (!_mounted) return;
+      await refresh();
+      if (changed != bookUrls.length) throw StateError('书架书籍已变更');
     } catch (e) {
-      _error = e.toString();
+      // 操作失败时保留书架及选中项，让用户可以直接重试。
       AppLogger.instance.debug('批量更新分组失败: $e');
-      notifyListeners();
+      rethrow;
     }
   }
 
@@ -864,41 +867,40 @@ class BookshelfProvider extends ChangeNotifier {
   }
 
   /// Sort books by specified type
-  Future<void> sortBooks(String sortType) async {
-    if (!_isValidSortType(sortType)) {
-      AppLogger.instance.warning('[$_tag] Invalid sort type: $sortType');
-      return;
+  Future<bool> sortBooks(String sortType) async {
+    final next = BookshelfSort.values
+        .where((sort) => sort.name == sortType)
+        .firstOrNull;
+    if (next == null || !await _persist({_prefKeySortType: next.name})) {
+      return false;
     }
-
-    _sortType = sortType;
+    _sort = next;
     _applySortToBooks();
-    await _persistState();
-    notifyListeners();
-
-    AppLogger.instance.debug('[$_tag] Books sorted by: $sortType');
+    if (_mounted) notifyListeners();
+    return true;
   }
 
   /// Apply current sort to books list
   void _applySortToBooks() {
-    switch (_sortType) {
-      case 'name':
+    switch (_sort) {
+      case BookshelfSort.name:
         _books.sort((a, b) => a.name.compareTo(b.name));
         break;
-      case 'author':
+      case BookshelfSort.author:
         _books.sort((a, b) => (a.author).compareTo(b.author));
         break;
-      case 'lastReadTime':
+      case BookshelfSort.lastReadTime:
         _books.sort((a, b) => b.durChapterTime.compareTo(a.durChapterTime));
         break;
-      case 'addTime':
+      case BookshelfSort.addTime:
         _books.sort((a, b) => b.lastCheckTime.compareTo(a.lastCheckTime));
         break;
-      case 'updateTime':
+      case BookshelfSort.updateTime:
         _books.sort(
           (a, b) => b.latestChapterTime.compareTo(a.latestChapterTime),
         );
         break;
-      case 'progress':
+      case BookshelfSort.progress:
         _books.sort((a, b) {
           final progressA =
               a.durChapterIndex.toDouble() /
@@ -910,19 +912,6 @@ class BookshelfProvider extends ChangeNotifier {
         });
         break;
     }
-  }
-
-  /// Check if sort type is valid
-  bool _isValidSortType(String sortType) {
-    const validTypes = [
-      'name',
-      'author',
-      'lastReadTime',
-      'addTime',
-      'updateTime',
-      'progress',
-    ];
-    return validTypes.contains(sortType);
   }
 
   /// Refresh bookshelf data
@@ -1028,11 +1017,7 @@ class BookshelfProvider extends ChangeNotifier {
       deleteOriginalFile: deleteOriginalFile,
     );
 
-    // 清空选中状态并退出多选模式
-    _selectedBooks.clear();
-    _isSelecting = false;
-    notifyListeners();
-
+    if (_mounted && _selectedBooks.isEmpty) exitSelectionMode();
     return result;
   }
 

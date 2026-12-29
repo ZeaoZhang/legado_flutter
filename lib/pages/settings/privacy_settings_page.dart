@@ -1,6 +1,6 @@
 import 'package:flutter/cupertino.dart';
+import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:legado_ios/config/store_release.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_row_icon.dart';
@@ -21,23 +21,9 @@ class PrivacySettingsPage extends StatelessWidget {
       backgroundColor: backgroundColor,
       body: CustomScrollView(
         slivers: [
-          // iOS 风格导航栏
-          CupertinoSliverNavigationBar(
-            largeTitle: const Text('隐私与安全'),
-            backgroundColor: backgroundColor,
-            border: null,
-            leading: CupertinoButton(
-              padding: EdgeInsets.zero,
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                }
-              },
-              child: const Icon(CupertinoIcons.back, semanticLabel: '返回'),
-            ),
-          ),
+          settingsNavigationBar(context, '隐私与安全'),
           // 内容
-          SliverToBoxAdapter(
+          SettingsContentSliver(
             child: Column(
               children: [
                 const SizedBox(height: 16),

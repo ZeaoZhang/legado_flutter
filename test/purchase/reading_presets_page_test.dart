@@ -192,7 +192,7 @@ void main() {
       await tester.tap(find.text('切换至此预设'));
       await tester.pumpAndSettle();
       final manager = ReadConfigManager(sharedPreferences: prefs);
-      expect((await manager.loadReadConfig()).textSize, 29);
+      expect(manager.loadReadConfig().textSize, 29);
     },
   );
 

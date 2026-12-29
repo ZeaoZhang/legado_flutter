@@ -17,6 +17,7 @@ import 'package:legado_ios/models/webdav_config.dart';
 import 'package:legado_ios/models/book_progress.dart';
 import 'package:legado_ios/utils/logger.dart';
 import 'package:legado_ios/services/sync/sync_run_gate.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
 import 'package:legado_ios/services/webdav/webdav_exceptions.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
@@ -582,20 +583,34 @@ class WebDavService {
     }
     try {
       _prefs = await SharedPreferences.getInstance();
-      if (_useKeychain) {
-        final active = _activeSlot ?? '';
-        await _keychain.invokeMethod<void>(
-          active.isEmpty ? 'deleteAlternate' : 'delete',
-        );
-        await _keychain.invokeMethod<void>('delete$active');
+      final active = _activeSlot ?? '';
+      // Clear the marker and legacy fields together. If the Keychain is
+      // locked, restore the old marker while the active entry still exists.
+      final cleared = await SettingsService(_prefs).savePreferences(
+        {
+          for (final key in [
+            _configUrlKey,
+            _configUsernameKey,
+            _configPasswordKey,
+            _configDirectoryKey,
+            _hasAccount,
+          ])
+            if (_prefs.containsKey(key)) key: null,
+        },
+        commit: _useKeychain
+            ? () async {
+                await _keychain.invokeMethod<void>(
+                  active.isEmpty ? 'deleteAlternate' : 'delete',
+                );
+                await _keychain.invokeMethod<void>('delete$active');
+              }
+            : null,
+      );
+      if (cleared != SettingsSaveResult.saved) {
+        throw WebDavConfigException('未能清除 WebDAV 登录信息，请重试');
       }
       _client = null;
       _config = null;
-      await _prefs.remove(_hasAccount);
-      await _prefs.remove(_configUrlKey);
-      await _prefs.remove(_configUsernameKey);
-      await _prefs.remove(_configPasswordKey);
-      await _prefs.remove(_configDirectoryKey);
       _hasSavedAccount = false;
       _initialized = true;
 
@@ -884,13 +899,14 @@ class WebDavService {
       }
       return;
     }
-    await _prefs.setString(_configUrlKey, config.url);
-    await _prefs.setString(_configUsernameKey, config.username);
-    await _prefs.setString(_configPasswordKey, config.password);
-    if (config.directory != null) {
-      await _prefs.setString(_configDirectoryKey, config.directory!);
-    } else {
-      await _prefs.remove(_configDirectoryKey);
+    final stored = await SettingsService(_prefs).savePreferences({
+      _configUrlKey: config.url,
+      _configUsernameKey: config.username,
+      _configPasswordKey: config.password,
+      _configDirectoryKey: config.directory,
+    });
+    if (stored != SettingsSaveResult.saved) {
+      throw WebDavConfigException('无法保存 WebDAV 配置，请重试');
     }
   }
 }

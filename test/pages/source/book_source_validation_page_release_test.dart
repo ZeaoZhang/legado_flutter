@@ -15,6 +15,61 @@ import 'package:provider/provider.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('两倍字号下空列表隐藏操作，横屏有结果时保留筛选和验证按钮', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final source = BookSource(
+      bookSourceName: '测试书源',
+      bookSourceUrl: 'https://sample.invalid/',
+    );
+    final sources = _StaticBookSourceProvider([]);
+    final validation = _FakeValidationProvider();
+    addTearDown(sources.dispose);
+    addTearDown(validation.dispose);
+    Future<void> open(List<BookSource> list) async {
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<BookSourceProvider>.value(value: sources),
+            ChangeNotifierProvider<BookSourceValidationProvider>.value(
+              value: validation,
+            ),
+          ],
+          child: MaterialApp(
+            home: BookSourceValidationPage(
+              key: ValueKey(list.length),
+              sources: list,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    const start = ValueKey('book-source-validation-start-button');
+    await open([]);
+    expect(find.text('没有要验证的书源'), findsOneWidget);
+    expect(find.byKey(start), findsNothing);
+    await open([source]);
+    expect(find.text('准备验证 1 个书源'), findsOneWidget);
+    expect(find.byKey(start).hitTestable(), findsOneWidget);
+    validation.finish(source.bookSourceUrl);
+    await tester.pumpAndSettle();
+    expect(find.text('验证统计'), findsOneWidget);
+    tester.view.physicalSize = const Size(568, 320);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('成功 (1)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('成功 (1)'));
+    await tester.pumpAndSettle();
+    expect(validation.filter, ValidationFilter.success);
+    expect(find.byKey(start).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('书源校验页开始、停止、设置、更多菜单按钮均可触发', (tester) async {
     final source = BookSource(
       bookSourceUrl: 'https://validation-release.example',
@@ -157,19 +212,31 @@ class _FakeValidationProvider extends BookSourceValidationProvider {
   double get progress => 0;
 
   @override
-  int get completedCount => 0;
+  int get completedCount => allResults.length;
+
+  void finish(String url) {
+    allResults.add(
+      ValidationResult(
+        sourceUrl: url,
+        outcome: ValidationOutcome.success,
+        status: '成功',
+        responseTime: 4567,
+      ),
+    );
+    notifyListeners();
+  }
 
   @override
   int get totalCount => _totalCount;
 
   @override
-  List<ValidationResult> get results => const <ValidationResult>[];
+  List<ValidationResult> get results => allResults;
 
   @override
-  List<ValidationResult> get allResults => const <ValidationResult>[];
+  final List<ValidationResult> allResults = [];
 
   @override
-  int get successCount => 0;
+  int get successCount => allResults.length;
 
   @override
   int get failedCount => 0;

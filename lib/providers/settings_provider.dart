@@ -13,7 +13,6 @@ import 'package:legado_ios/models/settings/network_settings.dart';
 import 'package:legado_ios/models/settings/cache_settings.dart';
 import 'package:legado_ios/models/settings/performance_settings.dart';
 import 'package:legado_ios/models/settings/privacy_settings.dart';
-import 'package:legado_ios/apis/network/network_global_config.dart';
 import 'package:legado_ios/utils/logger.dart';
 import 'package:legado_ios/services/error_logger_service.dart';
 import 'package:legado_ios/services/settings/settings_service.dart';
@@ -71,8 +70,6 @@ class SettingsProvider extends ChangeNotifier {
 
     try {
       _config = await _settingsService.loadConfig();
-      // 将网络设置同步到运行时全局配置，确保立即生效（HTTP/WebView）
-      NetworkGlobalConfig.apply(_config.network);
       // 同步日志记录开关到运行时日志服务
       await ErrorLoggerService().setLoggingEnabled(
         _config.privacy.recordLog,
@@ -101,7 +98,7 @@ class SettingsProvider extends ChangeNotifier {
     return completer.future;
   }
 
-  Future<bool> _commitNow(
+  Future<SettingsSaveResult> _commitNow(
     AppConfig next, {
     Future<void> Function(AppConfig config)? onPublished,
   }) async {
@@ -111,7 +108,7 @@ class SettingsProvider extends ChangeNotifier {
     } catch (e) {
       _lastSaveResult = SettingsSaveResult.failedStateUncertain;
       _setError('保存设置失败，设置状态未确认，请重启应用后检查');
-      return false;
+      return SettingsSaveResult.failedStateUncertain;
     }
     _lastSaveResult = result;
     if (result != SettingsSaveResult.saved) {
@@ -121,9 +118,10 @@ class SettingsProvider extends ChangeNotifier {
       } else {
         _setError('保存设置失败，当前设置未变更');
       }
-      return false;
+      return result;
     }
     _config = next;
+    _clearError();
     notifyListeners();
     if (onPublished != null) {
       try {
@@ -132,44 +130,55 @@ class SettingsProvider extends ChangeNotifier {
         AppLogger.instance.warning('应用运行时设置失败: $e');
       }
     }
-    return true;
+    return result;
   }
 
   /// Save a change built from the latest committed configuration.
   Future<bool> _commitConfig(
     AppConfig Function(AppConfig latest) build, {
     Future<void> Function(AppConfig config)? onPublished,
-  }) {
-    return _enqueue(() => _commitNow(build(_config), onPublished: onPublished));
-  }
+  }) async =>
+      await _enqueue(() => _commitNow(build(_config), onPublished: onPublished)) ==
+      SettingsSaveResult.saved;
+
+  Future<SettingsSaveResult> _updateResult(
+    String section,
+    AppConfig Function(AppConfig latest) build, {
+    Future<void> Function(AppConfig config)? onPublished,
+  }) => _enqueue(() async {
+    final AppConfig next;
+    try {
+      next = build(_config);
+    } catch (e) {
+      _setError('Failed to update $section settings: $e');
+      return SettingsSaveResult.failedUnchanged;
+    }
+    return _commitNow(next, onPublished: onPublished);
+  });
 
   /// Update general settings
   Future<bool> updateGeneral(
     GeneralSettings Function(GeneralSettings latest) update,
-  ) async {
-    try {
-      return await _commitConfig(
-        (latest) => latest.copyWith(general: update(latest.general)),
-      );
-    } catch (e) {
-      _setError('Failed to update general settings: $e');
-      return false;
-    }
-  }
+  ) async => await updateGeneralResult(update) == SettingsSaveResult.saved;
+
+  Future<SettingsSaveResult> updateGeneralResult(
+    GeneralSettings Function(GeneralSettings latest) update,
+  ) => _updateResult(
+    'general',
+    (latest) => latest.copyWith(general: update(latest.general)),
+  );
 
   /// Update source settings
   Future<bool> updateSource(
     SourceSettings Function(SourceSettings latest) update,
-  ) async {
-    try {
-      return await _commitConfig(
-        (latest) => latest.copyWith(source: update(latest.source)),
-      );
-    } catch (e) {
-      _setError('Failed to update source settings: $e');
-      return false;
-    }
-  }
+  ) async => await updateSourceResult(update) == SettingsSaveResult.saved;
+
+  Future<SettingsSaveResult> updateSourceResult(
+    SourceSettings Function(SourceSettings latest) update,
+  ) => _updateResult(
+    'source',
+    (latest) => latest.copyWith(source: update(latest.source)),
+  );
 
   /// 切换精确搜索模式（便捷方法）
   Future<bool> togglePrecisionSearch() async {
@@ -223,16 +232,14 @@ class SettingsProvider extends ChangeNotifier {
   /// Update web service settings
   Future<bool> updateWebService(
     WebServiceSettings Function(WebServiceSettings latest) update,
-  ) async {
-    try {
-      return await _commitConfig(
-        (latest) => latest.copyWith(webService: update(latest.webService)),
-      );
-    } catch (e) {
-      _setError('Failed to update web service settings: $e');
-      return false;
-    }
-  }
+  ) async => await updateWebServiceResult(update) == SettingsSaveResult.saved;
+
+  Future<SettingsSaveResult> updateWebServiceResult(
+    WebServiceSettings Function(WebServiceSettings latest) update,
+  ) => _updateResult(
+    'web service',
+    (latest) => latest.copyWith(webService: update(latest.webService)),
+  );
 
   /// Update network settings
   Future<bool> updateNetwork(
@@ -241,9 +248,6 @@ class SettingsProvider extends ChangeNotifier {
     try {
       return await _commitConfig(
         (latest) => latest.copyWith(network: update(latest.network)),
-        onPublished: (config) async {
-          NetworkGlobalConfig.apply(config.network);
-        },
       );
     } catch (e) {
       _setError('Failed to update network settings: $e');
@@ -282,29 +286,26 @@ class SettingsProvider extends ChangeNotifier {
   /// Update privacy settings
   Future<bool> updatePrivacy(
     PrivacySettings Function(PrivacySettings latest) update,
-  ) async {
-    try {
-      return await _commitConfig(
-        (latest) => latest.copyWith(privacy: update(latest.privacy)),
-        onPublished: (config) async {
-          try {
-            await ErrorLoggerService().setLoggingEnabled(
-              config.privacy.recordLog,
-              context: '隐私设置',
-            );
-          } catch (e) {
-            AppLogger.instance.warning('应用日志开关失败: $e');
-          }
-        },
-      );
-    } catch (e) {
-      _setError('Failed to update privacy settings: $e');
-      return false;
-    }
-  }
+  ) async => await updatePrivacyResult(update) == SettingsSaveResult.saved;
+
+  Future<SettingsSaveResult> updatePrivacyResult(
+    PrivacySettings Function(PrivacySettings latest) update,
+  ) => _updateResult(
+    'privacy',
+    (latest) => latest.copyWith(privacy: update(latest.privacy)),
+    onPublished: (config) async {
+      try {
+        await ErrorLoggerService().setLoggingEnabled(
+          config.privacy.recordLog,
+          context: '隐私设置',
+        );
+      } catch (e) {
+        AppLogger.instance.warning('应用日志开关失败: $e');
+      }
+    },
+  );
 
   Future<void> _applyRuntimeConfig(AppConfig config) async {
-    NetworkGlobalConfig.apply(config.network);
     try {
       await ErrorLoggerService().setLoggingEnabled(
         config.privacy.recordLog,
@@ -328,10 +329,8 @@ class SettingsProvider extends ChangeNotifier {
           _setError('Invalid configuration format');
           return false;
         }
-        return await _commitNow(
-          merged,
-          onPublished: _applyRuntimeConfig,
-        );
+        return await _commitNow(merged, onPublished: _applyRuntimeConfig) ==
+            SettingsSaveResult.saved;
       } catch (e) {
         _setError('Import failed: $e');
         return false;
@@ -349,7 +348,8 @@ class SettingsProvider extends ChangeNotifier {
           _setError('Reset failed: could not clear saved settings');
           return false;
         }
-        return await _commitNow(next, onPublished: _applyRuntimeConfig);
+        return await _commitNow(next, onPublished: _applyRuntimeConfig) ==
+            SettingsSaveResult.saved;
       } catch (e) {
         _setError('Reset failed: $e');
         return false;

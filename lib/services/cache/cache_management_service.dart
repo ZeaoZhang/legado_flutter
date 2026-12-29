@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:archive/archive_io.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/book_chapter.dart';
 import 'package:legado_ios/models/cache_info.dart';
@@ -372,6 +373,29 @@ class CacheManagementService {
 
   // ===== 缓存清理功能 =====
 
+  static const autoClearDaysKey = 'cache.auto_clear_days';
+  static const autoCleanEnabledKey = 'cache.auto_clean_enabled';
+  static const retentionDays = [7, 14, 30, 60, 90];
+  static const defaultRetentionDays = 30;
+
+  static int? readRetentionDays(SharedPreferences prefs) {
+    final days = prefs.get(autoClearDaysKey) ?? defaultRetentionDays;
+    return days is int && retentionDays.contains(days) ? days : null;
+  }
+
+  /// Run independently of the lazy cache list. A damaged policy must not
+  /// authorize a deletion, even if its enable flag survived.
+  static Future<void> cleanOnStartup(
+    SharedPreferences prefs,
+    DatabaseService database,
+  ) async {
+    if (prefs.get(autoCleanEnabledKey) != true) return;
+    final days = readRetentionDays(prefs);
+    if (days == null) return;
+    final repository = ChapterCacheRepository(databaseService: database);
+    await repository.autoCleanOldCache(Duration(days: days));
+  }
+
   /// 清理书籍缓存
   Future<int> clearBookCache(String bookUrl) async {
     return await _cacheRepository.deleteAllBookCacheFiles(bookUrl);
@@ -384,6 +408,9 @@ class CacheManagementService {
 
   /// 清理旧缓存（超过指定天数未访问）
   Future<int> clearOldCache(int days) async {
+    if (!retentionDays.contains(days)) {
+      throw ArgumentError.value(days, 'days', '不支持的缓存保留天数');
+    }
     return await _cacheRepository.autoCleanOldCache(Duration(days: days));
   }
 

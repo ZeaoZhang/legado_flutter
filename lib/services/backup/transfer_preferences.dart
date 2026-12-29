@@ -23,9 +23,7 @@ class TransferPreferences {
   static Future<String> capture() async {
     final prefs = await SharedPreferences.getInstance();
     final app = await SettingsService(prefs).loadConfig();
-    final reader = await ReadConfigManager(
-      sharedPreferences: prefs,
-    ).loadReadConfig();
+    final reader = ReadConfigManager(sharedPreferences: prefs).loadReadConfig();
     final themes = StoredThemes.load(prefs);
     final document = {
       'app': SettingsImportValidator.portableSettings(app),
@@ -92,10 +90,9 @@ class TransferPreferences {
       webService: await settings.loadWebServiceSettings(),
       privacy: await settings.loadPrivacySettings(),
     );
-    final reader = await ReadConfigManager(
+    final localReader = await ReadConfigManager(
       sharedPreferences: prefs,
-    ).loadReadConfig();
-    final localReader = reader.toJson()..addAll(_reader);
+    ).mergeSettings(_reader);
     final localThemes = StoredThemes.load(prefs);
     final wallpapers = {
       for (final theme in [...localThemes.custom, localThemes.current!])
@@ -110,7 +107,7 @@ class TransferPreferences {
       followSystem: _themes.followSystem,
     );
     await settings.saveTransferWith(app, {
-      ReadConfigManager.configKey: jsonEncode(localReader),
+      ReadConfigManager.configKey: localReader,
       ...themes.toStorage(),
     }, commit);
   }

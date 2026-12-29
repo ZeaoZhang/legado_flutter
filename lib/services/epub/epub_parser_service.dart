@@ -332,11 +332,11 @@ class EpubParserService {
       final (:content, :hasBody) = extracted;
       if (!hasBody && !useDisplayFallback) return '';
       if (useCache && hasBody) {
-        final filePath = await _cacheService.getChapterCacheFilePath(
+        await _cacheService.writeLocalChapter(
           chapter.bookUrl,
           chapter.index,
+          content,
         );
-        await File(filePath).writeAsString(content);
       }
 
       return content;

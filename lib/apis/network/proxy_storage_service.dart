@@ -127,7 +127,9 @@ class ProxyStorageService {
           .convert(utf8.encode('$timestamp-$randomValue-proxy-key'))
           .toString();
 
-      await prefs.setString(_deviceKeyStorageKey, deviceKey);
+      if (!await prefs.setString(_deviceKeyStorageKey, deviceKey)) {
+        throw StateError('代理配置未保存');
+      }
       AppLogger.instance.debug('[ProxyStorageService] 生成新的设备密钥');
     }
 
@@ -243,7 +245,7 @@ class ProxyStorageService {
         AppLogger.instance.debug('[ProxyStorageService] 发现旧版本数据,开始迁移...');
 
         // 简单迁移:直接复制到新key
-        await prefs.setString(_storageKey, oldData);
+        if (!await prefs.setString(_storageKey, oldData)) return false;
         await prefs.remove('proxy_configs');
 
         AppLogger.instance.debug('[ProxyStorageService] 数据迁移完成');

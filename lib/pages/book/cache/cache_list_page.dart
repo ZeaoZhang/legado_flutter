@@ -5,6 +5,7 @@ import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/cache_info.dart';
 import 'package:legado_ios/providers/cache_provider.dart';
 import 'package:legado_ios/pages/book/cache/widgets/book_cache_item.dart';
+import 'package:legado_ios/pages/book/cache/widgets/cache_cleanup_dialog.dart';
 import 'package:legado_ios/pages/book/cache/widgets/cache_statistics_card.dart';
 import 'package:legado_ios/pages/book/cache/widgets/task_list_item.dart';
 import 'package:legado_ios/utils/app_router.dart';
@@ -223,39 +224,14 @@ class _CacheListPageState extends State<CacheListPage>
     }
   }
 
-  Future<void> _clearBookCache(Book book) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('确认清理'),
-        scrollable: true,
-        content: Text('确定要清理《${book.name}》的所有缓存吗？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: TextButton.styleFrom(
-              foregroundColor: Theme.of(context).colorScheme.error,
-            ),
-            child: const Text('确定'),
-          ),
-        ],
-      ),
+  Future<void> _clearBookCache(Book book) {
+    final provider = context.read<CacheProvider>();
+    return confirmCacheCleanup(
+      context,
+      clear: () => provider.clearBookCache(book.bookUrl),
+      readError: () => provider.error,
+      bookName: book.name,
     );
-
-    if (confirmed == true && mounted) {
-      final count = await context.read<CacheProvider>().clearBookCache(
-        book.bookUrl,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('已清理 $count 个缓存文件')));
-      }
-    }
   }
 
   Future<void> _exportBookCache(Book book) async {
@@ -302,46 +278,16 @@ class _CacheListPageState extends State<CacheListPage>
 
     switch (action) {
       case 'clear_all':
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('确认清理'),
-            content: const Text('确定要清理所有缓存吗？此操作不可恢复。'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('取消'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(context, true),
-                style: TextButton.styleFrom(
-                  foregroundColor: AppColorTokens.of(context).error,
-                ),
-                child: const Text('确定'),
-              ),
-            ],
-          ),
-        );
-
-        if (confirmed == true && mounted) {
-          final count = await provider.clearAllCache();
-          if (mounted) {
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text('已清理 $count 个缓存文件')));
-          }
-        }
-        break;
-
       case 'clear_old':
-        final count = await provider.clearOldCache();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(count > 0 ? '已清理 $count 个旧缓存文件' : '没有需要清理的旧缓存'),
-            ),
-          );
-        }
+        final days = action == 'clear_old' ? provider.autoClearDays : null;
+        await confirmCacheCleanup(
+          context,
+          clear: days == null
+              ? provider.clearAllCache
+              : () => provider.clearOldCache(days),
+          readError: () => provider.error,
+          olderThanDays: days,
+        );
         break;
 
       case 'export_all':

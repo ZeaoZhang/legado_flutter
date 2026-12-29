@@ -193,7 +193,8 @@ void main() {
 
     setUp(() async {
       db = await openImportTestDatabase();
-      databaseService = DatabaseService.forTest(db);
+      databaseService = DatabaseService.instance;
+      await databaseService.setTestDatabase(db);
       service = BookSourceImportExportService(databaseService: databaseService);
     });
 

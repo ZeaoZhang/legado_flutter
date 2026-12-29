@@ -1,3 +1,4 @@
+import 'package:legado_ios/ui/components/app_status_panel.dart';
 import 'package:legado_ios/pages/rss/widgets/rss_action_sheet.dart';
 import 'package:legado_ios/utils/source_login_flow_helper.dart';
 import 'dart:convert';
@@ -142,8 +143,8 @@ class _RSSManagementScreenState extends State<RSSManagementScreen> {
               else if (provider.error != null)
                 SliverFillRemaining(child: _buildErrorWidget(provider))
               else ...[
-                // 统计栏
-                SliverToBoxAdapter(child: _buildStatsBar(provider)),
+                if (provider.totalSources > 0)
+                  SliverToBoxAdapter(child: _buildStatsBar(provider)),
                 // 列表
                 if (provider.rssSources.isEmpty)
                   SliverFillRemaining(
@@ -237,11 +238,12 @@ class _RSSManagementScreenState extends State<RSSManagementScreen> {
             label: '查看收藏',
             onPressed: () => context.goToRssFavorites(),
           ),
-          _buildManagementAction(
-            icon: CupertinoIcons.search,
-            label: '搜索订阅源',
-            onPressed: () => _showSearchDialog(provider),
-          ),
+          if (provider.totalSources > 0)
+            _buildManagementAction(
+              icon: CupertinoIcons.search,
+              label: '搜索订阅源',
+              onPressed: () => _showSearchDialog(provider),
+            ),
           _buildManagementAction(
             icon: CupertinoIcons.ellipsis_circle,
             label: '订阅菜单',
@@ -602,62 +604,34 @@ class _RSSManagementScreenState extends State<RSSManagementScreen> {
         provider.searchQuery.isNotEmpty ||
         provider.selectedGroup != null ||
         provider.showEnabledOnly;
-    return Center(
-      child: Builder(
-        builder: (context) {
-          final tokens = AppColorTokens.of(context);
-          return Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                CupertinoIcons.antenna_radiowaves_left_right,
-                size: 64,
-                color: tokens.systemGray3,
-              ),
-              const SizedBox(height: 16),
-              Text(
-                filtered ? '未找到匹配的订阅源' : '暂无RSS订阅源',
-                style: TextStyle(fontSize: 18, color: tokens.systemGray),
-              ),
-            ],
-          );
-        },
-      ),
+    return AppStatusPanel(
+      icon: filtered
+          ? CupertinoIcons.search
+          : CupertinoIcons.antenna_radiowaves_left_right,
+      title: filtered ? '未找到匹配的订阅源' : '暂无订阅源',
+      message: filtered ? null : '从右上角菜单导入订阅，或点右下角的加号添加订阅源。',
+      children: [
+        if (filtered) ...[
+          const SizedBox(height: 16),
+          OutlinedButton(
+            onPressed: provider.clearFilters,
+            child: const Text('清除筛选'),
+          ),
+        ],
+      ],
     );
   }
 
   Widget _buildErrorWidget(RSSManagementProvider provider) {
-    final tokens = AppColorTokens.of(context);
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            CupertinoIcons.exclamationmark_circle,
-            size: 64,
-            color: tokens.error,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '加载失败',
-            style: TextStyle(fontSize: 18, color: tokens.systemGray),
-          ),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 32),
-            child: Text(
-              provider.error ?? '',
-              style: TextStyle(fontSize: 14, color: tokens.systemGray),
-              textAlign: TextAlign.center,
-            ),
-          ),
-          const SizedBox(height: 24),
-          CupertinoButton.filled(
-            onPressed: () => provider.refresh(),
-            child: const Text('重试'),
-          ),
-        ],
-      ),
+    return AppStatusPanel(
+      icon: CupertinoIcons.exclamationmark_circle,
+      iconColor: AppColorTokens.of(context).error,
+      title: '加载订阅源失败',
+      message: provider.error,
+      children: [
+        const SizedBox(height: 16),
+        FilledButton(onPressed: provider.refresh, child: const Text('重试')),
+      ],
     );
   }
 

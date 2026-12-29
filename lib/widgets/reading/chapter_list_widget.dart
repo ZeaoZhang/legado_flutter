@@ -101,7 +101,20 @@ class _ChapterListWidgetState extends State<ChapterListWidget> {
       _isReversed ? widget.chapters.length - 1 - position : position;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<Object?>(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (didPop) return;
+      if (_searching) {
+        _endSearch();
+      } else {
+        widget.onClose();
+      }
+    },
+    child: _buildDrawer(context),
+  );
+
+  Widget _buildDrawer(BuildContext context) {
     final palette = ReaderChromePalette.fromConfig(widget.readConfig);
     final converterType = context.select<SettingsProvider, int>(
       (settings) => settings.general.chineseConverterType,

@@ -480,6 +480,11 @@ class _RssMainPageState extends State<RssMainPage> {
         : provider.totalSources == 0
         ? '暂无订阅'
         : '暂无启用的订阅',
+    message: _selectedGroup != null
+        ? '切换分组，或在订阅管理中调整分组。'
+        : provider.totalSources == 0
+        ? '轻点右上角的「更多」添加订阅。'
+        : '在「更多 → 订阅管理」中启用订阅源。',
   );
 
   Widget _buildErrorState(RSSManagementProvider provider) {

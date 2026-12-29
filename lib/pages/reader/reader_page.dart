@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:legado_ios/utils/logger.dart';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart';
@@ -21,6 +23,7 @@ import 'package:legado_ios/models/search_content_result.dart';
 import 'package:legado_ios/models/text_page.dart';
 import 'package:legado_ios/pages/book/changesource/widgets/change_source_panel.dart';
 import 'package:legado_ios/pages/reader/widgets/reader_decoded_image.dart';
+import 'package:legado_ios/pages/reader/widgets/reader_volume_keys.dart';
 import 'package:legado_ios/pages/reader/widgets/reading_guide.dart';
 import 'package:legado_ios/pages/reader/widgets/reader_menu/reader_panel_theme.dart';
 import 'package:legado_ios/pages/browser/start_browser_page.dart';
@@ -29,6 +32,7 @@ import 'package:legado_ios/repositories/bookmark_repository.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
 import 'package:legado_ios/services/book_source_service.dart';
 import 'package:legado_ios/services/javascript/rule_hook_executor.dart';
+import 'package:legado_ios/services/cache/chapter_cache_service.dart';
 import 'package:legado_ios/services/cache/preload_service.dart';
 import 'package:legado_ios/services/device/brightness_control_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -57,6 +61,7 @@ import 'package:legado_ios/widgets/skeleton_loader.dart';
 import 'package:legado_ios/repositories/reading_stats_repository.dart';
 import 'package:legado_ios/models/book_source.dart';
 import 'package:legado_ios/utils/manga_image_parser.dart';
+import 'package:legado_ios/utils/trial_book_url.dart';
 import 'package:legado_ios/pages/login/login_button_widget.dart';
 import 'package:legado_ios/utils/routes/route_constants.dart';
 
@@ -68,11 +73,13 @@ class ReaderPage extends StatefulWidget {
 
   final bool openLatest;
   final bool startReadAloud;
+  final ValueChanged<Book>? onSourceChanged;
   const ReaderPage({
     super.key,
     required this.book,
     this.openLatest = false,
     this.startReadAloud = false,
+    this.onSourceChanged,
   });
 
   @override
@@ -110,18 +117,17 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   double? _lastAppliedBottomSafeArea;
   double? _lastAppliedBottomOverlayHeight;
   double? _lastAppliedTopOverlayHeight;
-  bool _isInitializing = true;
-  String? _initError;
 
   // 使用单一 Battery 实例，避免重复创建
   late final Battery _battery = Battery();
   StreamSubscription<BatteryState>? _batterySubscription;
-  int _batteryLevel = 100;
+  int? _batteryLevel;
   Timer? _clockTicker;
   String _clockText = '';
 
   // Handlers for gestures
   Offset _pageDrag = Offset.zero;
+  double _overlayBackDrag = 0;
 
   // Search panel state
   bool _showSearchPanel = false;
@@ -139,6 +145,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   bool _syncingScrollPosition = false;
   int? _lastScrollBoundaryChapterIndex;
   bool _isScrollBoundarySwitchingChapter = false;
+  double _chapterPull = 0;
   String? _readingHint;
   Timer? _readingHintTimer;
   bool _showReaderRecoveryOptions = false;
@@ -211,14 +218,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       final level = await _battery.batteryLevel;
       if (!mounted) return;
       setState(() {
-        _batteryLevel = level;
+        _batteryLevel = level >= 0 && level <= 100 ? level : null;
       });
     } catch (e) {
       AppLogger.instance.debug('获取电量信息失败: $e');
     }
   }
 
-  Future<void> _initProvider() async {
+  void _initProvider() {
     try {
       AppLogger.instance.debug('[ReaderPage] 开始初始化 provider...');
 
@@ -230,6 +237,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       final bookSourceRepository = context.read<BookSourceRepository>();
       final bookSourceService = context.read<BookSourceService>();
       final preloadService = context.read<PreloadService>();
+      final chapterCache = context.read<ChapterCacheService?>();
       final readingStatsRepository = context.read<ReadingStatsRepository>();
 
       // 单例服务保持原有访问方式
@@ -238,14 +246,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       // === 以下服务为页面级别，需要本地创建 ===
       final brightnessControlService = ScreenBrightnessControlService();
 
-      // SharedPreferences 和 ReadConfigManager 保持本地初始化
-      // 因为 ReadConfigManager 不在全局 Provider 树中
-      _preferences = await SharedPreferences.getInstance();
+      _preferences = context.read<SharedPreferences>();
       final readConfigManager = ReadConfigManager(
         sharedPreferences: _preferences,
       );
-      final initialConfig = await readConfigManager.loadReadConfig();
-      if (!mounted) return;
+      final initialConfig = readConfigManager.loadReadConfig();
 
       final ttsService = TTSService();
 
@@ -256,11 +261,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         openLatest: widget.openLatest,
         effectiveReplaceService: effectiveReplaceService,
         preloadService: preloadService,
+        chapterCacheService: chapterCache,
         bookSourceRepository: bookSourceRepository,
         bookSourceService: bookSourceService,
       )..updateReadConfig(initialConfig);
 
-      final provider = ReadBookProvider(
+      _provider = ReadBookProvider(
         readingStatsRepository: readingStatsRepository,
         effectiveReplaceService: effectiveReplaceService,
         bookmarkService: bookmarkService,
@@ -270,40 +276,13 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         readingService: readingService,
       );
 
-      // Mark initialization complete and set provider atomically
-      AppLogger.instance.debug('[ReaderPage] Provider 创建完成，准备更新状态...');
-      if (mounted) {
-        AppLogger.instance.debug(
-          '[ReaderPage] Widget is mounted, 调用 setState...',
-        );
-        setState(() {
-          _provider = provider;
-          _readingService = readingService;
-          _isInitializing = false;
-        });
-        AppLogger.instance.debug(
-          '[ReaderPage] setState 完成，_isInitializing = $_isInitializing',
-        );
-
-        // Open book after initialization
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          AppLogger.instance.debug('[ReaderPage] 调用 _openBook...');
-          _openBook();
-        });
-      } else {
-        AppLogger.instance.debug(
-          '[ReaderPage] WARNING: Widget is NOT mounted!',
-        );
-      }
+      _readingService = readingService;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_openBook());
+      });
     } catch (e, stackTrace) {
       AppLogger.instance.debug('Error initializing provider: $e');
       AppLogger.instance.debug('Stack trace: $stackTrace');
-      if (mounted) {
-        setState(() {
-          _isInitializing = false;
-          _initError = '无法初始化阅读器，请返回后重试。';
-        });
-      }
     }
   }
 
@@ -352,6 +331,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
     if (state == AppLifecycleState.paused) {
       provider.stopReadingTimer();
+      if (provider.isAutoScrolling) provider.stopAutoScroll();
       unawaited(provider.saveProgress());
     } else if (state == AppLifecycleState.resumed) {
       provider.startReadingTimer();
@@ -418,7 +398,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   }
 
   /// 处理点击事件
-  void _handleTap(TapDownDetails details) =>
+  void _handleTap(TapUpDetails details) =>
       _handleReaderTap(details.globalPosition);
 
   void _handleReaderTap(Offset position) {
@@ -435,7 +415,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     // 如果菜单正在显示,点击任何位置都隐藏菜单
     if (_provider!.showMenu || _provider!.showChapterList) {
       _provider!.hideAllMenus();
-      _provider!.startReadingTimer(); // 恢复计时
       return;
     }
 
@@ -454,7 +433,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     // 中心区域显示菜单
     if (horizontalZone == 1 && verticalZone == 1) {
       _provider!.toggleMenu();
-      _provider!.stopReadingTimer(); // 暂停计时
       return;
     }
 
@@ -464,12 +442,27 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       // 上半屏上一页（上滚），下半屏下一页（下滚）
       final scrollDown = dy >= screenHeight / 2;
       if (_scrollController.hasClients) {
-        final delta = _pageSize.height * 0.9 * (scrollDown ? 1 : -1);
-        _scrollController.animateTo(
-          _scrollController.offset + delta,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
+        final position = _scrollController.position;
+        if ((scrollDown ? position.extentAfter : position.extentBefore) <= 1) {
+          _handleScrollBoundaryChapterChange(
+            provider: _provider!,
+            toNextChapter: scrollDown,
+          );
+          return;
+        }
+        final delta = position.viewportDimension * 0.9 * (scrollDown ? 1 : -1);
+        final target = (position.pixels + delta)
+            .clamp(position.minScrollExtent, position.maxScrollExtent)
+            .toDouble();
+        if (MediaQuery.disableAnimationsOf(context)) {
+          _scrollController.jumpTo(target);
+        } else {
+          _scrollController.animateTo(
+            target,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          );
+        }
       }
       return;
     }
@@ -480,7 +473,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
     // 左侧区域翻页
     else {
-      _provider!.previousPage(pageSize: _pageSize);
+      _retreatPage(_provider!);
     }
   }
 
@@ -508,7 +501,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         : Offset.zero;
     if (direction.dx.abs() <= direction.dy.abs()) return;
     if (direction.dx > 0) {
-      provider.previousPage(pageSize: _pageSize);
+      _retreatPage(provider);
     } else {
       _advancePage(provider);
     }
@@ -564,9 +557,32 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     });
   }
 
+  bool _canVolumePage(ReadBookProvider provider) =>
+      provider.readConfig.volumeKeyPage &&
+      !provider.showMenu &&
+      !provider.showChapterList &&
+      !provider.isLoading &&
+      provider.errorMessage == null &&
+      !_showSearchPanel &&
+      !provider.hasSelection &&
+      (provider.readAloudState == ReadAloudState.stopped ||
+          provider.readAloudState == ReadAloudState.error) &&
+      provider.currentPage != null;
+
+  void _retreatPage(ReadBookProvider provider) {
+    if (provider.isLoading) return;
+    if (provider.currentPageIndex == 0 && !provider.hasPreviousChapter) {
+      _showReadingHint('已到第一页');
+      return;
+    }
+    provider.previousPage(pageSize: _pageSize);
+  }
+
   void _advancePage(ReadBookProvider provider) {
-    if (provider.currentPageIndex == provider.currentPages.length - 1 &&
-        _showSampleEnd(provider)) {
+    if (provider.isLoading) return;
+    if (provider.currentPageIndex >= provider.currentPages.length - 1 &&
+        !provider.hasNextChapter) {
+      if (!_showSampleEnd(provider)) _showReadingHint('已到最后一页');
       return;
     }
     provider.nextPage(pageSize: _pageSize);
@@ -576,7 +592,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final book = provider.currentBook;
     if (book == null ||
         provider.isLoading ||
-        provider.currentChapterIndex != provider.chapters.length - 1 ||
+        provider.hasNextChapter ||
         !LocalReadingSample.isSample(book) ||
         ModalRoute.of(context)?.isCurrent != true) {
       return false;
@@ -616,7 +632,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       return;
     }
 
-    if (toNextChapter && _showSampleEnd(provider)) return;
+    if (toNextChapter
+        ? !provider.hasNextChapter
+        : !provider.hasPreviousChapter) {
+      if (!toNextChapter || !_showSampleEnd(provider)) {
+        _showReadingHint(toNextChapter ? '已到最后一页' : '已到第一页');
+      }
+      return;
+    }
     _isScrollBoundarySwitchingChapter = true;
     var keepLockedForPostFrame = false;
 
@@ -627,7 +650,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
       final success = toNextChapter
           ? await provider.nextChapter(pageSize: _pageSize)
-          : await provider.previousChapter(pageSize: _pageSize);
+          : await provider.previousPage(pageSize: _pageSize);
       if (!success || !mounted) {
         return;
       }
@@ -639,6 +662,34 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     } finally {
       if (!keepLockedForPostFrame) {
         _isScrollBoundarySwitchingChapter = false;
+      }
+    }
+  }
+
+  // 到达首尾后留在当前页，继续拖出边界才换章。单页章节的两端
+  // 位置相同，必须依据手势方向判断。兼容弹性滚动和钳制滚动。
+  void _trackChapterPull(ReadBookProvider provider, ScrollNotification event) {
+    final metrics = event.metrics;
+    if (event is ScrollStartNotification) {
+      _chapterPull = 0;
+    } else if (event is OverscrollNotification && event.dragDetails != null) {
+      _chapterPull += event.overscroll;
+    } else if (event is ScrollUpdateNotification && event.dragDetails != null) {
+      _chapterPull =
+          metrics.pixels -
+          metrics.pixels.clamp(
+            metrics.minScrollExtent,
+            metrics.maxScrollExtent,
+          );
+    } else if (event is ScrollEndNotification) {
+      final pull = _chapterPull;
+      _chapterPull = 0;
+      if (pull.abs() < 24) return;
+      if ((pull > 0 ? metrics.extentAfter : metrics.extentBefore) <= 1) {
+        _handleScrollBoundaryChapterChange(
+          provider: provider,
+          toNextChapter: pull > 0,
+        );
       }
     }
   }
@@ -672,77 +723,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     });
   }
 
-  /// 处理音量键翻页
-  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (_provider == null ||
-        _provider!.errorMessage != null ||
-        !_provider!.readConfig.volumeKeyPage) {
-      return KeyEventResult.ignored;
-    }
-
-    if (event is KeyDownEvent) {
-      if (event.logicalKey == LogicalKeyboardKey.audioVolumeUp) {
-        _provider!.previousPage(pageSize: _pageSize);
-        return KeyEventResult.handled;
-      } else if (event.logicalKey == LogicalKeyboardKey.audioVolumeDown) {
-        _advancePage(_provider!);
-        return KeyEventResult.handled;
-      }
-    }
-
-    return KeyEventResult.ignored;
-  }
-
   @override
   Widget build(BuildContext context) {
-    return PopScope<Object?>(
-      onPopInvokedWithResult: (didPop, _) {
-        final provider = _provider;
-        if (didPop && provider != null) unawaited(provider.saveProgress());
-      },
-      child: _buildReader(context),
-    );
-  }
-
-  Widget _buildReader(BuildContext context) {
-    AppLogger.instance.debug(
-      '[ReaderPage.build] _isInitializing=$_isInitializing, _provider=${_provider != null ? "非空" : "null"}, _initError=$_initError',
-    );
-
-    final initializationPalette = ReaderChromePalette.fromConfig(
-      _provider?.readConfig ??
-          (Theme.of(context).brightness == Brightness.dark
-              ? ReadConfig.darkConfig
-              : ReadConfig.defaultConfig),
-    );
-
-    if (_isInitializing) {
-      AppLogger.instance.debug('[ReaderPage.build] 显示加载界面');
-      return Scaffold(
-        backgroundColor: initializationPalette.backgroundColor,
-        body: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              CupertinoActivityIndicator(
-                color: initializationPalette.accentColor,
-              ),
-              const SizedBox(height: 16),
-              Text(
-                '正在初始化阅读器...',
-                style: TextStyle(
-                  color: initializationPalette.secondaryTextColor,
-                  fontSize: 16,
-                ),
-              ),
-            ],
-          ),
-        ),
+    if (_provider == null) {
+      final initializationPalette = ReaderChromePalette.fromConfig(
+        Theme.of(context).brightness == Brightness.dark
+            ? ReadConfig.darkConfig
+            : ReadConfig.defaultConfig,
       );
-    }
-
-    // Show error state if initialization failed
-    if (_initError != null) {
       return Scaffold(
         backgroundColor: initializationPalette.backgroundColor,
         body: Center(
@@ -758,7 +746,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  _initError!,
+                  '无法初始化阅读器，请返回后重试。',
                   style: TextStyle(
                     color: initializationPalette.textColor,
                     fontSize: 16,
@@ -785,19 +773,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       );
     }
 
-    // Provider must be initialized at this point
-    if (_provider == null) {
-      return Scaffold(
-        backgroundColor: initializationPalette.backgroundColor,
-        body: Center(
-          child: Text(
-            '阅读器初始化失败',
-            style: TextStyle(color: initializationPalette.textColor),
-          ),
-        ),
-      );
-    }
-
     return ChangeNotifierProvider.value(
       value: _provider!,
       child: Consumer<ReadBookProvider>(
@@ -809,16 +784,38 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           }
           _trackScrollChapterBoundary(provider);
           _offerGuide(provider);
-          return Focus(
-            onKeyEvent: _handleKeyEvent,
-            autofocus: true,
+          final covered = provider.showMenu || provider.showChapterList;
+          final hasOverlay =
+              !covered &&
+              provider.errorMessage == null &&
+              (_showSearchPanel || provider.hasSelection);
+          final darkPaper = ReaderChromePalette.fromConfig(
+            provider.readConfig,
+          ).isDark;
+          final icons = darkPaper ? Brightness.light : Brightness.dark;
+          final content = ReaderVolumeKeys(
+            enabled: _canVolumePage(provider),
+            previous: () {
+              if (_canVolumePage(provider)) _retreatPage(provider);
+            },
+            next: () {
+              if (_canVolumePage(provider)) _advancePage(provider);
+            },
             child: Scaffold(
               backgroundColor: provider.readConfig.backgroundColor,
               body: Stack(
                 children: [
                   // 主阅读区域
                   if (provider.errorMessage == null)
-                    _buildReadingArea(provider),
+                    Semantics(
+                      container: true,
+                      hidden: covered,
+                      excludeSemantics: covered,
+                      child: IgnorePointer(
+                        ignoring: covered,
+                        child: _buildReadingArea(provider),
+                      ),
+                    ),
 
                   if (_isE2eMode)
                     Positioned(
@@ -831,10 +828,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                           height: 48,
                           child: IconButton(
                             key: const ValueKey('reader-e2e-show-menu'),
-                            onPressed: () {
-                              provider.toggleMenu();
-                              provider.stopReadingTimer();
-                            },
+                            onPressed: provider.toggleMenu,
                             icon: const Icon(Icons.menu),
                           ),
                         ),
@@ -897,7 +891,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                       ),
                     ),
 
-                  // 阅读边界提示（滚动模式）
+                  // 阅读边界提示
                   if (_readingHint != null &&
                       !provider.showMenu &&
                       !provider.showChapterList)
@@ -965,8 +959,83 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                       !provider.showMenu &&
                       !provider.showChapterList)
                     _buildContextMenu(provider),
+
+                  // Cupertino does not start a route gesture when any
+                  // PopScope vetoes the pop. Reserve the edge only then.
+                  if (defaultTargetPlatform == TargetPlatform.iOS &&
+                      (hasOverlay ||
+                          provider.showChapterList ||
+                          (provider.showMenu && provider.errorMessage == null)))
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      bottom: 0,
+                      width: 20,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        excludeFromSemantics: true,
+                        dragStartBehavior: DragStartBehavior.down,
+                        onHorizontalDragStart: (_) => _overlayBackDrag = 0,
+                        onHorizontalDragUpdate: (details) {
+                          _overlayBackDrag += details.primaryDelta!;
+                        },
+                        onHorizontalDragEnd: (_) {
+                          if (_overlayBackDrag >= 72 &&
+                              ModalRoute.of(context)?.isCurrent == true) {
+                            // All overlays use the same one-level back action
+                            // for this gesture and the platform Back button.
+                            unawaited(Navigator.of(context).maybePop());
+                          }
+                        },
+                      ),
+                    ),
                 ],
               ),
+            ),
+          );
+          return PopScope<Object?>(
+            canPop: !hasOverlay,
+            onPopInvokedWithResult: (didPop, _) {
+              if (didPop) {
+                unawaited(provider.saveProgress());
+                final current = provider.currentBook;
+                final notifyDetails = widget.onSourceChanged;
+                if (current == null || notifyDetails == null) return;
+                final original = widget.book;
+                final changedEdition =
+                    current.origin != original.origin ||
+                    current.bookUrl != original.bookUrl;
+                // A trial has no shelf row to reload on the next visit.
+                final moved =
+                    current.durChapterIndex != original.durChapterIndex ||
+                    current.durChapterPos != original.durChapterPos;
+                if (changedEdition ||
+                    (moved &&
+                        TrialBookUrl.sourceUrl(current.bookUrl) !=
+                            current.bookUrl)) {
+                  notifyDetails(current);
+                }
+              } else if (hasOverlay) {
+                if (provider.hasSelection) {
+                  _clearReaderSelection(provider);
+                } else if (_showSearchResultDrawer) {
+                  _toggleSearchResultDrawer(false);
+                } else {
+                  _closeSearchPanel();
+                }
+              }
+            },
+            child: AnnotatedRegion<SystemUiOverlayStyle>(
+              value: SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarBrightness: darkPaper
+                    ? Brightness.dark
+                    : Brightness.light,
+                statusBarIconBrightness: icons,
+                systemNavigationBarColor: provider.readConfig.backgroundColor,
+                systemNavigationBarIconBrightness: icons,
+              ),
+              child: content,
             ),
           );
         },
@@ -1205,7 +1274,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         !provider.isLoading &&
         provider.currentBook != null) {
       return GestureDetector(
-        onTapDown: _handleTap,
+        onTapUp: _handleTap,
         onPanStart: enablePanGesture ? _handlePanStart : null,
         onPanUpdate: enablePanGesture ? _trackPageDrag : null,
         onPanEnd: enablePanGesture ? _handlePanEnd : null,
@@ -1355,27 +1424,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                             settled: notification is ScrollEndNotification,
                           );
                         }
-                        if (notification is ScrollEndNotification) {
-                          const boundaryTolerance = 12.0;
-                          final pixels = notification.metrics.pixels;
-                          final minExtent =
-                              notification.metrics.minScrollExtent;
-                          final maxExtent =
-                              notification.metrics.maxScrollExtent;
-
-                          if (pixels >= maxExtent - boundaryTolerance) {
-                            _handleScrollBoundaryChapterChange(
-                              provider: provider,
-                              toNextChapter: true,
-                            );
-                          } else if (pixels <= minExtent + boundaryTolerance &&
-                              provider.currentPageIndex == 0) {
-                            _handleScrollBoundaryChapterChange(
-                              provider: provider,
-                              toNextChapter: false,
-                            );
-                          }
-                        }
+                        _trackChapterPull(provider, notification);
                         return false;
                       },
                       child: ListView.builder(
@@ -1564,7 +1613,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     );
   }
 
-  /// 构建阅读边界提示层（滚动模式）
+  /// 构建阅读边界提示层
   Widget _buildReadingHintOverlay(ReadBookProvider provider) {
     final palette = ReaderChromePalette.fromConfig(provider.readConfig);
     return Positioned(
@@ -1716,7 +1765,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       context: context,
       backgroundColor: palette.backgroundColor,
       onSourceChanged: (replacement) async {
-        await provider.activatePreparedSource(replacement);
         if (mounted) unawaited(_ensureReaderBookSource(replacement));
       },
       builder: (sheet, onSourceChanged) => Padding(
@@ -1725,17 +1773,10 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           heightFactor: .9,
           child: ReaderPanelTheme(
             palette: palette,
-            child: ChangeSourcePanel(
+            child: ChangeSourcePanel.forReader(
               book: book,
+              reader: provider,
               compact: true,
-              hideCurrentSourceResult: true,
-              reverseToc: provider.readConfig.reverseToc,
-              beforeSourceChange: () async {
-                await provider.beforeSourceChange();
-                return provider.currentBook;
-              },
-              onPrepareReader: provider.prepareSource,
-              onSourceChangeAborted: provider.cancelSourceChange,
               onSourceChanged: onSourceChanged,
             ),
           ),
@@ -1762,7 +1803,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
     if (imageRequests.isEmpty) {
       return GestureDetector(
-        onTapDown: _handleTap,
+        onTapUp: _handleTap,
         child: SafeArea(
           child: Center(
             child: Padding(
@@ -1818,7 +1859,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     );
 
     return GestureDetector(
-      onTapDown: _handleTap,
+      onTapUp: _handleTap,
       child: SafeArea(
         child: Stack(
           children: [
@@ -1893,7 +1934,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         ? _singleImageIndex.clamp(0, imageRequests.length - 1).toInt()
         : 0;
     return GestureDetector(
-      onTapDown: _handleMangaContentTap,
+      onTapUp: _handleMangaContentTap,
       child: SafeArea(
         child: Stack(
           children: [
@@ -1987,7 +2028,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     );
 
     return GestureDetector(
-      onTapDown: _handleMangaContentTap,
+      onTapUp: _handleMangaContentTap,
       child: SafeArea(
         child: ListView.builder(
           key: ValueKey<String>(
@@ -2040,12 +2081,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     );
   }
 
-  void _handleMangaContentTap(TapDownDetails details) {
+  void _handleMangaContentTap(TapUpDetails details) {
     final provider = _provider;
     if (provider == null) return;
     if (provider.showMenu || provider.showChapterList) {
       provider.hideAllMenus();
-      provider.startReadingTimer();
       return;
     }
 
@@ -2053,7 +2093,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final x = details.localPosition.dx;
     if (x >= width / 3 && x < width * 2 / 3) {
       provider.toggleMenu();
-      provider.stopReadingTimer();
     }
   }
 
@@ -2242,7 +2281,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   String _buildFooterMetaText(ReadBookProvider provider) {
     final config = provider.readConfig;
     final parts = <String>[
-      if (config.showBattery) '$_batteryLevel%',
+      if (config.showBattery && _batteryLevel != null) '$_batteryLevel%',
       if (config.showTime) _clockText,
     ];
     return parts.join('  ');

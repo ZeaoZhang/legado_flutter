@@ -118,6 +118,9 @@ List<RouteBase> getBookRoutes() {
         return ReaderPage(
           book: book,
           startReadAloud: _toJsonMap(state.extra)?['startReadAloud'] == true,
+          onSourceChanged:
+              _toJsonMap(state.extra)?['onSourceChanged']
+                  as ValueChanged<Book>?,
         );
       },
     ),
@@ -131,6 +134,7 @@ List<RouteBase> getBookRoutes() {
         }
         return BookInfoPage.fromBook(
           book,
+          reader: _toJsonMap(state.extra)?['reader'] as ReadBookProvider?,
           startReading: state.uri.queryParameters['read'] == '1',
         );
       },
@@ -143,7 +147,13 @@ List<RouteBase> getBookRoutes() {
         if (book == null) {
           return _buildMissingBookPage('缺少书籍参数\n请从阅读页面跳转');
         }
-        return ChangeSourcePage(book: book);
+        final extra = _toJsonMap(state.extra);
+        return ChangeSourcePage(
+          book: book,
+          reader: extra?['reader'] as ReadBookProvider?,
+          onSourceChangeStarted:
+              extra?['onSourceChangeStarted'] as ValueChanged<Future<Book?>>?,
+        );
       },
     ),
     GoRoute(
@@ -232,6 +242,9 @@ List<RouteBase> getBookRoutes() {
         return MediaReaderPage(
           book: book,
           startReadAloud: _toJsonMap(state.extra)?['startReadAloud'] == true,
+          onSourceChanged:
+              _toJsonMap(state.extra)?['onSourceChanged']
+                  as ValueChanged<Book>?,
         );
       },
     ),

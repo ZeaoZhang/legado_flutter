@@ -19,7 +19,6 @@ import 'package:legado_ios/pages/settings/reading_settings_page.dart';
 import 'package:legado_ios/pages/settings/proxy_settings_page.dart';
 import 'package:legado_ios/pages/settings/book_source_monitor_dashboard.dart';
 import 'package:legado_ios/pages/settings/logs_viewer_page.dart';
-import 'package:legado_ios/pages/settings/performance_monitor_page.dart';
 import 'package:legado_ios/pages/settings/config_qr_scanner_page.dart';
 import 'package:legado_ios/pages/settings/theme/theme_gallery_page.dart';
 import 'package:legado_ios/pages/settings/theme/theme_schedule_page.dart';
@@ -213,7 +212,8 @@ List<RouteBase> getSettingsRoutes() {
     GoRoute(
       path: AppRouter.performanceMonitor,
       name: 'performanceMonitor',
-      builder: (context, state) => const PerformanceMonitorPage(),
+      // 保留旧链接，移除只显示示例数据的监控页。
+      redirect: (_, _) => AppRouter.settingsAdvanced,
     ),
     GoRoute(
       path: AppRouter.configQrScanner,

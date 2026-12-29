@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:legado_ios/models/dict_rule.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
 import 'package:legado_ios/providers/dict_provider.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -26,7 +27,7 @@ class _DictRuleListPageState extends State<DictRuleListPage> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<DictProvider>().loadDictRules();
+      if (mounted) context.read<DictProvider>().loadDictRules();
     });
   }
 
@@ -59,44 +60,46 @@ class _DictRuleListPageState extends State<DictRuleListPage> {
                   contentPadding: EdgeInsets.zero,
                 ),
               ),
-              const PopupMenuItem(
-                value: 'export',
-                child: ListTile(
-                  leading: Icon(Icons.upload),
-                  title: Text('导出词典规则'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'enable_all',
-                child: ListTile(
-                  leading: Icon(Icons.check_circle),
-                  title: Text('启用全部'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'disable_all',
-                child: ListTile(
-                  leading: Icon(Icons.cancel),
-                  title: Text('禁用全部'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              PopupMenuItem(
-                value: 'delete_all',
-                child: ListTile(
-                  leading: Icon(
-                    Icons.delete_sweep,
-                    color: colorTokens.destructive,
+              if (context.read<DictProvider>().dictRules.isNotEmpty) ...[
+                const PopupMenuItem(
+                  value: 'export',
+                  child: ListTile(
+                    leading: Icon(Icons.upload),
+                    title: Text('导出词典规则'),
+                    contentPadding: EdgeInsets.zero,
                   ),
-                  title: Text(
-                    '删除全部',
-                    style: TextStyle(color: colorTokens.destructive),
-                  ),
-                  contentPadding: EdgeInsets.zero,
                 ),
-              ),
+                const PopupMenuItem(
+                  value: 'enable_all',
+                  child: ListTile(
+                    leading: Icon(Icons.check_circle),
+                    title: Text('启用全部'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'disable_all',
+                  child: ListTile(
+                    leading: Icon(Icons.cancel),
+                    title: Text('禁用全部'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'delete_all',
+                  child: ListTile(
+                    leading: Icon(
+                      Icons.delete_sweep,
+                      color: colorTokens.destructive,
+                    ),
+                    title: Text(
+                      '删除全部',
+                      style: TextStyle(color: colorTokens.destructive),
+                    ),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+              ],
             ],
           ),
         ],
@@ -108,24 +111,25 @@ class _DictRuleListPageState extends State<DictRuleListPage> {
           }
 
           if (provider.error != null) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.error_outline, size: 64, color: colorTokens.error),
-                  const SizedBox(height: 16),
-                  Text(
-                    '加载失败: ${provider.error}',
-                    style: const TextStyle(fontSize: 16),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 16),
-                  ElevatedButton(
-                    onPressed: () => provider.loadDictRules(),
-                    child: const Text('重试'),
-                  ),
-                ],
-              ),
+            return AppStatusPanel(
+              icon: Icons.error_outline,
+              iconColor: colorTokens.error,
+              title: '加载词典失败',
+              message: provider.error,
+              children: [
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: provider.loadDictRules,
+                  child: const Text('重试'),
+                ),
+              ],
+            );
+          }
+          if (provider.dictRules.isEmpty) {
+            return const AppStatusPanel(
+              icon: Icons.menu_book_outlined,
+              title: '暂无词典规则',
+              message: '点右上角的加号添加词典，或从菜单导入规则。',
             );
           }
 
@@ -140,7 +144,7 @@ class _DictRuleListPageState extends State<DictRuleListPage> {
                     // Search field
                     TextField(
                       decoration: const InputDecoration(
-                        hintText: '搜索词典名称或URL',
+                        hintText: '搜索词典名称或网址',
                         prefixIcon: Icon(Icons.search),
                         border: OutlineInputBorder(),
                         isDense: true,
@@ -217,36 +221,7 @@ class _DictRuleListPageState extends State<DictRuleListPage> {
     }
 
     if (rules.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              _searchKeyword.isNotEmpty ? Icons.search_off : Icons.book,
-              size: 64,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              _searchKeyword.isNotEmpty ? '没有找到匹配的词典' : '暂无词典规则',
-              style: TextStyle(
-                fontSize: 16,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-            if (_searchKeyword.isEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                '点击右上角 + 号添加词典',
-                style: TextStyle(
-                  fontSize: 14,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ],
-        ),
-      );
+      return const AppStatusPanel(icon: Icons.search_off, title: '没有找到匹配的词典');
     }
 
     return ReorderableListView.builder(

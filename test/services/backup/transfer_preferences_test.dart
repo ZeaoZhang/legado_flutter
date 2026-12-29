@@ -95,7 +95,7 @@ void main() {
     expect(settings.reading.volumeKeyPage, isFalse);
     expect(settings.backup.backupPath, '/local/backup');
     expect(settings.webService.remoteServerId, defaults.webService.remoteServerId);
-    final loaded = await ReadConfigManager(sharedPreferences: cold).loadReadConfig();
+    final loaded = ReadConfigManager(sharedPreferences: cold).loadReadConfig();
     expect(loaded.textSize, 28);
     expect(loaded.textFont, 'Songti SC');
     expect(loaded.bgColorHex, '#FFCCDDFF');
@@ -109,6 +109,44 @@ void main() {
     expect(reloaded.currentTheme!.effects.backgroundImage, isNull);
     expect(reloaded.customThemes.single.name, '自定义深色');
     expect(reloaded.followSystemBrightness, isTrue);
+  });
+
+  test('迁移更新正文设置，冷启动后仍保留本机日夜纸色和各自壁纸', () async {
+    final source = ReadConfigManager(
+      sharedPreferences: await SharedPreferences.getInstance(),
+    );
+    await source.saveReadConfig(
+      ReadConfig(textSize: 26),
+      papers: (day: ReadConfig(backgroundImage: '/source/day'), night: null),
+    );
+    final raw = await TransferPreferences.capture();
+    expect(raw, isNot(contains('/source/')));
+    SharedPreferences.setMockInitialValues({});
+    final target = ReadConfigManager(
+      sharedPreferences: await SharedPreferences.getInstance(),
+    );
+    final day = ReadConfig(
+      bgColorHex: '#FFF1DC',
+      textColorHex: '#2C241B',
+      backgroundImage: '/local/day',
+      backgroundImageBlur: 3,
+    );
+    final night = ReadConfig(
+      theme: 'dark',
+      bgColorHex: '#131313',
+      textColorHex: '#DEDFE0',
+      backgroundImage: '/local/night',
+      backgroundImageOpacity: .7,
+    );
+    await target.saveReadConfig(day, papers: (day: day, night: night));
+    await TransferPreferences.parse(raw).restoreWith(() async {});
+    SharedPreferences.resetStatic();
+    final cold = ReadConfigManager(
+      sharedPreferences: await SharedPreferences.getInstance(),
+    );
+    expect(cold.loadReadConfig().toJson(), day.copyWith(textSize: 26).toJson());
+    expect(cold.papers.day!.toJson(), day.toJson());
+    expect(cold.papers.night!.toJson(), night.toJson());
   });
 
   test('拒绝未知字段、缺失字段、非法范围、类型错误和路径注入', () async {

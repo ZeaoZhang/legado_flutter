@@ -4,17 +4,31 @@ import 'package:provider/provider.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/pages/book/changesource/widgets/change_source_panel.dart';
 import 'package:legado_ios/providers/change_source_provider.dart';
+import 'package:legado_ios/providers/reader_provider.dart';
 
 /// 书源切换页面
 class ChangeSourcePage extends StatelessWidget {
-  const ChangeSourcePage({super.key, required this.book});
+  const ChangeSourcePage({
+    super.key,
+    required this.book,
+    this.reader,
+    this.onSourceChangeStarted,
+  });
 
   final Book book;
+  final ReadBookProvider? reader;
+  final ValueChanged<Future<Book?>>? onSourceChangeStarted;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final backgroundColor = theme.scaffoldBackgroundColor;
+    final activeReader = reader;
+    Future<void> finish(Book newBook) async {
+      if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.of(context).pop(newBook);
+      }
+    }
 
     return Scaffold(
       backgroundColor: backgroundColor,
@@ -29,7 +43,10 @@ class ChangeSourcePage extends StatelessWidget {
             Navigator.of(context).maybePop();
           },
         ),
-        toolbarHeight: MediaQuery.textScalerOf(context).scale(22) + MediaQuery.textScalerOf(context).scale(14) + 20,
+        toolbarHeight:
+            MediaQuery.textScalerOf(context).scale(22) +
+            MediaQuery.textScalerOf(context).scale(14) +
+            20,
         title: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -49,15 +66,20 @@ class ChangeSourcePage extends StatelessWidget {
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-          child: ChangeSourcePanel(
-            book: book,
-            hideCurrentSourceResult: true,
-            onSourceChanged: (newBook) async {
-              if (context.mounted) {
-                Navigator.of(context).pop(newBook);
-              }
-            },
-          ),
+          child: activeReader == null
+              ? ChangeSourcePanel(
+                  book: book,
+                  hideCurrentSourceResult: true,
+                  onSourceChanged: finish,
+                  onSourceChangeStarted: onSourceChangeStarted,
+                )
+              : ChangeSourcePanel.forReader(
+                  // The reader owns the trial cache key; details use the public URL.
+                  book: activeReader.currentBook ?? book,
+                  reader: activeReader,
+                  onSourceChanged: finish,
+                  onSourceChangeStarted: onSourceChangeStarted,
+                ),
         ),
       ),
     );

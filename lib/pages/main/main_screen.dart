@@ -9,6 +9,7 @@ import 'package:legado_ios/pages/book/explore/explore_main_page.dart';
 import 'package:legado_ios/pages/rss/rss_main_page.dart';
 import 'package:legado_ios/pages/my/my_main_page.dart';
 import 'package:legado_ios/providers/app_provider.dart';
+import 'package:legado_ios/providers/bookshelf_provider.dart';
 import 'package:legado_ios/ui/theme/app_spacing.dart';
 import 'package:legado_ios/widgets/common/app_color_tokens.dart';
 import 'package:legado_ios/ui/theme/reader_chrome_palette.dart';
@@ -222,6 +223,8 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
 
+    // 当前标签的 NavigatorPopHandler 会先关闭多选，根页不再提示退出。
+    if (context.read<BookshelfProvider?>()?.isSelecting == true) return;
     final now = DateTime.now();
     if (_lastBackPressTime == null ||
         now.difference(_lastBackPressTime!) > const Duration(seconds: 2)) {

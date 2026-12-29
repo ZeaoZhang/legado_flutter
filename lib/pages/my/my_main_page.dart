@@ -147,7 +147,7 @@ class MyMainPage extends StatelessWidget {
               ),
             IOSListTile(
               leading: _buildIcon(context, CupertinoIcons.gear),
-              title: '打开 Web 服务设置',
+              title: 'Web 服务设置',
               onTap: () => context.goToWebServiceSettings(),
             ),
             if (webService.error != null)

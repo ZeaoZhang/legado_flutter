@@ -5,6 +5,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:legado_ios/models/http_tts.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/services/tts/tts_service.dart';
+import 'package:legado_ios/services/tts/http_speech_session.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
+import 'package:synchronized/synchronized.dart';
 
 class TTSConfigProvider extends ChangeNotifier {
   static const String _keyTTSEngine = 'tts_engine';
@@ -21,6 +24,9 @@ class TTSConfigProvider extends ChangeNotifier {
   final TTSService _ttsService;
   SharedPreferences? _prefs;
   bool _disposed = false;
+  final _writes = Lock();
+  String? _saveError;
+  String? get saveError => _saveError;
   int _previewRevision = 0;
   _PreviewErrorDelegate? _previewDelegate;
 
@@ -82,26 +88,33 @@ class TTSConfigProvider extends ChangeNotifier {
   }) async {
     final prefs = _prefs ??= await SharedPreferences.getInstance();
     if (_disposed || !stillIdle()) return;
+    _engine = _configuredEngine(prefs);
     _speechRate = (prefs.getDouble(_keySpeechRate) ?? 1)
         .clamp(.1, 3)
         .toDouble();
+    _volume = (prefs.getDouble(_keyVolume) ?? 1).clamp(0, 1);
     _pitch = (prefs.getDouble(_keyPitch) ?? 1).clamp(.5, 2).toDouble();
     await _ttsService.setSpeechRate(_speechRate);
+    await _ttsService.setVolume(_volume);
     await _ttsService.setPitch(_pitch);
   }
+
+  TTSEngine _configuredEngine(SharedPreferences prefs) =>
+      prefs.getInt(_keyTTSEngine) == TTSEngine.http.index &&
+          prefs.getInt(_keySelectedHttpTTS) != null
+      ? TTSEngine.http
+      : TTSEngine.system;
 
   Future<void> _loadConfiguration(bool defaultAutoPlayNext) async {
     if (_prefs == null) return;
 
     // Load engine
-    final engineIndex = _prefs!.getInt(_keyTTSEngine) ?? 0;
-    _engine =
-        TTSEngine.values[engineIndex.clamp(0, TTSEngine.values.length - 1)];
+    _engine = _configuredEngine(_prefs!);
 
     // Load speech settings
-    _speechRate = _prefs!.getDouble(_keySpeechRate) ?? 1.0;
-    _volume = _prefs!.getDouble(_keyVolume) ?? 1.0;
-    _pitch = _prefs!.getDouble(_keyPitch) ?? 1.0;
+    _speechRate = (_prefs!.getDouble(_keySpeechRate) ?? 1.0).clamp(.1, 3);
+    _volume = (_prefs!.getDouble(_keyVolume) ?? 1.0).clamp(0, 1);
+    _pitch = (_prefs!.getDouble(_keyPitch) ?? 1.0).clamp(.5, 2);
 
     // Load voice settings
     _language = _prefs!.getString(_keyLanguage);
@@ -109,12 +122,20 @@ class TTSConfigProvider extends ChangeNotifier {
 
     // Load HTTP TTS selection
     final httpTTSId = _prefs!.getInt(_keySelectedHttpTTS);
-    _selectedHttpTTS = httpTTSId == null || _engine != TTSEngine.http
-        ? null
-        : await _databaseService.getHttpTTSById(httpTTSId);
-    if (_engine == TTSEngine.http && _selectedHttpTTS == null) {
-      final engines = await _databaseService.getAllHttpTTS();
-      if (engines.isNotEmpty) _selectedHttpTTS = engines.first;
+    _selectedHttpTTS = _engine == TTSEngine.http && httpTTSId != null
+        ? await _databaseService.getHttpTTSById(httpTTSId)
+        : _httpTTSList
+              .where((voice) => voice.canPlay && voice.id == httpTTSId)
+              .firstOrNull;
+    if (_engine == TTSEngine.http && _selectedHttpTTS?.canPlay != true) {
+      // Never send a chapter to a different server when the selected voice
+      // was removed, disabled, or not included in a restored backup.
+      _engine = TTSEngine.system;
+      _selectedHttpTTS = null;
+    }
+
+    if (_engine == TTSEngine.system && _httpTTSList.isNotEmpty) {
+      _normalizeSelectedHttpTTS();
     }
 
     // Load other settings
@@ -149,143 +170,126 @@ class TTSConfigProvider extends ChangeNotifier {
     _ttsService.setKeepAwake(_wakeLock);
     await _ttsService.setLanguage(_language);
     await _ttsService.setVoice(_voice);
-    await _ttsService.setEngine(_engine, httpTts: _selectedHttpTTS);
+    await _ttsService.setEngine(
+      _engine,
+      httpTts: _engine == TTSEngine.http ? _selectedHttpTTS : null,
+    );
   }
 
-  // Configuration methods
+  Future<void> _save(
+    Map<String, Object?> values,
+    FutureOr<void> Function() apply,
+  ) => _writes.synchronized(() async {
+    final prefs = _prefs ??= await SharedPreferences.getInstance();
+    final result = await SettingsService(prefs).savePreferences(values);
+    if (_disposed) return;
+    if (result == SettingsSaveResult.saved) {
+      _saveError = null;
+      await apply();
+    } else {
+      _saveError = '朗读设置未保存，请重试';
+    }
+    if (!_disposed) notifyListeners();
+  });
+
   Future<void> setEngine(TTSEngine engine) async {
-    if (_engine != engine) {
-      _engine = engine;
-      await _prefs?.setInt(_keyTTSEngine, engine.index);
-      await _ttsService.setEngine(engine, httpTts: _selectedHttpTTS);
-      notifyListeners();
-    }
+    final selected = _selectedHttpTTS;
+    if (engine == TTSEngine.http && selected?.canPlay != true) return;
+    await _save(
+      {
+        _keyTTSEngine: engine.index,
+        if (engine == TTSEngine.http) _keySelectedHttpTTS: selected!.id,
+      },
+      () async {
+        _engine = engine;
+        await _ttsService.setEngine(
+          engine,
+          httpTts: engine == TTSEngine.http ? selected : null,
+        );
+      },
+    );
   }
 
-  Future<void> setSpeechRate(double rate) async {
-    _prefs ??= await SharedPreferences.getInstance();
-    final clampedRate = rate.clamp(0.1, 3.0);
-    _speechRate = clampedRate;
-    await _prefs!.setDouble(_keySpeechRate, _speechRate);
-    await _ttsService.setSpeechRate(_speechRate);
-    if (!_disposed) notifyListeners();
+  Future<void> setSpeechRate(double rate) {
+    final speed = rate.clamp(.1, 3.0);
+    return _save({_keySpeechRate: speed}, () async {
+      _speechRate = speed;
+      await _ttsService.setSpeechRate(speed);
+    });
   }
 
-  Future<void> setVolume(double volume) async {
-    final clampedVolume = volume.clamp(0.0, 1.0);
-    if (_volume != clampedVolume) {
-      _volume = clampedVolume;
-      await _prefs?.setDouble(_keyVolume, _volume);
-      await _ttsService.setVolume(_volume);
-      notifyListeners();
-    }
+  Future<void> setVolume(double volume) {
+    final next = volume.clamp(0.0, 1.0);
+    return _save({_keyVolume: next}, () async {
+      _volume = next;
+      await _ttsService.setVolume(next);
+    });
   }
 
-  Future<void> setPitch(double pitch) async {
-    _prefs ??= await SharedPreferences.getInstance();
-    final clampedPitch = pitch.clamp(0.5, 2.0);
-    _pitch = clampedPitch;
-    await _prefs!.setDouble(_keyPitch, _pitch);
-    await _ttsService.setPitch(_pitch);
-    if (!_disposed) notifyListeners();
+  Future<void> setPitch(double pitch) {
+    final next = pitch.clamp(.5, 2.0);
+    return _save({_keyPitch: next}, () async {
+      _pitch = next;
+      await _ttsService.setPitch(next);
+    });
   }
 
-  Future<void> setLanguage(String? language) async {
-    if (_language != language) {
-      _language = language;
-      if (language != null) {
-        await _prefs?.setString(_keyLanguage, language);
-      } else {
-        await _prefs?.remove(_keyLanguage);
-      }
-      await _ttsService.setLanguage(language);
-      await setVoice(null);
-      _availableVoices = await _ttsService.getVoices();
-      notifyListeners();
-    }
-  }
+  Future<void> setLanguage(String? language) =>
+      _save({_keyLanguage: language, _keyVoice: null}, () async {
+        _language = language;
+        _voice = null;
+        await _ttsService.setLanguage(language);
+        await _ttsService.setVoice(null);
+        _availableVoices = await _ttsService.getVoices();
+      });
 
-  Future<void> setVoice(String? voice) async {
-    if (_voice != voice) {
-      _voice = voice;
-      if (voice != null) {
-        await _prefs?.setString(_keyVoice, voice);
-      } else {
-        await _prefs?.remove(_keyVoice);
-      }
-      await _ttsService.setVoice(voice);
-      notifyListeners();
-    }
-  }
+  Future<void> setVoice(String? voice) => _save({_keyVoice: voice}, () async {
+    _voice = voice;
+    await _ttsService.setVoice(voice);
+  });
 
   Future<void> setSelectedHttpTTS(HttpTTS? httpTTS) async {
-    if (_selectedHttpTTS != httpTTS) {
-      _selectedHttpTTS = httpTTS;
-      if (httpTTS != null) {
-        await _prefs?.setInt(_keySelectedHttpTTS, httpTTS.id);
-      } else {
-        await _prefs?.remove(_keySelectedHttpTTS);
-      }
-
-      if (_engine == TTSEngine.http) {
-        await _ttsService.setEngine(_engine, httpTts: httpTTS);
-      }
-      notifyListeners();
-    }
+    if (httpTTS != null && !httpTTS.canPlay) return;
+    await _save(
+      {
+        _keySelectedHttpTTS: httpTTS?.id,
+        if (httpTTS == null) _keyTTSEngine: TTSEngine.system.index,
+      },
+      () async {
+        _selectedHttpTTS = httpTTS;
+        if (_engine == TTSEngine.http) {
+          if (httpTTS == null) _engine = TTSEngine.system;
+          await _ttsService.setEngine(_engine, httpTts: httpTTS);
+        }
+      },
+    );
   }
 
-  Future<void> setAutoPlayNext(bool autoPlay) async {
-    if (_autoPlayNext != autoPlay) {
-      _autoPlayNext = autoPlay;
-      await _prefs?.setBool(_keyAutoPlayNext, autoPlay);
-      notifyListeners();
-    }
-  }
+  Future<void> setAutoPlayNext(bool autoPlay) =>
+      _save({_keyAutoPlayNext: autoPlay}, () {
+        _autoPlayNext = autoPlay;
+      });
 
-  Future<void> setWakeLock(bool wakeLock) async {
-    if (_wakeLock != wakeLock) {
-      _wakeLock = wakeLock;
-      _ttsService.setKeepAwake(wakeLock);
-      await _prefs?.setBool(_keyWakeLock, wakeLock);
-      notifyListeners();
-    }
-  }
+  Future<void> setWakeLock(bool wakeLock) =>
+      _save({_keyWakeLock: wakeLock}, () {
+        _wakeLock = wakeLock;
+        _ttsService.setKeepAwake(wakeLock);
+      });
 
   // HTTP TTS management
   Future<void> addHttpTTS(HttpTTS httpTTS) async {
     await _databaseService.insertHttpTTS(httpTTS);
-    _httpTTSList = await _databaseService.getAllHttpTTS();
-    _normalizeSelectedHttpTTS();
-    notifyListeners();
+    await refreshHttpTTSList();
   }
 
   Future<void> updateHttpTTS(HttpTTS httpTTS) async {
     await _databaseService.updateHttpTTS(httpTTS);
-    _httpTTSList = await _databaseService.getAllHttpTTS();
-    _normalizeSelectedHttpTTS();
-
-    // Update selected HTTP TTS if it was modified
-    if (_selectedHttpTTS?.id == httpTTS.id) {
-      _selectedHttpTTS = httpTTS;
-      if (_engine == TTSEngine.http) {
-        await _ttsService.setEngine(_engine, httpTts: httpTTS);
-      }
-    }
-    notifyListeners();
+    await refreshHttpTTSList();
   }
 
   Future<void> deleteHttpTTS(int httpTTSId) async {
     await _databaseService.deleteHttpTTS(httpTTSId);
-    _httpTTSList = await _databaseService.getAllHttpTTS();
-
-    // Clear selection if the deleted HTTP TTS was selected
-    if (_selectedHttpTTS?.id == httpTTSId) {
-      await setSelectedHttpTTS(null);
-      if (_engine == TTSEngine.http) {
-        await setEngine(TTSEngine.system);
-      }
-    }
-    notifyListeners();
+    await refreshHttpTTSList();
   }
 
   // Import/Export methods
@@ -293,9 +297,7 @@ class TTSConfigProvider extends ChangeNotifier {
     for (final httpTTS in httpTTSList) {
       await _databaseService.insertOrUpdateHttpTTS(httpTTS);
     }
-    _httpTTSList = await _databaseService.getAllHttpTTS();
-    _normalizeSelectedHttpTTS();
-    notifyListeners();
+    await refreshHttpTTSList();
   }
 
   String exportHttpTTSList() {
@@ -314,32 +316,27 @@ class TTSConfigProvider extends ChangeNotifier {
   // Reset methods
   Future<void> resetToDefaults() async {
     await stopPreview();
-    for (final key in [
-      _keyTTSEngine,
-      _keySpeechRate,
-      _keyVolume,
-      _keyPitch,
-      _keyLanguage,
-      _keyVoice,
-      _keySelectedHttpTTS,
-      _keyAutoPlayNext,
-      _keyWakeLock,
-    ]) {
-      await _prefs?.remove(key);
-    }
-
-    _engine = TTSEngine.system;
-    _speechRate = 1.0;
-    _volume = 1.0;
-    _pitch = 1.0;
-    _language = null;
-    _voice = null;
-    _selectedHttpTTS = null;
-    _autoPlayNext = true;
-    _wakeLock = false;
-
-    await _applyConfiguration();
-    notifyListeners();
+    await _save(
+      {
+        for (final key in [
+          _keyTTSEngine,
+          _keySpeechRate,
+          _keyVolume,
+          _keyPitch,
+          _keyLanguage,
+          _keyVoice,
+          _keySelectedHttpTTS,
+          _keyAutoPlayNext,
+          _keyWakeLock,
+        ])
+          key: null,
+      },
+      () async {
+        await _loadConfiguration(true);
+        await _applyConfiguration();
+        await _loadAvailableOptions();
+      },
+    );
   }
 
   // Test TTS with sample text
@@ -357,8 +354,7 @@ class TTSConfigProvider extends ChangeNotifier {
       if (!isCurrent()) return;
       await loadPlaybackSettings();
       if (!isCurrent()) return;
-      final text =
-          testText ?? 'This is a test of text-to-speech functionality.';
+      final text = testText ?? '这是朗读试听。风从窗前吹过，翻开了新的一页。';
       await _ttsService.setContent([text]);
       if (!isCurrent()) return;
       if (onError != null) {
@@ -416,29 +412,32 @@ class TTSConfigProvider extends ChangeNotifier {
 
   // Refresh HTTP TTS list
   Future<void> refreshHttpTTSList() async {
+    final previous = _selectedHttpTTS;
     await _loadHttpTTSList();
-    notifyListeners();
+    if (_disposed) return;
+    if (_engine == TTSEngine.http) {
+      if (_selectedHttpTTS?.id != previous?.id || _selectedHttpTTS == null) {
+        // A deleted or disabled service must not redirect an active preview.
+        await _ttsService.setEngine(TTSEngine.system);
+        _engine = TTSEngine.system;
+        await _save({
+          _keyTTSEngine: _engine.index,
+          _keySelectedHttpTTS: null,
+        }, () {});
+      } else {
+        await _ttsService.setEngine(_engine, httpTts: _selectedHttpTTS);
+      }
+    }
+    if (!_disposed) notifyListeners();
   }
 
   void _normalizeSelectedHttpTTS() {
-    if (_httpTTSList.isEmpty) {
-      _selectedHttpTTS = null;
-      return;
-    }
-
-    if (_selectedHttpTTS == null) {
-      _selectedHttpTTS = _httpTTSList.first;
-      return;
-    }
-
-    for (final tts in _httpTTSList) {
-      if (tts.id == _selectedHttpTTS!.id) {
-        _selectedHttpTTS = tts;
-        return;
-      }
-    }
-
-    _selectedHttpTTS = _httpTTSList.first;
+    final available = _httpTTSList.where((voice) => voice.canPlay);
+    _selectedHttpTTS =
+        available
+            .where((voice) => voice.id == _selectedHttpTTS?.id)
+            .firstOrNull ??
+        available.firstOrNull;
   }
 }
 

@@ -121,6 +121,7 @@ class BookDeletionService {
     int successCount = 0;
     int failureCount = 0;
     final List<String> failedBooks = [];
+    final failedBookUrls = <String>[];
 
     AppLogger.instance.info('[$_tag] 开始批量删除 ${books.length} 本书籍');
 
@@ -134,6 +135,7 @@ class BookDeletionService {
       } else {
         failureCount++;
         failedBooks.add(book.name);
+        failedBookUrls.add(book.bookUrl);
       }
     }
 
@@ -145,6 +147,7 @@ class BookDeletionService {
       'successCount': successCount,
       'failureCount': failureCount,
       'failedBooks': failedBooks,
+      'failedBookUrls': failedBookUrls,
     };
   }
 

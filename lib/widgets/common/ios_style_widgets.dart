@@ -106,10 +106,17 @@ class IOSListTile extends StatelessWidget {
       builder: (context, constraints) {
         final labelFontSize = textTheme.bodyLarge?.fontSize ?? 16;
         final stacked =
-            trailing != null &&
+            trailing is Text &&
             constraints.maxWidth < 380 &&
             MediaQuery.textScalerOf(context).scale(labelFontSize) >= 25;
-        final detail = trailing;
+        final detail = trailing is Text
+            ? DefaultTextStyle.merge(
+                style: textTheme.bodyLarge?.copyWith(
+                  color: tokens.subtitleText,
+                ),
+                child: trailing!,
+              )
+            : trailing;
         return Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
@@ -174,8 +181,14 @@ class IOSListTile extends StatelessWidget {
       },
     );
 
+    // 单行开关自带 40 点高的点击区域，和文字、色块行共用 48 点的最小高度。
+    final inset = subtitle != null
+        ? 12.0
+        : toggled != null
+        ? 4.0
+        : 8.0;
     final body = Padding(
-      padding: contentPadding ?? const EdgeInsets.symmetric(vertical: 12),
+      padding: contentPadding ?? EdgeInsets.symmetric(vertical: inset),
       child: label,
     );
     final row = onTap == null

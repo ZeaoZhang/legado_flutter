@@ -20,6 +20,7 @@ import 'package:legado_ios/exceptions/needs_login_exception.dart';
 import 'package:legado_ios/utils/chapter_body_issue.dart';
 import 'package:legado_ios/utils/chapter_position.dart';
 import 'package:legado_ios/utils/string_similarity.dart';
+import 'package:legado_ios/utils/trial_book_url.dart';
 
 export 'package:legado_ios/utils/chapter_position.dart' show ChapterMatch;
 
@@ -187,8 +188,9 @@ class ChangeSourceProvider extends ChangeNotifier {
     final generation = _searchGeneration;
 
     // 优先从数据库重新加载，避免路由传入对象非最新
-    final dbBook = await _bookRepository.getBookByUrl(book.bookUrl);
+    final stored = await _bookRepository.getBookByUrl(book.bookUrl);
     if (!_isCurrentSearch(generation)) return false;
+    final dbBook = stored?.origin == book.origin ? stored : null;
     _bookshelfSnapshot = dbBook;
     final latestBook = dbBook ?? book;
 
@@ -873,6 +875,7 @@ class ChangeSourceProvider extends ChangeNotifier {
     bool? reverseToc,
     Future<int?> Function(ChapterAlignment alignment)? reviewAlignment,
     Future<void> Function(Book, List<BookChapter>, String)? onPrepareReader,
+    VoidCallback? onCommitStarted,
     bool Function()? canCommit,
   }) async {
     _needsLoginException = null;
@@ -890,8 +893,8 @@ class ChangeSourceProvider extends ChangeNotifier {
       final current = _currentBook!;
       final openedShelf = _bookshelfSnapshot;
       if (readerBook != null &&
-          (readerBook.bookUrl != current.bookUrl ||
-              readerBook.origin != current.origin)) {
+          (readerBook.origin != current.origin ||
+              readerBook.bookUrl != current.bookUrl)) {
         _errorMessage = '当前书籍已改变，请重新换源';
         return null;
       }
@@ -916,7 +919,7 @@ class ChangeSourceProvider extends ChangeNotifier {
         return null;
       }
       final sourceBook = bookshelfSnapshot ?? current;
-      final oldBook = readerBook != null
+      final oldBook = readerBook != null && bookshelfSnapshot == null
           ? sourceBook.copyWith(
               durChapterIndex: readerBook.durChapterIndex,
               durChapterPos: readerBook.durChapterPos,
@@ -932,6 +935,7 @@ class ChangeSourceProvider extends ChangeNotifier {
       final source = await _bookSourceRepository.getBookSourceByUrl(
         newSource.origin,
       );
+      if (canCommit?.call() == false) return null;
       if (source == null) {
         _errorMessage = '未找到目标书源';
         return null;
@@ -946,10 +950,16 @@ class ChangeSourceProvider extends ChangeNotifier {
       final cacheKey = '${newSource.origin}@${newSource.bookUrl}';
 
       // 迁移阅读进度：优先取“当前章节标题”，用于跨书源目录对齐
+      final trial = bookshelfSnapshot == null;
+      final originalUrl = TrialBookUrl.sourceUrl(oldBook.bookUrl);
+      final oldTocUrl = trial && originalUrl == oldBook.bookUrl
+          ? TrialBookUrl.scoped(originalUrl, oldBook.origin)
+          : oldBook.bookUrl;
       final reversed = reverseToc ?? await readTocReversed(oldBook);
       final oldChapters = await _chapterRepository.getChaptersByBookUrl(
-        oldBook.bookUrl,
+        oldTocUrl,
       );
+      if (canCommit?.call() == false) return null;
       String? oldTitleAt(int index) => index < 0 || index >= oldChapters.length
           ? null
           : oldChapters[reversed ? oldChapters.length - 1 - index : index]
@@ -962,7 +972,9 @@ class ChangeSourceProvider extends ChangeNotifier {
 
       // 构建新书籍（对齐 Android：更换 bookUrl，而不是仅改 origin）
       var newBook = Book(
-        bookUrl: newSource.bookUrl,
+        bookUrl: trial
+            ? TrialBookUrl.scoped(newSource.bookUrl, newSource.origin)
+            : newSource.bookUrl,
         tocUrl: newSource.tocUrl ?? '',
         origin: newSource.origin,
         originName: newSource.originName,
@@ -1110,6 +1122,17 @@ class ChangeSourceProvider extends ChangeNotifier {
         return null;
       }
 
+      // A scoped trial must not appear to switch to an edition whose raw
+      // identity is already owned by a shelf entry.
+      if (trial) {
+        final targetShelf = await _bookRepository.getBookByUrl(newSource.bookUrl);
+        if (canCommit?.call() == false || _disposed) return null;
+        if (targetShelf != null) {
+          _errorMessage = '目标书籍已在书架，无法覆盖其阅读进度';
+          return null;
+        }
+      }
+
       final canonicalChapters = [
         for (final (index, chapter) in newChapters.indexed)
           chapter.copyWith(
@@ -1133,6 +1156,7 @@ class ChangeSourceProvider extends ChangeNotifier {
         );
       }
 
+      onCommitStarted?.call();
       final committed = await _bookRepository.commitSourceChange(
         bookshelfSnapshot ?? current,
         newBook,
@@ -1175,6 +1199,7 @@ class ChangeSourceProvider extends ChangeNotifier {
       AppLogger.instance.debug('Change source requires login: $e');
       return null;
     } catch (e) {
+      if (canCommit?.call() == false) return null;
       _errorMessage = '切换书源失败：${e is StateError ? e.message : e}';
       AppLogger.instance.debug('Change source error: $e');
       return null;

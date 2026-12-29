@@ -1,587 +1,648 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:battery_plus/battery_plus.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:dio/dio.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/book_chapter.dart';
 import 'package:legado_ios/models/preload_config.dart';
 import 'package:legado_ios/models/preload_task.dart';
+import 'package:legado_ios/repositories/book_source_repository.dart';
 import 'package:legado_ios/repositories/chapter_repository.dart';
-import 'package:legado_ios/repositories/book_repository.dart';
 import 'package:legado_ios/services/cache/chapter_cache_service.dart';
+import 'package:legado_ios/utils/chapter_position.dart';
+import 'package:legado_ios/utils/manga_image_parser.dart';
 
-/// 预加载服务
-/// 负责智能预加载章节内容和图片
+/// One reader can close while a second reader is opening the same book.
+class _ReadingWindow {
+  _ReadingWindow(this.bookUrl);
+  final String bookUrl;
+  final cancel = CancelToken();
+  int dispatches = 0;
+  Timer? idle;
+  void Function()? onIdle;
+}
+
+class _ChapterJob {
+  _ChapterJob(this.window, this.task, this.run);
+  final _ReadingWindow window;
+  PreloadTask task;
+  final Future<void> Function(_ChapterJob) run;
+  final finished = Completer<void>();
+}
+
+/// Online chapter prefetching. The queue only runs when work is available.
 class PreloadService {
-  final ChapterRepository _chapterRepository;
-  final BookRepository _bookRepository;
-  final ChapterCacheService _cacheService;
-  final Battery _battery;
-  final Connectivity _connectivity;
-
-  // Configuration
-  PreloadConfig _config = const PreloadConfig();
-
-  // Task queue (sorted by priority)
-  final List<PreloadTask> _taskQueue = <PreloadTask>[];
-
-  // Running tasks
-  final Map<String, PreloadTask> _runningTasks = <String, PreloadTask>{};
-
-  // Completed tasks cache (last 100)
-  final List<PreloadTask> _completedTasks = <PreloadTask>[];
-  static const int maxCompletedTasksCache = 100;
-
-  // Task controller
-  final StreamController<PreloadTask> _taskUpdateController =
-      StreamController<PreloadTask>.broadcast();
-
-  // Statistics controller
-  final StreamController<PreloadStatistics> _statisticsController =
-      StreamController<PreloadStatistics>.broadcast();
-
-  // Idle timer
-  Timer? _idleTimer;
-
-  // Is running
-  bool _isRunning = false;
-
-  // Reading speed statistics (chars/sec)
-  double _readingSpeedCPS = 20.0; // Default 20 chars/sec
-  final List<double> _speedSamples = <double>[];
-  static const int maxSpeedSamples = 10;
-
   PreloadService({
     required ChapterRepository chapterRepository,
-    required BookRepository bookRepository,
+    required BookSourceRepository bookSourceRepository,
     required ChapterCacheService chapterCacheService,
     required Battery battery,
     required Connectivity connectivity,
-  }) : _chapterRepository = chapterRepository,
-       _bookRepository = bookRepository,
-       _cacheService = chapterCacheService,
+    required Future<PreloadConfig> Function() loadConfig,
+  }) : _chapters = chapterRepository,
+       _sources = bookSourceRepository,
+       _cache = chapterCacheService,
        _battery = battery,
-       _connectivity = connectivity;
+       _connectivity = connectivity,
+       _loadConfig = loadConfig;
 
-  /// 获取任务更新流
-  Stream<PreloadTask> get taskUpdates => _taskUpdateController.stream;
+  final ChapterRepository _chapters;
+  final BookSourceRepository _sources;
+  final ChapterCacheService _cache;
+  final Battery _battery;
+  final Connectivity _connectivity;
+  final Future<PreloadConfig> Function() _loadConfig;
+  final _windows = <Object, _ReadingWindow>{};
+  final _pending = <_ChapterJob>[];
+  final _running = <_ChapterJob>{};
+  final _imageClients = <CancelToken?, Set<HttpClient>>{};
+  final _history = <PreloadTask>[];
+  final _taskUpdates = StreamController<PreloadTask>.broadcast();
+  final _statisticsUpdates = StreamController<PreloadStatistics>.broadcast();
+  final _speedSamples = <double>[];
+  Future<void>? _initializing;
+  PreloadConfig _config = const PreloadConfig();
+  bool _disposed = false;
+  int _revision = 0;
+  bool _checkingQueue = false;
+  Timer? _conditionRetry;
 
-  /// 获取统计信息流
-  Stream<PreloadStatistics> get statisticsUpdates =>
-      _statisticsController.stream;
-
-  /// 获取当前配置
   PreloadConfig get config => _config;
+  Stream<PreloadTask> get taskUpdates => _taskUpdates.stream;
+  Stream<PreloadStatistics> get statisticsUpdates => _statisticsUpdates.stream;
+  List<PreloadTask> get tasks => [
+    ..._history,
+    for (final job in _running)
+      if (!job.window.cancel.isCancelled) job.task,
+    for (final job in _pending) job.task,
+  ];
 
-  /// 更新配置
-  void updateConfig(PreloadConfig newConfig) {
-    _config = newConfig;
-    if (!newConfig.enabled) {
-      stop();
+  Future<void> initialize() => _initializing ??= _loadConfig().then((saved) {
+    if (!_disposed && _revision == 0) _config = saved;
+  });
+
+  void updateConfig(PreloadConfig config) {
+    if (_config == config) return;
+    _config = config;
+    _revision++;
+    _cancelAll();
+  }
+
+  Future<bool> _allowed() async {
+    if (_disposed || !_config.enabled) return false;
+    try {
+      if (_config.wifiOnly) {
+        final connections = await _connectivity.checkConnectivity();
+        if (!connections.contains(ConnectivityResult.wifi)) return false;
+      }
+      if (_config.pauseOnLowBattery) {
+        final level = await _battery.batteryLevel;
+        if (level >= 0 && level < _config.lowBatteryThreshold) return false;
+      }
+      return !_disposed && _config.enabled;
+    } catch (_) {
+      // A failed platform check must never break foreground reading.
+      return false;
     }
   }
 
-  /// 预先加载图片资源
-  ///
-  /// 注意：项目已使用 CachedNetworkImage 库处理图片缓存，该库提供了成熟的缓存方案。
-  /// 图片预加载应在 UI 层使用 CachedNetworkImage.precacheImage() 或相关 API 实现。
-  ///
-  /// 参考：lib/widgets/cover_image_view.dart 中的图片加载实现
-  Future<void> preloadImages(List<String> imageUrls) async {
-    if (imageUrls.isEmpty) {
-      return;
-    }
-
-    // 项目使用 CachedNetworkImage，图片缓存由该库自动处理
-    // 如需主动预加载，应在 UI 层调用 CachedNetworkImage.precacheImage()
-    // 这里仅作为占位，保持接口一致性
+  void updateReadingSpeed(int charsRead, int durationMs) {
+    if (durationMs <= 0 || charsRead <= 0) return;
+    _speedSamples.add(charsRead * 1000 / durationMs);
+    if (_speedSamples.length > 10) _speedSamples.removeAt(0);
   }
 
-  /// 启动预加载服务
-  Future<void> start() async {
-    if (_isRunning) {
-      return;
-    }
-    _isRunning = true;
-    _processQueue();
-  }
-
-  /// 停止预加载服务
-  void stop() {
-    _isRunning = false;
-    _taskQueue.clear();
-    _runningTasks.clear();
-    _idleTimer?.cancel();
-    _idleTimer = null;
-  }
-
-  /// 根据当前阅读位置触发预加载
-  /// [book] 当前书籍
-  /// [currentChapterIndex] 当前章节索引
-  Future<void> triggerPreload(Book book, int currentChapterIndex) async {
-    if (!_config.enabled) {
-      return;
-    }
-
-    // 检查网络和电池状态
-    if (!await _checkConditions()) {
-      return;
-    }
-
-    // 取消空闲定时器
-    _idleTimer?.cancel();
-
-    // 根据策略计算需要预加载的章节
-    final List<int> chapterIndexes = _calculatePreloadChapters(
-      book,
-      currentChapterIndex,
-    );
-
-    // 创建预加载任务
-    for (final int index in chapterIndexes) {
-      await _createPreloadTask(book, index);
-    }
-
-    // 启动处理队列
-    if (!_isRunning) {
-      start();
-    }
-
-    // 设置空闲定时器
-    if (_config.enableIdlePreload) {
-      _scheduleIdlePreload(book, currentChapterIndex);
-    }
-  }
-
-  /// 计算需要预加载的章节索引列表
-  List<int> _calculatePreloadChapters(Book book, int currentChapterIndex) {
-    final List<int> indexes = <int>[];
-
+  int get _forwardCount {
+    final count = _config.chapterCount.clamp(1, 20);
     switch (_config.strategy) {
       case PreloadStrategy.sequential:
-        // 顺序预加载：向后N章
-        final int endIndex = (currentChapterIndex + 1 + _config.chapterCount)
-            .clamp(0, book.totalChapterNum);
-        for (int i = currentChapterIndex + 1; i < endIndex; i++) {
-          indexes.add(i);
-        }
-        break;
-
-      case PreloadStrategy.smart:
-        // 智能预加载：基于阅读速度动态调整
-        final int smartCount = _calculateSmartPreloadCount();
-        final int endIndex = (currentChapterIndex + 1 + smartCount).clamp(
-          0,
-          book.totalChapterNum,
-        );
-        for (int i = currentChapterIndex + 1; i < endIndex; i++) {
-          indexes.add(i);
-        }
-
-        // 同时预加载前一章（如果未缓存）
-        if (currentChapterIndex > 0) {
-          indexes.add(currentChapterIndex - 1);
-        }
-        break;
-
+        return count;
       case PreloadStrategy.aggressive:
-        // 激进预加载：更多章节
-        final int aggressiveCount = _config.chapterCount * 2;
-        final int endIndex = (currentChapterIndex + 1 + aggressiveCount).clamp(
-          0,
-          book.totalChapterNum,
-        );
-        for (int i = currentChapterIndex + 1; i < endIndex; i++) {
-          indexes.add(i);
-        }
-
-        // 预加载前面章节
-        final int startIndex = (currentChapterIndex - 2).clamp(
-          0,
-          currentChapterIndex,
-        );
-        for (int i = startIndex; i < currentChapterIndex; i++) {
-          indexes.add(i);
-        }
-        break;
-    }
-
-    return indexes;
-  }
-
-  /// 基于阅读速度计算智能预加载数量
-  int _calculateSmartPreloadCount() {
-    // 根据阅读速度调整预加载数量
-    // 阅读速度越快，预加载越多
-    if (_readingSpeedCPS > 50) {
-      return _config.chapterCount * 2;
-    } else if (_readingSpeedCPS > 30) {
-      return (_config.chapterCount * 1.5).round();
-    } else {
-      return _config.chapterCount;
+        return count * 2;
+      case PreloadStrategy.smart:
+        if (_speedSamples.isEmpty) return count;
+        final speed =
+            _speedSamples.reduce((a, b) => a + b) / _speedSamples.length;
+        if (speed > 50) return count * 2;
+        if (speed > 30) return (count * 1.5).round();
+        return count;
     }
   }
 
-  /// 更新阅读速度统计
-  void updateReadingSpeed(int charsRead, int durationMs) {
-    if (durationMs <= 0) {
-      return;
-    }
-
-    final double speedCPS = (charsRead / durationMs) * 1000;
-    _speedSamples.add(speedCPS);
-
-    // 保持最近的样本
-    if (_speedSamples.length > maxSpeedSamples) {
-      _speedSamples.removeAt(0);
-    }
-
-    // 计算平均速度
-    _readingSpeedCPS =
-        _speedSamples.reduce((double a, double b) => a + b) /
-        _speedSamples.length;
-  }
-
-  /// 创建预加载任务
-  Future<void> _createPreloadTask(Book book, int chapterIndex) async {
-    // 检查是否已在队列或正在执行
-    final String taskId = '${book.bookUrl}_$chapterIndex';
-    if (_taskQueue.any((PreloadTask t) => t.id == taskId) ||
-        _runningTasks.containsKey(taskId)) {
-      return;
-    }
-
-    // 获取章节信息
-    final BookChapter? chapter = await _chapterRepository.getChapterByIndex(
-      book.bookUrl,
-      chapterIndex,
-    );
-    if (chapter == null || await _cacheService.isOnlineChapterCached(book, chapter)) {
-      return;
-    }
-
-    // 计算优先级
-    final PreloadPriority priority = _calculatePriority(book, chapterIndex);
-
-    // 创建任务
-    final PreloadTask task = PreloadTask(
-      id: taskId,
-      bookUrl: book.bookUrl,
-      chapterIndex: chapterIndex,
-      chapterTitle: chapter.title,
-      priority: priority,
-      createdAt: DateTime.now(),
-    );
-
-    // 按优先级插入队列
-    _insertTaskByPriority(task);
-  }
-
-  /// 计算任务优先级
-  PreloadPriority _calculatePriority(Book book, int chapterIndex) {
-    final int currentIndex = book.durChapterIndex;
-    final int distance = (chapterIndex - currentIndex).abs();
-
-    if (distance <= 1) {
-      return PreloadPriority.urgent;
-    } else if (distance <= 3) {
-      return PreloadPriority.high;
-    } else if (distance <= 5) {
-      return PreloadPriority.normal;
-    } else {
-      return PreloadPriority.low;
-    }
-  }
-
-  /// 按优先级插入任务
-  void _insertTaskByPriority(PreloadTask task) {
-    int insertIndex = 0;
-    for (int i = 0; i < _taskQueue.length; i++) {
-      if (task.priority.index > _taskQueue[i].priority.index) {
-        insertIndex = i;
-        break;
-      }
-      insertIndex = i + 1;
-    }
-    _taskQueue.insert(insertIndex, task);
-  }
-
-  /// 处理任务队列
-  Future<void> _processQueue() async {
-    while (_isRunning) {
-      // 检查并发限制
-      if (_runningTasks.length >= _config.maxConcurrentDownloads) {
-        await Future<void>.delayed(const Duration(seconds: 1));
-        continue;
-      }
-
-      // 检查队列
-      if (_taskQueue.isEmpty) {
-        await Future<void>.delayed(const Duration(seconds: 1));
-        continue;
-      }
-
-      // 检查条件
-      if (!await _checkConditions()) {
-        await Future<void>.delayed(const Duration(seconds: 5));
-        continue;
-      }
-
-      // 取出最高优先级任务
-      final PreloadTask task = _taskQueue.removeAt(0);
-
-      // 执行任务（不等待，并发执行）
-      _executeTask(task);
-    }
-  }
-
-  /// 执行单个任务
-  Future<void> _executeTask(PreloadTask task) async {
-    // 标记为运行中
-    _runningTasks[task.id] = task;
-    final PreloadTask updatedTask = task.copyWith(
-      status: PreloadTaskStatus.inProgress,
-      startedAt: DateTime.now(),
-    );
-    _updateTask(updatedTask);
-
+  /// Use the live TOC, including reverse order, volume headers and source
+  /// changes. A background caller without a reader can use the saved TOC.
+  Future<void> triggerPreload(
+    Book book,
+    int currentChapterIndex, {
+    Object? owner,
+    List<BookChapter>? chapters,
+    void Function(BookChapter)? onCached,
+  }) async {
+    if (_disposed || book.isLocalBook) return;
+    final key = owner ?? book.bookUrl;
+    cancelReader(key);
+    final window = _ReadingWindow(book.bookUrl);
+    _windows[key] = window;
     try {
-      // 获取书籍信息
-      final Book? book = await _bookRepository.getBookByUrl(task.bookUrl);
-      if (book == null) {
-        throw Exception('书籍不存在');
+      await initialize();
+      if (!await _allowed() || window.cancel.isCancelled) return;
+      final rows =
+          chapters ?? await _chapters.getChaptersByBookUrl(book.bookUrl);
+      if (window.cancel.isCancelled ||
+          currentChapterIndex < 0 ||
+          currentChapterIndex >= rows.length) {
+        return;
       }
 
-      // 获取章节信息
-      final BookChapter? chapter = await _chapterRepository.getChapterByIndex(
-        task.bookUrl,
-        task.chapterIndex,
-      );
-      if (chapter == null) {
-        throw Exception('章节不存在');
+      final count = _forwardCount;
+      final extra = _config.enableIdlePreload
+          ? _config.chapterCount.clamp(1, 20)
+          : 0;
+      final forward = <int>[];
+      for (
+        var i = currentChapterIndex + 1;
+        i < rows.length && forward.length < count + extra;
+        i++
+      ) {
+        if (!rows[i].isSectionHeader) forward.add(i);
+      }
+      final behind = switch (_config.strategy) {
+        PreloadStrategy.sequential => 0,
+        PreloadStrategy.smart => 1,
+        PreloadStrategy.aggressive => 2,
+      };
+      final immediate = forward.take(count).toList();
+      var previous = currentChapterIndex;
+      for (var n = 0; n < behind; n++) {
+        final index = readableRow(rows, previous - 1, backwards: true);
+        if (index == null) break;
+        immediate.add(index);
+        previous = index;
       }
 
-      // 获取下一章节URL（用于多页内容边界检测）
-      String? nextChapterUrl;
-      if (task.chapterIndex + 1 < book.totalChapterNum) {
-        final BookChapter? nextChapter = await _chapterRepository
-            .getChapterByIndex(task.bookUrl, task.chapterIndex + 1);
-        nextChapterUrl = nextChapter?.url;
+      Future<void> enqueue(Iterable<int> indexes) async {
+        window.dispatches++;
+        final waits = <Future<void>>[];
+        for (final index in indexes) {
+          if (window.cancel.isCancelled) break;
+          final chapter = rows[index];
+          final next = readableRow(rows, index + 1);
+          final task = PreloadTask(
+            id: '${book.bookUrl}_${chapter.url}_$index',
+            bookUrl: book.bookUrl,
+            chapterIndex: index,
+            chapterTitle: chapter.title,
+            priority: (index - currentChapterIndex).abs() == 1
+                ? PreloadPriority.urgent
+                : PreloadPriority.normal,
+            createdAt: DateTime.now(),
+          );
+          final job = _ChapterJob(
+            window,
+            task,
+            (job) => _loadChapter(
+              job,
+              book,
+              chapter,
+              next == null ? null : rows[next].url,
+              onCached,
+            ),
+          );
+          _pending.add(job);
+          waits.add(job.finished.future);
+          _taskUpdates.add(task);
+        }
+        if (waits.isNotEmpty) {
+          _statisticsUpdates.add(statistics);
+          _drain();
+          await Future.wait(waits);
+        }
+        window.dispatches--;
+        _forgetWindowIfIdle(key, window);
       }
 
-      // Fetch once. Only the body accepted by the chapter cache can be used
-      // for image preloading or count towards a completed task.
-      final content = await _cacheService.getChapterContent(
-        book,
-        chapter,
-        nextChapterUrl: nextChapterUrl,
-      );
-      if (content == null) throw Exception('章节正文不可用');
+      if (forward.length > count) {
+        window.onIdle = () {
+          window.onIdle = null;
+          unawaited(enqueue(forward.skip(count)));
+        };
+        recordActivity(key);
+      }
+      await enqueue(immediate);
+    } finally {
+      _forgetWindowIfIdle(key, window);
+    }
+  }
 
-      // 预加载图片（如果启用）
-      int imageCount = 0;
-      int downloadedImages = 0;
-      if (_config.preloadImages) {
-        final List<String> imageUrls = _extractImageUrls(content);
-        imageCount = imageUrls.length.clamp(0, _config.imageCount);
-        downloadedImages = await _preloadImages(
-          imageUrls.take(_config.imageCount).toList(),
+  void _forgetWindowIfIdle(Object owner, _ReadingWindow window) {
+    if (window.dispatches == 0 &&
+        window.onIdle == null &&
+        _windows[owner] == window) {
+      _windows.remove(owner);
+    }
+  }
+
+  void recordActivity(Object owner) {
+    final window = _windows[owner];
+    final callback = window?.onIdle;
+    if (window == null || callback == null) return;
+    window.idle?.cancel();
+    window.idle = Timer(
+      Duration(seconds: _config.idleDelaySeconds.clamp(1, 60)),
+      () {
+        window.idle = null;
+        callback();
+      },
+    );
+  }
+
+  bool get _canDispatch =>
+      !_disposed &&
+      _config.enabled &&
+      _pending.isNotEmpty &&
+      _running.length < _config.maxConcurrentDownloads.clamp(1, 5);
+
+  void _drain() {
+    if (!_canDispatch || _checkingQueue || _conditionRetry != null) return;
+    _checkingQueue = true;
+    unawaited(_dispatch());
+  }
+
+  Future<void> _dispatch() async {
+    try {
+      while (_canDispatch) {
+        final revision = _revision;
+        final allowed = await _allowed();
+        if (!_canDispatch) break;
+        if (revision != _revision) continue;
+        if (!allowed) {
+          // Battery level does not have a change stream. Check both conditions
+          // again only while there is work waiting for them.
+          _conditionRetry = Timer(const Duration(seconds: 1), () {
+            _conditionRetry = null;
+            _drain();
+          });
+          break;
+        }
+        final job = _pending.removeAt(0);
+        _running.add(job);
+        job.task = job.task.copyWith(
+          status: PreloadTaskStatus.inProgress,
+          startedAt: DateTime.now(),
         );
-      }
-
-      // 标记为完成
-      final PreloadTask completedTask = updatedTask.copyWith(
-        status: PreloadTaskStatus.completed,
-        progress: 1.0,
-        completedAt: DateTime.now(),
-        contentSize: content.length,
-        imageCount: imageCount,
-        downloadedImages: downloadedImages,
-      );
-      _updateTask(completedTask);
-      _addToCompletedTasks(completedTask);
-    } catch (e) {
-      // 标记为失败
-      final PreloadTask failedTask = updatedTask.copyWith(
-        status: PreloadTaskStatus.failed,
-        errorMessage: e.toString(),
-        completedAt: DateTime.now(),
-        retryCount: task.retryCount + 1,
-      );
-      _updateTask(failedTask);
-
-      // 如果可以重试，重新加入队列
-      if (failedTask.canRetry) {
-        _taskQueue.add(failedTask);
-      } else {
-        _addToCompletedTasks(failedTask);
+        _taskUpdates.add(job.task);
+        _statisticsUpdates.add(statistics);
+        unawaited(_execute(job));
       }
     } finally {
-      _runningTasks.remove(task.id);
-      _updateStatistics();
+      _checkingQueue = false;
     }
   }
 
-  /// 检查预加载条件（网络、电池）
-  Future<bool> _checkConditions() async {
-    // 检查WiFi限制
-    if (_config.wifiOnly) {
-      final List<ConnectivityResult> results = await _connectivity
-          .checkConnectivity();
-      if (!results.contains(ConnectivityResult.wifi)) {
-        return false;
+  Future<void> _execute(_ChapterJob job) async {
+    try {
+      await job.run(job);
+    } catch (error) {
+      job.task = job.task.copyWith(
+        status: PreloadTaskStatus.failed,
+        errorMessage: error.toString(),
+      );
+    } finally {
+      if (_running.remove(job)) {
+        final result = job.task.copyWith(
+          status: job.task.isFinished
+              ? job.task.status
+              : PreloadTaskStatus.canceled,
+          completedAt: DateTime.now(),
+        );
+        _taskUpdates.add(result);
+        if (result.status != PreloadTaskStatus.canceled) {
+          _history.add(result);
+          if (_history.length > 100) _history.removeAt(0);
+        }
+        job.finished.complete();
+        _statisticsUpdates.add(statistics);
+        _drain();
+      }
+    }
+  }
+
+  Future<void> _loadChapter(
+    _ChapterJob job,
+    Book book,
+    BookChapter chapter,
+    String? nextUrl,
+    void Function(BookChapter)? onCached,
+  ) async {
+    final token = job.window.cancel;
+    final cached = await _cache.isOnlineChapterCached(book, chapter);
+    if (token.isCancelled) return;
+    if (cached) {
+      onCached?.call(chapter);
+      return;
+    }
+    // ChapterCacheService already retries failed downloads and validates writes.
+    final body = await _cache.getChapterContent(
+      book,
+      chapter,
+      nextChapterUrl: nextUrl,
+      cancelToken: token,
+    );
+    if (token.isCancelled) return;
+    if (body == null) throw StateError('章节正文不可用');
+    onCached?.call(chapter);
+    final images = _config.preloadImages
+        ? _uniqueImages(MangaImageParser.parse(body))
+        : const <MangaImageRequest>[];
+    var saved = 0;
+    if (images.isNotEmpty) {
+      final source = await _sources.getBookSourceByUrl(book.origin);
+      // Decoded images use the reader's own request and decoding pipeline.
+      if (source?.ruleContent?.imageDecode?.trim().isNotEmpty != true) {
+        saved = await _saveImages(images, token: token);
+      }
+    }
+    if (token.isCancelled) return;
+    job.task = job.task.copyWith(
+      status: PreloadTaskStatus.completed,
+      progress: 1,
+      contentSize: utf8.encode(body).length,
+      imageCount: images.length,
+      downloadedImages: saved,
+    );
+  }
+
+  List<MangaImageRequest> _uniqueImages(Iterable<MangaImageRequest> requests) {
+    final seen = <String>{};
+    return requests
+        .where((request) {
+          final uri = Uri.tryParse(request.imageUrl);
+          return uri != null &&
+              (uri.scheme == 'http' || uri.scheme == 'https') &&
+              uri.host.isNotEmpty &&
+              seen.add(request.imageUrl);
+        })
+        .take(_config.imageCount.clamp(0, 50))
+        .toList();
+  }
+
+  static const _imageTransferTimeout = Duration(seconds: 15);
+  static const _maxImageBytes = 16 * 1024 * 1024;
+  static const _maxImagePixels = 16 * 1024 * 1024;
+
+  static Future<bool> _canDecodeImage(Uint8List bytes) async {
+    // Use the reader's codecs regardless of MIME type. Inspect dimensions
+    // before allocating a decoded frame.
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    try {
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      try {
+        if (descriptor.width * descriptor.height > _maxImagePixels) {
+          return false;
+        }
+        final codec = await descriptor.instantiateCodec(
+          targetWidth: 1,
+          targetHeight: 1,
+        );
+        try {
+          final frame = await codec.getNextFrame();
+          frame.image.dispose();
+          return true;
+        } finally {
+          codec.dispose();
+        }
+      } finally {
+        descriptor.dispose();
+      }
+    } finally {
+      buffer.dispose();
+    }
+  }
+
+  Future<({Uint8List bytes, HttpHeaders headers})?> _fetchImage(
+    MangaImageRequest image,
+    CancelToken? token,
+  ) async {
+    // A private connection can be force-closed even before headers arrive
+    // without affecting the reader's shared downloads.
+    final client = HttpClient();
+    (_imageClients[token] ??= <HttpClient>{}).add(client);
+    void abort() {
+      final clients = _imageClients[token];
+      if (clients != null && clients.remove(client)) {
+        if (clients.isEmpty) _imageClients.remove(token);
+        client.close(force: true);
       }
     }
 
-    // 检查电池状态
-    if (_config.pauseOnLowBattery) {
-      final int batteryLevel = await _battery.batteryLevel;
-      if (batteryLevel < _config.lowBatteryThreshold) {
-        return false;
-      }
+    try {
+      return await _readImageResponse(
+        client,
+        image,
+        abort,
+      ).timeout(_imageTransferTimeout, onTimeout: () => null);
+    } finally {
+      abort();
+    }
+  }
+
+  static Future<({Uint8List bytes, HttpHeaders headers})?> _readImageResponse(
+    HttpClient client,
+    MangaImageRequest image,
+    void Function() abort,
+  ) async {
+    final request = await client.getUrl(Uri.parse(image.imageUrl));
+    image.httpHeaders?.forEach(request.headers.set);
+    final response = await request.close();
+    if ((response.statusCode != HttpStatus.ok &&
+            response.statusCode != HttpStatus.accepted) ||
+        response.contentLength > _maxImageBytes) {
+      return null;
     }
 
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response) {
+      // Check delivered bytes as well: the response can be chunked or
+      // automatically decompressed by HttpClient.
+      if (chunk.length > _maxImageBytes - bytes.length) {
+        abort();
+        return null;
+      }
+      bytes.add(chunk);
+    }
+    return bytes.isEmpty
+        ? null
+        : (bytes: bytes.takeBytes(), headers: response.headers);
+  }
+
+  Future<bool> _writeImage(
+    MangaImageRequest image,
+    CancelToken? token,
+    bool Function() canceled,
+  ) async {
+    final manager = CachedNetworkImageProvider.defaultCacheManager;
+    Future<bool> hasFreshFile() async {
+      final info = await manager.getFileFromCache(image.imageUrl);
+      return info != null &&
+          info.validTill.isAfter(DateTime.now()) &&
+          await info.file.length() > 0;
+    }
+
+    // The settings page reports cached images, including valid cache hits.
+    if (await hasFreshFile()) return true;
+    if (canceled()) return false;
+    final fetched = await _fetchImage(image, token);
+    if (fetched == null || canceled()) return false;
+    final cacheControl = fetched.headers[HttpHeaders.cacheControlHeader];
+    var maxAge = const Duration(days: 7);
+    for (final directive in cacheControl ?? const <String>[]) {
+      for (final setting in directive.toLowerCase().split(',')) {
+        final value = setting.trim();
+        if (value == 'no-store') return false;
+        if (value == 'no-cache') {
+          maxAge = Duration.zero;
+        } else if (value.startsWith('max-age=') && maxAge != Duration.zero) {
+          final seconds = int.tryParse(value.substring('max-age='.length));
+          if (seconds != null && seconds >= 0) {
+            maxAge = Duration(seconds: seconds);
+          }
+        }
+      }
+    }
+    if (!await _canDecodeImage(fetched.bytes) || canceled()) return false;
+    // Leave a file published by the reader during download or decode alone.
+    if (await hasFreshFile()) return true;
+    if (canceled()) return false;
+    await manager.putFile(
+      image.imageUrl,
+      fetched.bytes,
+      eTag: fetched.headers.value(HttpHeaders.etagHeader),
+      maxAge: maxAge,
+    );
     return true;
   }
 
-  /// 提取内容中的图片URL
-  List<String> _extractImageUrls(String content) {
-    final List<String> urls = <String>[];
-    final RegExp imgRegex = RegExp(
-      r'<img[^>]+src="([^"]+)"',
-      caseSensitive: false,
-    );
-    final Iterable<RegExpMatch> matches = imgRegex.allMatches(content);
-
-    for (final RegExpMatch match in matches) {
-      final String? url = match.group(1);
-      if (url != null && url.isNotEmpty) {
-        urls.add(url);
-      }
+  Future<void> preloadImages(List<String> imageUrls) async {
+    await initialize();
+    if (!_config.preloadImages || imageUrls.isEmpty || !await _allowed()) {
+      return;
     }
-
-    return urls;
-  }
-
-  /// 预加载图片
-  ///
-  /// 图片缓存由 CachedNetworkImage 库自动处理，无需手动实现下载逻辑。
-  /// 返回需要预加载的图片数量（用于统计）。
-  Future<int> _preloadImages(List<String> imageUrls) async {
-    // 图片缓存由 CachedNetworkImage 库在 UI 层自动处理
-    // 这里仅返回计数，用于任务统计
-    return imageUrls.length;
-  }
-
-  /// 更新任务状态
-  void _updateTask(PreloadTask task) {
-    _runningTasks[task.id] = task;
-    _taskUpdateController.add(task);
-  }
-
-  /// 添加到已完成任务缓存
-  void _addToCompletedTasks(PreloadTask task) {
-    _completedTasks.add(task);
-    if (_completedTasks.length > maxCompletedTasksCache) {
-      _completedTasks.removeAt(0);
-    }
-  }
-
-  /// 更新统计信息
-  void _updateStatistics() {
-    final PreloadStatistics stats = _calculateStatistics();
-    _statisticsController.add(stats);
-  }
-
-  /// 计算统计信息
-  PreloadStatistics _calculateStatistics() {
-    final int totalTasks =
-        _taskQueue.length + _runningTasks.length + _completedTasks.length;
-    final int completedCount = _completedTasks
-        .where((PreloadTask t) => t.status == PreloadTaskStatus.completed)
-        .length;
-    final int failedCount = _completedTasks
-        .where((PreloadTask t) => t.status == PreloadTaskStatus.failed)
-        .length;
-    final int pendingCount = _taskQueue.length;
-    final int inProgressCount = _runningTasks.length;
-
-    int totalBytes = 0;
-    int downloadedBytes = 0;
-    int totalImages = 0;
-    int downloadedImages = 0;
-    int totalDuration = 0;
-    int completedWithDuration = 0;
-
-    for (final PreloadTask task in _completedTasks) {
-      totalBytes += task.contentSize;
-      if (task.status == PreloadTaskStatus.completed) {
-        downloadedBytes += task.contentSize;
-      }
-      totalImages += task.imageCount;
-      downloadedImages += task.downloadedImages;
-
-      final int? duration = task.durationMs;
-      if (duration != null) {
-        totalDuration += duration;
-        completedWithDuration++;
-      }
-    }
-
-    final int averageDuration = completedWithDuration > 0
-        ? totalDuration ~/ completedWithDuration
-        : 0;
-
-    return PreloadStatistics(
-      totalTasks: totalTasks,
-      completedTasks: completedCount,
-      failedTasks: failedCount,
-      pendingTasks: pendingCount,
-      inProgressTasks: inProgressCount,
-      totalBytes: totalBytes,
-      downloadedBytes: downloadedBytes,
-      totalImages: totalImages,
-      downloadedImages: downloadedImages,
-      averageDurationMs: averageDuration,
+    await _saveImages(
+      _uniqueImages(
+        imageUrls.map((url) => MangaImageRequest(rawSrc: url, imageUrl: url)),
+      ),
     );
   }
 
-  /// 调度空闲预加载
-  void _scheduleIdlePreload(Book book, int currentChapterIndex) {
-    _idleTimer?.cancel();
-    _idleTimer = Timer(Duration(seconds: _config.idleDelaySeconds), () {
-      // 空闲时预加载更多章节
-      final List<int> extraIndexes = <int>[];
-      final int maxIndex = (currentChapterIndex + _config.chapterCount * 2)
-          .clamp(0, book.totalChapterNum);
-      for (
-        int i = currentChapterIndex + _config.chapterCount + 1;
-        i < maxIndex;
-        i++
-      ) {
-        extraIndexes.add(i);
+  Future<int> _saveImages(
+    List<MangaImageRequest> images, {
+    CancelToken? token,
+  }) async {
+    final revision = _revision;
+    bool canceled() =>
+        _disposed || token?.isCancelled == true || revision != _revision;
+    var saved = 0;
+    for (final image in images) {
+      if (canceled() || !await _allowed() || canceled()) break;
+      try {
+        if (await _writeImage(image, token, canceled)) saved++;
+      } catch (_) {
+        // A broken image does not invalidate the saved chapter.
       }
-
-      for (final int index in extraIndexes) {
-        _createPreloadTask(book, index);
-      }
-    });
+    }
+    return saved;
   }
 
-  /// 取消书籍的所有预加载任务
+  void cancelReader(Object owner) {
+    final window = _windows.remove(owner);
+    if (window == null) return;
+    window.idle?.cancel();
+    window.onIdle = null;
+    window.cancel.cancel('Preload window changed');
+    for (final job in [..._pending, ..._running]) {
+      if (job.window != window) continue;
+      _pending.remove(job);
+      _running.remove(job);
+      job.finished.complete();
+      _taskUpdates.add(
+        job.task.copyWith(
+          status: PreloadTaskStatus.canceled,
+          completedAt: DateTime.now(),
+        ),
+      );
+    }
+    _closeImageClients(window.cancel);
+    _statisticsUpdates.add(statistics);
+    if (_pending.isEmpty) _stopConditionRetry();
+    _drain();
+  }
+
+  void _stopConditionRetry() {
+    _conditionRetry?.cancel();
+    _conditionRetry = null;
+  }
+
+  void _closeImageClients(CancelToken? token) {
+    // Closing a socket can synchronously resume the transfer's finally block.
+    final clients = _imageClients.remove(token);
+    if (clients == null) return;
+    for (final client in clients) {
+      client.close(force: true);
+    }
+  }
+
+  void _cancelAll() {
+    _stopConditionRetry();
+    for (final owner in _windows.keys.toList()) {
+      cancelReader(owner);
+    }
+    _closeImageClients(null);
+  }
+
   void cancelBookTasks(String bookUrl) {
-    _taskQueue.removeWhere((PreloadTask task) => task.bookUrl == bookUrl);
-    final List<String> runningTaskIds = _runningTasks.keys
-        .where((String id) => id.startsWith(bookUrl))
-        .toList();
-    for (final String id in runningTaskIds) {
-      _runningTasks.remove(id);
+    for (final entry in _windows.entries.toList()) {
+      if (entry.value.bookUrl == bookUrl) cancelReader(entry.key);
     }
   }
 
-  /// 清理资源
+  PreloadStatistics get statistics {
+    var bytes = 0, images = 0, saved = 0, duration = 0, completed = 0;
+    for (final task in _history) {
+      if (task.status == PreloadTaskStatus.completed) completed++;
+      bytes += task.contentSize;
+      images += task.imageCount;
+      saved += task.downloadedImages;
+      duration += task.durationMs ?? 0;
+    }
+    final running = _running
+        .where((job) => !job.window.cancel.isCancelled)
+        .length;
+    return PreloadStatistics(
+      totalTasks: _history.length + _pending.length + running,
+      completedTasks: completed,
+      failedTasks: _history.length - completed,
+      pendingTasks: _pending.length,
+      inProgressTasks: running,
+      totalBytes: bytes,
+      downloadedBytes: bytes,
+      totalImages: images,
+      downloadedImages: saved,
+      averageDurationMs: _history.isEmpty ? 0 : duration ~/ _history.length,
+    );
+  }
+
   void dispose() {
-    stop();
-    _taskUpdateController.close();
-    _statisticsController.close();
+    if (_disposed) return;
+    _disposed = true;
+    _revision++;
+    _cancelAll();
+    _taskUpdates.close();
+    _statisticsUpdates.close();
   }
 }

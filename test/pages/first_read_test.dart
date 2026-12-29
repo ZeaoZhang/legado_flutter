@@ -63,6 +63,21 @@ void main() {
     expect(find.text('搜书入口'), findsOneWidget);
   });
 
+  testWidgets('书架标签页按系统返回先退出多选', (tester) async {
+    final shelf = _Shelf(books: [_book('跨章阅读')]);
+    await _pumpShelf(tester, shelf, tabs: true);
+    await tester.longPress(find.text('跨章阅读'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('选择'));
+    await tester.pumpAndSettle();
+    expect(shelf.selectedCount, 1);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(shelf.isSelecting, isFalse);
+    expect(shelf.selectedCount, 0);
+    expect(find.text('再按一次退出应用'), findsNothing);
+  });
+
   testWidgets('root reader pop updates the nested Cupertino shelf tab', (
     tester,
   ) async {

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:json_annotation/json_annotation.dart';
+import 'package:legado_ios/models/anti_crawler_config.dart';
 
 part 'book_source.g.dart';
 
@@ -130,6 +131,13 @@ class BookSource {
   // 反爬虫配置 (JSON字符串)
   @JsonKey(name: 'antiCrawlerConfig')
   final String? antiCrawlerConfig;
+
+  bool get useProxy {
+    final config = antiCrawlerConfig;
+    return config != null &&
+        config.isNotEmpty &&
+        AntiCrawlerConfig.fromJsonString(config).enableProxy;
+  }
 
   // 变量存储 (用于 jsLib 中的 Get/Put 函数)
   @JsonKey(name: 'variable')
@@ -328,6 +336,9 @@ class BookSource {
         concurrentRate:
             json['concurrent_rate']?.toString() ??
             json['concurrentRate']?.toString(),
+        webViewDelayTime: _parseInt(
+          json['web_view_delay_time'] ?? json['webViewDelayTime'],
+        ),
         weight: _parseInt(json['weight']) ?? 0,
         respondTime:
             _parseInt(json['respond_time']) ??

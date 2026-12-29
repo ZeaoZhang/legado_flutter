@@ -290,12 +290,10 @@ class ProxyHealth {
   /// 是否需要恢复检查
   ///
   /// 不健康的代理在5分钟后可以尝试恢复检查
-  bool shouldRetryRecovery() {
+  bool shouldRetryRecovery({Duration cooldown = const Duration(minutes: 5)}) {
     if (isHealthy) return false;
-    if (lastFailureTime == null) return true;
-
-    final timeSinceFailure = DateTime.now().difference(lastFailureTime!);
-    return timeSinceFailure.inMinutes >= 5;
+    final failedAt = lastFailureTime;
+    return failedAt == null || DateTime.now().difference(failedAt) >= cooldown;
   }
 
   @override

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:legado_ios/providers/theme_provider.dart';
 import 'package:legado_ios/models/custom_theme.dart';
+import 'package:legado_ios/models/theme_preset.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'package:legado_ios/services/theme/theme_builder_service.dart';
 import 'package:legado_ios/widgets/common/confirm_discard.dart';
@@ -24,12 +25,24 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
   late bool _isDark;
   late ThemeCategory _category;
 
-  // Colors
-  late Color _primaryColor;
-  late Color _secondaryColor;
-  late Color _backgroundColor;
-  late Color _surfaceColor;
-  late Color _errorColor;
+  // Store palettes by brightness so changing the primary mode never relabels
+  // either palette or discards edits made before switching.
+  ThemeColors? _lightColors;
+  ThemeColors? _darkColors;
+
+  ThemeColors get _colors => _isDark
+      ? _darkColors ?? ThemePresets.defaultDark.colors
+      : _lightColors ?? ThemePresets.defaultLight.colors;
+
+  void _setColors(ThemeColors colors) {
+    setState(() {
+      if (_isDark) {
+        _darkColors = colors;
+      } else {
+        _lightColors = colors;
+      }
+    });
+  }
 
   // Typography
   late double _fontScale;
@@ -50,11 +63,8 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
     _descriptionController.text,
     _isDark,
     _category,
-    _primaryColor,
-    _secondaryColor,
-    _backgroundColor,
-    _surfaceColor,
-    _errorColor,
+    _lightColors,
+    _darkColors,
     _fontScale,
     _lineHeight,
     _borderRadius,
@@ -81,11 +91,12 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
     _isDark = theme?.isDark ?? false;
     _category = theme?.category ?? ThemeCategory.custom;
 
-    _primaryColor = theme?.colors.primary ?? const Color(0xFF2196F3);
-    _secondaryColor = theme?.colors.secondary ?? const Color(0xFF03DAC6);
-    _backgroundColor = theme?.colors.background ?? const Color(0xFFFFFFFF);
-    _surfaceColor = theme?.colors.surface ?? const Color(0xFFFFFFFF);
-    _errorColor = theme?.colors.error ?? const Color(0xFFB00020);
+    if (theme == null) {
+      _lightColors = _newLightPalette();
+    } else {
+      _lightColors = theme.isDark ? theme.alternateColors : theme.colors;
+      _darkColors = theme.isDark ? theme.colors : theme.alternateColors;
+    }
 
     _fontScale = theme?.typography.fontScale ?? 1.0;
     _lineHeight = theme?.typography.lineHeight ?? 1.5;
@@ -188,20 +199,52 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
 
             // Colors
             _buildSection('颜色配置', [
-              _buildColorTile('主色调', _primaryColor, (color) {
-                setState(() => _primaryColor = color);
+              _buildColorTile('主色调', _colors.primary, (color) {
+                if (color == _colors.primary) return;
+                _setColors(
+                  _colors.copyWith(
+                    primary: color,
+                    primaryVariant: _adjustBrightness(color, -0.2),
+                    onPrimary: _getContrastColor(color),
+                  ),
+                );
               }),
-              _buildColorTile('辅助色', _secondaryColor, (color) {
-                setState(() => _secondaryColor = color);
+              _buildColorTile('辅助色', _colors.secondary, (color) {
+                if (color == _colors.secondary) return;
+                _setColors(
+                  _colors.copyWith(
+                    secondary: color,
+                    secondaryVariant: _adjustBrightness(color, -0.2),
+                    onSecondary: _getContrastColor(color),
+                  ),
+                );
               }),
-              _buildColorTile('背景色', _backgroundColor, (color) {
-                setState(() => _backgroundColor = color);
+              _buildColorTile('背景色', _colors.background, (color) {
+                if (color == _colors.background) return;
+                _setColors(
+                  _colors.copyWith(
+                    background: color,
+                    onBackground: _getContrastColor(color),
+                  ),
+                );
               }),
-              _buildColorTile('表面色', _surfaceColor, (color) {
-                setState(() => _surfaceColor = color);
+              _buildColorTile('表面色', _colors.surface, (color) {
+                if (color == _colors.surface) return;
+                _setColors(
+                  _colors.copyWith(
+                    surface: color,
+                    onSurface: _getContrastColor(color),
+                  ),
+                );
               }),
-              _buildColorTile('错误色', _errorColor, (color) {
-                setState(() => _errorColor = color);
+              _buildColorTile('错误色', _colors.error, (color) {
+                if (color == _colors.error) return;
+                _setColors(
+                  _colors.copyWith(
+                    error: color,
+                    onError: _getContrastColor(color),
+                  ),
+                );
               }),
             ]),
 
@@ -371,54 +414,59 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
     );
   }
 
+  ThemeColors _newLightPalette() {
+    const primary = Color(0xFF2196F3);
+    const secondary = Color(0xFF03DAC6);
+    const background = Color(0xFFFFFFFF);
+    const error = Color(0xFFB00020);
+    return ThemeColors(
+      primary: primary,
+      primaryVariant: _adjustBrightness(primary, -0.2),
+      secondary: secondary,
+      secondaryVariant: _adjustBrightness(secondary, -0.2),
+      background: background,
+      surface: background,
+      error: error,
+      onPrimary: _getContrastColor(primary),
+      onSecondary: _getContrastColor(secondary),
+      onBackground: _getContrastColor(background),
+      onSurface: _getContrastColor(background),
+      onError: _getContrastColor(error),
+    );
+  }
+
   CustomTheme _buildTheme() {
+    final original = widget.themeToEdit;
     final now = DateTime.now();
-    final id = widget.themeToEdit?.id ?? 'custom_${now.millisecondsSinceEpoch}';
-
-    // Automatically calculate contrast colors
-    final onPrimary = _getContrastColor(_primaryColor);
-    final onSecondary = _getContrastColor(_secondaryColor);
-    final onBackground = _getContrastColor(_backgroundColor);
-    final onSurface = _getContrastColor(_surfaceColor);
-    final onError = _getContrastColor(_errorColor);
-
+    final description = _descriptionController.text;
     return CustomTheme(
-      id: id,
+      id: original?.id ?? 'custom_${now.millisecondsSinceEpoch}',
       name: _nameController.text.isEmpty ? '未命名主题' : _nameController.text,
-      description: _descriptionController.text.isEmpty
+      description: description == (original?.description ?? '')
+          ? original?.description
+          : description.isEmpty
           ? null
-          : _descriptionController.text,
+          : description,
       isDark: _isDark,
       category: _category,
-      colors: ThemeColors(
-        primary: _primaryColor,
-        primaryVariant: _adjustBrightness(_primaryColor, -0.2),
-        secondary: _secondaryColor,
-        secondaryVariant: _adjustBrightness(_secondaryColor, -0.2),
-        background: _backgroundColor,
-        surface: _surfaceColor,
-        error: _errorColor,
-        onPrimary: onPrimary,
-        onSecondary: onSecondary,
-        onBackground: onBackground,
-        onSurface: onSurface,
-        onError: onError,
-      ),
-      typography: ThemeTypography(
+      colors: _colors,
+      alternateColors: _isDark ? _lightColors : _darkColors,
+      typography: (original?.typography ?? const ThemeTypography()).copyWith(
         fontScale: _fontScale,
         lineHeight: _lineHeight,
       ),
-      spacing: ThemeSpacing(
+      spacing: (original?.spacing ?? const ThemeSpacing()).copyWith(
         borderRadius: _borderRadius,
         cardElevation: _cardElevation,
       ),
-      effects: ThemeEffects(
+      effects: (original?.effects ?? const ThemeEffects()).copyWith(
         enableAnimations: _enableAnimations,
         enableShadows: _enableShadows,
       ),
-      isPreset: false,
-      createdAt: widget.themeToEdit?.createdAt ?? now,
+      createdAt: original?.createdAt ?? now,
       updatedAt: now,
+      author: original?.author,
+      version: original?.version ?? '1.0.0',
     );
   }
 

@@ -6,9 +6,11 @@ import 'package:provider/provider.dart';
 import 'package:legado_ios/ui/components/app_status_panel.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/book_group.dart';
+import 'package:legado_ios/pages/book/group/book_group_edit_page.dart';
 import 'package:legado_ios/pages/welcome/local_reading_sample.dart';
 import 'package:legado_ios/pages/welcome/first_read_actions.dart';
 import 'package:legado_ios/providers/bookshelf_provider.dart';
+import 'package:legado_ios/providers/settings_provider.dart';
 import 'package:legado_ios/providers/book_group_provider.dart';
 import 'package:legado_ios/utils/app_router.dart';
 import 'package:legado_ios/utils/book_reading_label.dart';
@@ -31,8 +33,6 @@ class BookshelfMainPage extends StatefulWidget {
 
 class _BookshelfMainPageState extends State<BookshelfMainPage>
     with AutomaticKeepAliveClientMixin {
-  // 布局模式：grid / list
-  bool _isGridMode = true;
   bool _openingSample = false;
 
   GoRouterDelegate? _routerDelegate;
@@ -49,8 +49,19 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.read<BookGroupProvider>().loadGroups();
+      _refreshGroups();
     });
+  }
+
+  Future<void> _refreshGroups() async {
+    final groups = context.read<BookGroupProvider>();
+    final shelf = context.read<BookshelfProvider>();
+    await groups.loadGroups();
+    if (!mounted || groups.error != null || shelf.currentGroupId <= 0) return;
+    final available = groups.groups.any(
+      (group) => group.show && group.groupId == shelf.currentGroupId,
+    );
+    if (!available) await shelf.switchGroup(BookGroup.idAll);
   }
 
   @override
@@ -98,6 +109,13 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final (alwaysShowScrollbar, showUnread) = context
+        .select<SettingsProvider?, (bool, bool)>(
+          (settings) => (
+            settings?.general.showBookshelfFastScroller ?? false,
+            settings?.general.showUnread ?? true,
+          ),
+        );
     return Consumer<BookshelfProvider>(
       builder: (context, provider, child) {
         final isSelecting = provider.isSelecting;
@@ -107,13 +125,15 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
             !isSelecting &&
             (ModalRoute.of(context)?.impliesAppBarDismissal ?? false);
 
-        return Scaffold(
+        final scaffold = Scaffold(
           body: Center(
             child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: _isGridMode ? 1040 : 720),
+              constraints: BoxConstraints(
+                maxWidth: provider.viewMode == 'grid' ? 1040 : 720,
+              ),
               child: ScrollbarListWrapper(
                 controller: _scrollController,
-                thumbVisibility: false,
+                thumbVisibility: alwaysShowScrollbar,
                 thickness: wide ? 6 : 3,
                 child: CustomScrollView(
                   controller: _scrollController,
@@ -121,7 +141,7 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
                     isSelecting
                         ? _buildSelectionAppBar(context, provider)
                         : _buildTitle(context, provider, showBack),
-                    _buildContent(context),
+                    _buildContent(context, showUnread),
                   ],
                 ),
               ),
@@ -132,6 +152,13 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
               ? _buildSelectionBottomBar(context, provider)
               : null,
         );
+        return PopScope<Object?>(
+          canPop: !isSelecting,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && provider.isSelecting) provider.exitSelectionMode();
+          },
+          child: scaffold,
+        );
       },
     );
   }
@@ -141,11 +168,21 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
     BookshelfProvider shelf,
     bool showBack,
   ) {
+    final groups = context.watch<BookGroupProvider>().groups.where(
+      (group) => group.show && group.groupId > 0,
+    );
+    final current = groups
+        .where((group) => group.groupId == shelf.currentGroupId)
+        .firstOrNull;
     return CupertinoSliverNavigationBar(
       automaticallyImplyLeading: false,
       transitionBetweenRoutes: false,
       leading: showBack ? const BackButton() : null,
-      largeTitle: const Text('书架'),
+      largeTitle: Text(
+        current == null ? '书架' : '书架 · ${current.groupName}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       border: null,
       trailing: Row(
@@ -154,38 +191,31 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
           IconButton(
             tooltip: '搜索',
             onPressed: () => _navigateToSearch(context),
-            icon: const Icon(CupertinoIcons.search),
+            icon: const Icon(CupertinoIcons.search, size: 22),
           ),
-          Consumer<BookGroupProvider>(
-            builder: (context, provider, _) {
-              final groups = provider.groups.where(
-                (group) => group.groupId != BookGroup.idAll,
-              );
-              if (groups.isEmpty) return const SizedBox.shrink();
-              return PopupMenuButton<int>(
-                tooltip: '书架分组',
-                icon: const Icon(CupertinoIcons.folder),
-                onSelected: shelf.switchGroup,
-                itemBuilder: (_) => [
+          if (groups.isNotEmpty || shelf.currentGroupId != BookGroup.idAll)
+            PopupMenuButton<int>(
+              tooltip: '书架分组',
+              icon: const Icon(CupertinoIcons.folder, size: 22),
+              onSelected: shelf.switchGroup,
+              itemBuilder: (_) => [
+                CheckedPopupMenuItem(
+                  value: BookGroup.idAll,
+                  checked: shelf.currentGroupId == BookGroup.idAll,
+                  child: const Text('全部'),
+                ),
+                for (final group in groups)
                   CheckedPopupMenuItem(
-                    value: BookGroup.idAll,
-                    checked: shelf.currentGroupId == BookGroup.idAll,
-                    child: const Text('全部'),
+                    value: group.groupId,
+                    checked: shelf.currentGroupId == group.groupId,
+                    child: Text(group.groupName),
                   ),
-                  for (final group in groups)
-                    CheckedPopupMenuItem(
-                      value: group.groupId,
-                      checked: shelf.currentGroupId == group.groupId,
-                      child: Text(group.groupName),
-                    ),
-                ],
-              );
-            },
-          ),
+              ],
+            ),
           IconButton(
             tooltip: '更多操作',
             onPressed: () => _showMoreOptions(context),
-            icon: const Icon(CupertinoIcons.ellipsis),
+            icon: const Icon(CupertinoIcons.ellipsis, size: 22),
           ),
         ],
       ),
@@ -197,7 +227,9 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
     BuildContext context,
     BookshelfProvider provider,
   ) {
-    final allSelected = provider.selectedCount == provider.bookCount;
+    final allSelected =
+        provider.selectedCount > 0 &&
+        provider.selectedCount == provider.bookCount;
     return SelectionSliverBar(
       count: provider.selectedCount,
       allSelected: allSelected,
@@ -209,7 +241,7 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
   }
 
   /// 构建书架内容
-  Widget _buildContent(BuildContext context) {
+  Widget _buildContent(BuildContext context, bool showUnread) {
     return Consumer<BookshelfProvider>(
       builder: (context, provider, child) {
         if (provider.isLoading) {
@@ -255,12 +287,12 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
 
         return SliverPadding(
           padding: EdgeInsets.fromLTRB(20, 12, 20, bottomPadding),
-          sliver: _isGridMode
-              ? _buildGridView(context, books.length, bookAt)
+          sliver: provider.viewMode == 'grid'
+              ? _buildGridView(context, books.length, bookAt, showUnread)
               : SliverList.builder(
                   itemCount: books.length,
                   itemBuilder: (context, index) =>
-                      _bookRow(context, provider, bookAt(index)),
+                      _bookRow(context, provider, bookAt(index), showUnread),
                 ),
         );
       },
@@ -271,6 +303,7 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
     BuildContext context,
     int count,
     Book Function(int) bookAt,
+    bool showUnread,
   ) {
     final provider = context.read<BookshelfProvider>();
     return SliverLayoutBuilder(
@@ -286,7 +319,7 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
             coverUrl: _coverUrl(book),
             title: book.name,
             author: book.author,
-            hasUpdate: book.lastCheckCount > 0,
+            hasUpdate: showUnread && book.lastCheckCount > 0,
             readingPosition: book.readingPositionLabel(compact: true),
             selected: provider.isSelecting
                 ? provider.isBookSelected(book.bookUrl)
@@ -300,7 +333,12 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
     );
   }
 
-  Widget _bookRow(BuildContext context, BookshelfProvider provider, Book book) {
+  Widget _bookRow(
+    BuildContext context,
+    BookshelfProvider provider,
+    Book book,
+    bool showUnread,
+  ) {
     final position = book.readingPositionLabel();
     return Semantics(
       button: true,
@@ -310,8 +348,10 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
         author: book.author,
         latestChapter: _latestUpdate(book),
         lastReadInfo: position,
-        unreadCount: position == null ? 0 : book.unreadChapterCount,
-        hasUpdate: book.lastCheckCount > 0,
+        unreadCount: !showUnread || position == null
+            ? 0
+            : book.unreadChapterCount,
+        hasUpdate: showUnread && book.lastCheckCount > 0,
         selected: provider.isSelecting
             ? provider.isBookSelected(book.bookUrl)
             : null,
@@ -455,19 +495,21 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
   Future<void> _showMoreOptions(BuildContext context) async {
     // 在 await 之前捕获 provider 引用
     final bookshelfProvider = context.read<BookshelfProvider>();
+    final isGridMode = bookshelfProvider.viewMode == 'grid';
 
     final value = await showIOSActionSheet<String>(
       context: context,
       actions: [
-        const IOSActionSheetAction(
-          label: '编辑',
-          value: 'edit',
-          icon: CupertinoIcons.pencil,
-        ),
+        if (bookshelfProvider.hasBooks && !bookshelfProvider.isLoading)
+          const IOSActionSheetAction(
+            label: '编辑',
+            value: 'edit',
+            icon: CupertinoIcons.pencil,
+          ),
         IOSActionSheetAction(
-          label: _isGridMode ? '列表视图' : '网格视图',
+          label: isGridMode ? '列表视图' : '网格视图',
           value: 'layout',
-          icon: _isGridMode
+          icon: isGridMode
               ? CupertinoIcons.list_bullet
               : CupertinoIcons.square_grid_2x2,
         ),
@@ -499,42 +541,56 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
         bookshelfProvider.enterSelectionMode();
         break;
       case 'layout':
-        setState(() {
-          _isGridMode = !_isGridMode;
-        });
+        final saved = await bookshelfProvider.setViewMode(
+          isGridMode ? 'list' : 'grid',
+        );
+        if (!saved && mounted) {
+          _showToastWithMessenger(
+            ScaffoldMessenger.of(this.context),
+            '书架布局保存失败，请重试',
+          );
+        }
         break;
       case 'sort':
         _showSortDialog();
         break;
       case 'group':
-        // mounted 已检查，使用 this.context 安全
-        _navigateToGroupManage(this.context);
+        await this.context.push<void>(AppRouter.bookGroup);
+        if (mounted) await _refreshGroups();
         break;
       case 'import':
         // mounted 已检查，使用 this.context 安全
         _navigateToImport(this.context);
         break;
       case 'refresh':
-        bookshelfProvider.loadBooks();
+        await bookshelfProvider.refresh();
         break;
     }
   }
 
   /// 显示排序对话框
   Future<void> _showSortDialog() async {
+    final shelf = context.read<BookshelfProvider>();
     final value = await showIOSActionSheet<String>(
       context: context,
       title: '选择排序方式',
-      actions: const [
-        IOSActionSheetAction(label: '按书名排序', value: 'name'),
-        IOSActionSheetAction(label: '按作者排序', value: 'author'),
-        IOSActionSheetAction(label: '按最近阅读', value: 'lastReadTime'),
-        IOSActionSheetAction(label: '按添加时间', value: 'addTime'),
-        IOSActionSheetAction(label: '按更新时间', value: 'updateTime'),
+      actions: [
+        for (final sort in BookshelfSort.values)
+          IOSActionSheetAction(
+            label: sort.label,
+            value: sort.name,
+            icon: sort.name == shelf.sortType ? CupertinoIcons.checkmark : null,
+          ),
       ],
     );
-    if (!mounted || value == null) return;
-    context.read<BookshelfProvider>().sortBooks(value);
+    if (!mounted || value == null || value == shelf.sortType) return;
+    final saved = await shelf.sortBooks(value);
+    if (!mounted) return;
+    if (!saved) {
+      _showToastWithMessenger(ScaffoldMessenger.of(context), '书籍排序保存失败，请重试');
+      return;
+    }
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
   }
 
   /// 显示书籍选项
@@ -542,33 +598,35 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
     final value = await showIOSActionSheet<String>(
       context: ctx,
       title: book.name,
-      actions: const [
-        IOSActionSheetAction(
+      actions: [
+        const IOSActionSheetAction(
           label: '书籍详情',
           value: 'detail',
           icon: CupertinoIcons.info_circle,
         ),
-        IOSActionSheetAction(
-          label: '换源',
-          value: 'changeSource',
-          icon: CupertinoIcons.arrow_2_squarepath,
-        ),
-        IOSActionSheetAction(
-          label: '缓存',
-          value: 'cache',
-          icon: CupertinoIcons.arrow_down_circle,
-        ),
-        IOSActionSheetAction(
+        if (!book.isLocalBook)
+          const IOSActionSheetAction(
+            label: '换源',
+            value: 'changeSource',
+            icon: CupertinoIcons.arrow_2_squarepath,
+          ),
+        if (book.canCacheChapters)
+          const IOSActionSheetAction(
+            label: '缓存',
+            value: 'cache',
+            icon: CupertinoIcons.arrow_down_circle,
+          ),
+        const IOSActionSheetAction(
           label: '分组',
           value: 'group',
           icon: CupertinoIcons.folder,
         ),
-        IOSActionSheetAction(
+        const IOSActionSheetAction(
           label: '选择',
           value: 'select',
           icon: CupertinoIcons.checkmark_circle,
         ),
-        IOSActionSheetAction(
+        const IOSActionSheetAction(
           label: '删除',
           value: 'delete',
           icon: CupertinoIcons.trash,
@@ -581,6 +639,12 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
     switch (value) {
       case 'detail':
         context.goToBookInfo(book);
+        break;
+      case 'group':
+        await _showGroupSelectionDialog(context, provider, book: book);
+        break;
+      case 'cache':
+        context.goToCacheDetail(book);
         break;
       case 'changeSource':
         final newBook = await context.pushToChangeSource(book);
@@ -617,7 +681,7 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
       context: context,
       builder: (context) => CupertinoAlertDialog(
         title: const Text('确认删除'),
-        content: Text('确定要删除《${book.name}》吗？'),
+        content: Text('确定要删除《${book.name}》吗？书签、批注和阅读记录也会删除。'),
         actions: [
           CupertinoDialogAction(
             isDefaultAction: true,
@@ -633,37 +697,20 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
       ),
     );
 
+    if (!mounted || confirmed != true) return;
+    final removed = await context.read<BookshelfProvider>().removeBook(
+      book.bookUrl,
+      deleteOriginalFile: false,
+    );
     if (!mounted) return;
-    if (confirmed == true) {
-      final provider = context.read<BookshelfProvider>();
-      try {
-        await provider.removeBook(book.bookUrl, deleteOriginalFile: false);
-      } catch (e) {
-        if (!mounted) return;
-        // 使用 iOS 风格的提示
-        showCupertinoDialog(
-          context: context,
-          builder: (context) => CupertinoAlertDialog(
-            title: const Text('删除失败'),
-            content: Text('$e'),
-            actions: [
-              CupertinoDialogAction(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('确定'),
-              ),
-            ],
-          ),
-        );
-      }
-    }
+    _showToastWithMessenger(
+      ScaffoldMessenger.of(context),
+      removed ? '已从书架删除《${book.name}》' : '删除失败，请重试',
+    );
   }
 
   void _navigateToSearch(BuildContext context) {
     context.goToSearch();
-  }
-
-  void _navigateToGroupManage(BuildContext context) {
-    context.goToBookGroup();
   }
 
   Future<void> _navigateToImport(BuildContext context) =>
@@ -680,7 +727,7 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
     BuildContext context,
     BookshelfProvider provider,
   ) {
-    final hasSelection = provider.selectedCount > 0;
+    final hasSelection = provider.selectedCount > 0 && !provider.isLoading;
     final colors = Theme.of(context).colorScheme;
 
     return Container(
@@ -739,45 +786,73 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
     );
   }
 
-  /// 显示分组选择对话框
   Future<void> _showGroupSelectionDialog(
     BuildContext context,
-    BookshelfProvider provider,
-  ) async {
+    BookshelfProvider provider, {
+    Book? book,
+  }) async {
     final groupProvider = context.read<BookGroupProvider>();
-    final groups = groupProvider.groups;
-    // 在 await 之前捕获 ScaffoldMessenger
-    final scaffoldMessenger = ScaffoldMessenger.of(context);
-
-    final value = await showIOSActionSheet<int>(
+    final messenger = ScaffoldMessenger.of(context);
+    const createGroup = -1;
+    final groups = {
+      0: '未分组',
+      for (final group in groupProvider.groups)
+        if (group.groupId > 0) group.groupId: group.groupName,
+    };
+    final selected = book == null ? provider.selectedBookObjects : [book];
+    if (selected.isEmpty) return;
+    final current = selected.map((item) => item.group).toSet();
+    final choice = await showIOSActionSheet<int>(
       context: context,
       title: '选择分组',
-      message: '将选中的 ${provider.selectedCount} 本书移动到',
+      message: book == null
+          ? '将选中的 ${selected.length} 本书移至'
+          : '将《${book.name}》移至',
       actions: [
-        const IOSActionSheetAction(
-          label: '未分组',
-          value: 0,
-          icon: CupertinoIcons.folder,
-        ),
-        ...groups.map(
-          (group) => IOSActionSheetAction(
-            label: group.groupName,
-            value: group.groupId,
-            icon: CupertinoIcons.folder,
+        for (final entry in groups.entries)
+          IOSActionSheetAction(
+            label: entry.value,
+            value: entry.key,
+            icon: current.length == 1 && current.single == entry.key
+                ? CupertinoIcons.checkmark
+                : CupertinoIcons.folder,
           ),
-        ),
+        if (groupProvider.canAddGroup)
+          const IOSActionSheetAction(
+            label: '新建分组',
+            value: createGroup,
+            icon: CupertinoIcons.folder_badge_plus,
+          ),
       ],
     );
+    if (!context.mounted || choice == null) return;
 
-    if (!mounted || value == null) return;
+    var destination = choice;
+    if (choice == createGroup) {
+      final existing = groupProvider.groups.map((item) => item.groupId).toSet();
+      final created = await Navigator.of(context, rootNavigator: true)
+          .push<bool>(
+            CupertinoPageRoute(builder: (_) => const BookGroupEditPage()),
+          );
+      if (!context.mounted || created != true) return;
+      final group = groupProvider.groups
+          .where((item) => !existing.contains(item.groupId))
+          .singleOrNull;
+      if (group == null) return;
+      destination = group.groupId;
+      groups[destination] = group.groupName;
+    }
+    if (current.length == 1 && current.single == destination) return;
 
     try {
-      await provider.moveSelectedBooksToGroup(value);
+      await provider.updateBooksGroup([
+        for (final item in selected) item.bookUrl,
+      ], destination);
       if (!mounted) return;
-      _showToastWithMessenger(scaffoldMessenger, '已移动到分组');
-    } catch (e) {
-      if (!mounted) return;
-      _showToastWithMessenger(scaffoldMessenger, '移动失败: $e');
+      if (book == null) provider.exitSelectionMode();
+      _showToastWithMessenger(messenger, '已移至「${groups[destination]}」');
+    } catch (_) {
+      if (mounted) _showToastWithMessenger(messenger, '移动失败，请重试');
     }
   }
 
@@ -794,7 +869,7 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: const Text('确认删除'),
-        content: Text('确定要删除选中的 $count 本书吗？'),
+        content: Text('确定要删除选中的 $count 本书吗？书签、批注和阅读记录也会删除。'),
         actions: [
           CupertinoDialogAction(
             isDefaultAction: true,
@@ -824,7 +899,7 @@ class _BookshelfMainPageState extends State<BookshelfMainPage>
       if (failureCount > 0) {
         _showToastWithMessenger(
           scaffoldMessenger,
-          '删除完成: 成功 $successCount, 失败 $failureCount',
+          '已删除 $successCount 本，$failureCount 本删除失败，可重试',
         );
       } else {
         _showToastWithMessenger(scaffoldMessenger, '已删除 $successCount 本书');

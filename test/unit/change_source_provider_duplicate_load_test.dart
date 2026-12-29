@@ -11,6 +11,7 @@ import 'package:legado_ios/models/search_book.dart';
 import 'package:legado_ios/models/search_book_result.dart';
 import 'package:legado_ios/models/settings/source_settings.dart';
 import 'package:legado_ios/providers/change_source_provider.dart';
+import 'package:legado_ios/utils/trial_book_url.dart';
 import '../test_utils/source_change_mocks.dart';
 
 void main() {
@@ -157,6 +158,9 @@ void main() {
 
     when(
       mockBookRepository.getBookByUrl(oldBook.bookUrl),
+    ).thenAnswer((_) async => null);
+    when(
+      mockBookRepository.getBookByUrl(targetBookUrl),
     ).thenAnswer((_) async => null);
 
     when(
@@ -368,7 +372,10 @@ void main() {
 
     final changedBook = await provider.changeSource(targetSearchResult);
     expect(changedBook, isNotNull);
-    expect(changedBook!.bookUrl, targetBookUrl);
+    expect(
+      changedBook!.bookUrl,
+      TrialBookUrl.scoped(targetBookUrl, targetSource.bookSourceUrl),
+    );
     expect(changedBook.totalChapterNum, 2);
 
     verify(
@@ -388,6 +395,31 @@ void main() {
         cancelToken: anyNamed('cancelToken'),
       ),
     ).called(1);
+  });
+
+  test('试读换源不覆盖目标书架进度或使用其地址写入缓存', () async {
+    final shelved = resolvedBook.copyWith(
+      durChapterIndex: 1,
+      durChapterPos: 42,
+    );
+    when(
+      mockBookRepository.getBookByUrl(targetBookUrl),
+    ).thenAnswer((_) async => shelved);
+
+    expect(await provider.changeSource(targetSearchResult), isNull);
+    expect(provider.errorMessage, contains('目标书籍已在书架'));
+    expect(provider.currentBook?.origin, oldBook.origin);
+    verifyNever(
+      mockBookRepository.commitSourceChange(
+        any,
+        any,
+        any,
+        any,
+        any,
+        canCommit: anyNamed('canCommit'),
+      ),
+    );
+    verifyNever(mockChapterCacheRepository.writeOnlineChapter(any, any, any));
   });
 
   test('逆序阅读验证实际定位的章节及其下一章', () async {
@@ -817,7 +849,9 @@ void main() {
         isNull,
       );
       when(
-        mockChapterRepository.getChaptersByBookUrl(old.bookUrl),
+        mockChapterRepository.getChaptersByBookUrl(
+          TrialBookUrl.scoped(old.bookUrl, old.origin),
+        ),
       ).thenAnswer((_) async => rows);
       final changed = await provider.changeSource(
         targetSearchResult,

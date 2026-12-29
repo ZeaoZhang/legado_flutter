@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:legado_ios/utils/logger.dart';
 import 'package:legado_ios/services/backup/backup_service.dart';
+import 'package:legado_ios/services/analytics/book_source_analytics.dart';
+import 'package:legado_ios/services/book_source_health_monitor.dart';
 
 /// Service for managing application lifecycle events
 ///
@@ -46,6 +48,11 @@ class AppLifecycleService with WidgetsBindingObserver {
     AppLogger.instance.debug('[$_tag] Lifecycle state changed: $state');
     _currentState = state;
     _lifecycleController.add(state);
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(BookSourceAnalytics().flush());
+      unawaited(BookSourceHealthMonitor().flush());
+    }
 
     // Returning to the foreground catches checks interrupted by iOS suspension.
     if (state == AppLifecycleState.resumed && _isAutoBackupRunning) {

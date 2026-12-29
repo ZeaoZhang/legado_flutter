@@ -33,6 +33,14 @@ class _DelayedLanStore extends InMemorySharedPreferencesStore {
   }
 }
 
+class _ReadOnlyStore extends InMemorySharedPreferencesStore {
+  _ReadOnlyStore() : super.empty();
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async =>
+      false;
+}
+
 class _BrowserLauncher extends UrlLauncherPlatform {
   _BrowserLauncher(this.throws);
 
@@ -97,13 +105,17 @@ class _FakeWebServiceProvider extends ChangeNotifier
   Future<bool> toggleServer({int? port}) async => !_running;
 
   @override
-  Future<void> updatePort(int newPort) async {}
+  Future<void> updatePort(int newPort) async {
+    portUpdates.add(newPort);
+  }
+
+  final portUpdates = <int>[];
 }
 
 Future<void> _pumpPage(
   WidgetTester tester, {
   required bool running,
-  _DelayedLanStore? store,
+  InMemorySharedPreferencesStore? store,
 }) async {
   SharedPreferences.setMockInitialValues(<String, Object>{
     'web_service_settings':
@@ -131,6 +143,47 @@ Future<void> _pumpPage(
 }
 
 void main() {
+  Future<void> changePort(WidgetTester tester, String port) async {
+    await tester.tap(find.byKey(const ValueKey('web-service-port-tile')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), port);
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('服务未启动时显示新保存的端口', (tester) async {
+    await _pumpPage(tester, running: false);
+    await changePort(tester, '15861');
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      (await SettingsService(prefs).loadWebServiceSettings()).webPort,
+      15861,
+    );
+    expect(find.textContaining('下次启动使用 15861'), findsOneWidget);
+  });
+
+  testWidgets('写入失败保留端口编辑框和正在运行的服务', (tester) async {
+    await _pumpPage(tester, running: true, store: _ReadOnlyStore());
+    await changePort(tester, '15861');
+    final engine =
+        tester
+                .element(find.byType(WebServiceSettingsPage))
+                .read<WebServiceProvider>()
+            as _FakeWebServiceProvider;
+    expect(engine.portUpdates, isEmpty);
+    expect(engine.isRunning, true);
+    expect(find.textContaining('端口未保存'), findsOneWidget);
+    expect(find.text('15861'), findsOneWidget);
+    expect(find.textContaining('端口已更新'), findsNothing);
+  });
+
+  testWidgets('重启未切换到新端口时不宣告运行成功', (tester) async {
+    await _pumpPage(tester, running: true);
+    await changePort(tester, '15861');
+    expect(find.textContaining('未能切换端口'), findsOneWidget);
+    expect(find.textContaining('端口已更新'), findsNothing);
+  });
+
   for (final outcome in ['success', 'false', 'exception']) {
     testWidgets('LAN disable waits for preference write: $outcome', (
       tester,

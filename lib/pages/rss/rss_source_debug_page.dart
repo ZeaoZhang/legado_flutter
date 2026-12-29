@@ -4,6 +4,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
+import 'package:legado_ios/apis/web/web_server_service.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
+import 'package:legado_ios/utils/app_router.dart';
 import 'package:legado_ios/models/rss_article.dart';
 import 'package:legado_ios/models/rss_source.dart';
 import 'package:legado_ios/utils/logger.dart';
@@ -14,7 +18,7 @@ typedef RssDebugSocketConnector = Future<WebSocket> Function(String url);
 /// RSS 源规则调试页面
 ///
 /// 连接到本地 WebSocket 服务器，实时显示调试日志和解析结果。
-/// 注意：iOS 真机环境下 `localhost` 指向设备本机，如需连接电脑请改用电脑局域网 IP。
+/// 仅使用当前应用的本机调试服务，避免将订阅源发往其他地址。
 class RssSourceDebugPage extends StatefulWidget {
   const RssSourceDebugPage({
     super.key,
@@ -78,24 +82,37 @@ class _RssSourceDebugPageState extends State<RssSourceDebugPage>
         _parsedResults = null;
       });
 
-      // 连接到本地 WebSocket 服务器（端口 1122）
+      final server = WebServerService();
+      if (widget.webSocketConnector == null && !server.isRunning) {
+        setState(() {
+          _error = 'Web 服务未启动';
+          _isDebugging = false;
+        });
+        return;
+      }
+      // WebSocket 与 HTTP 分别监听相邻的两个本机端口。
       final webSocket =
           await _connectDebugSocket(
-            'ws://localhost:1122/rssSourceDebug',
+            'ws://127.0.0.1:${server.port + 1}/rssSourceDebug',
           ).timeout(
             const Duration(seconds: 3),
             onTimeout: () => throw TimeoutException('连接调试服务器超时，请确认 Web 服务已启动'),
           );
+      if (!mounted) {
+        await webSocket.close();
+        return;
+      }
       _webSocket = webSocket;
-
-      if (!mounted) return;
       setState(() => _isConnected = true);
       _addLog('info', '已连接到调试服务器');
 
       // 监听消息
       webSocket.listen(
-        _handleMessage,
+        (data) {
+          if (mounted && _webSocket == webSocket) _handleMessage(data);
+        },
         onDone: () {
+          if (!mounted || _webSocket != webSocket) return;
           _addLog('warning', 'WebSocket 连接已关闭');
           if (!mounted) return;
           setState(() {
@@ -104,6 +121,7 @@ class _RssSourceDebugPageState extends State<RssSourceDebugPage>
           });
         },
         onError: (error) {
+          if (!mounted || _webSocket != webSocket) return;
           _addLog('error', '连接错误: $error');
           if (!mounted) return;
           setState(() {
@@ -121,7 +139,7 @@ class _RssSourceDebugPageState extends State<RssSourceDebugPage>
       AppLogger.instance.error('[RssDebug] 连接失败', e, stackTrace);
       if (!mounted) return;
       setState(() {
-        _error = '连接失败: $e';
+        _error = e.toString();
         _isConnected = false;
         _isDebugging = false;
       });
@@ -326,30 +344,36 @@ class _RssSourceDebugPageState extends State<RssSourceDebugPage>
 
   /// 日志 Tab
   Widget _buildLogTab() {
-    if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Builder(
-                builder: (context) => Icon(
-                  Icons.error_outline,
-                  size: 48,
-                  color: AppColorTokens.of(context).error,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(_error!, textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: _connectWebSocket,
-                child: const Text('重新连接'),
-              ),
-            ],
-          ),
-        ),
+    final error = _error;
+    if (error != null) {
+      final stopped = error == 'Web 服务未启动';
+      final router = GoRouter.maybeOf(context);
+      return AppStatusPanel(
+        icon: Icons.link_off,
+        iconColor: AppColorTokens.of(context).error,
+        title: stopped ? error : '调试连接失败',
+        message: stopped ? '请先在 Web 服务设置中启动本机服务。' : '请检查本机 Web 服务后重试。',
+        children: [
+          const SizedBox(height: 16),
+          if (stopped && router != null)
+            FilledButton(
+              onPressed: () async {
+                await router.push<void>(AppRouter.settingsWebService);
+                if (mounted) await _connectWebSocket();
+              },
+              child: const Text('Web 服务设置'),
+            )
+          else
+            FilledButton(
+              onPressed: _connectWebSocket,
+              child: const Text('重新连接'),
+            ),
+          if (!stopped)
+            ExpansionTile(
+              title: const Text('错误详情'),
+              children: [SelectableText(error)],
+            ),
+        ],
       );
     }
 

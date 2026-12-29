@@ -78,6 +78,13 @@ class SettingsService {
   Future<SettingsSaveResult> saveConfigResult(AppConfig config) =>
       _saveEntries(_entries(config));
 
+  /// Persist preferences that live outside app_config with the same rollback
+  /// and read-back checks as a regular settings change.
+  Future<SettingsSaveResult> savePreferences(
+    Map<String, Object?> entries, {
+    Future<void> Function()? commit,
+  }) => _saveEntries(entries, commit: commit);
+
   /// Keep the exact previous values (including absent compatibility keys)
   /// until the library transaction has committed.
   Future<void> saveTransferWith(
@@ -119,12 +126,14 @@ class SettingsService {
   Future<bool> _write(String key, Object? value) => switch (value) {
     null => _prefs.remove(key),
     bool flag => _prefs.setBool(key, flag),
+    int number => _prefs.setInt(key, number),
+    double number => _prefs.setDouble(key, number),
     String text => _prefs.setString(key, text),
     _ => throw StateError('Unsupported settings value: $key'),
   };
 
   Future<SettingsSaveResult> _saveEntries(
-    Map<String, Object> entries, {
+    Map<String, Object?> entries, {
     Future<void> Function()? commit,
   }) async {
     final previous = <String, Object?>{};
@@ -273,6 +282,12 @@ class SettingsService {
     fromJson: WebServiceSettings.fromJson,
     fallback: const WebServiceSettings(),
   );
+
+  /// 非界面请求也从同一份偏好读取，避免依赖设置页面的初始化顺序。
+  static Future<NetworkSettings> currentNetwork() async {
+    final prefs = await SharedPreferences.getInstance();
+    return SettingsService(prefs).loadNetworkSettings();
+  }
 
   /// Load network settings
   Future<NetworkSettings> loadNetworkSettings() => _loadSection(

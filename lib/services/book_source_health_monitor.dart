@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:legado_ios/utils/logger.dart';
@@ -11,13 +12,37 @@ class BookSourceHealth {
   int successCount = 0;
   int failureCount = 0;
   int consecutiveFailures = 0;
-  DateTime lastCheck = DateTime.now();
+  DateTime lastCheck = clock.now();
   DateTime? lastSuccess;
   DateTime? lastFailure;
   List<int> responseTimes = [];
   Map<String, int> errorTypes = {}; // 错误类型统计
   bool isDisabled = false;
   String? disabledReason;
+  static const _automaticReason = '连续失败过多或成功率过低';
+  static const _cooldown = Duration(minutes: 5);
+  bool _automaticallyDisabled = false;
+  Object? _recoveryProbe;
+  // Ordinary failures are still counted but must not move this deadline.
+  DateTime? _cooldownStartedAt;
+
+  bool get _canRecover {
+    if (!_automaticallyDisabled || _recoveryProbe != null) return false;
+    final failure = _cooldownStartedAt;
+    if (failure == null) return true;
+    final elapsed = clock.now().difference(failure);
+    return elapsed.isNegative || elapsed >= _cooldown;
+  }
+
+  // Only the caller that reserved a probe releases it, including on cancellation.
+  Object? tryBeginRecovery() {
+    if (!_canRecover) return null;
+    return _recoveryProbe = Object();
+  }
+
+  void endRecovery(Object? probe) {
+    if (identical(_recoveryProbe, probe)) _recoveryProbe = null;
+  }
 
   BookSourceHealth({required this.sourceId, required this.sourceName});
 
@@ -76,6 +101,7 @@ class BookSourceHealth {
   /// 是否健康
   bool get isHealthy {
     if (isDisabled) return false;
+    if (consecutiveFailures == 0) return true;
 
     // 连续失败超过10次，不健康
     if (consecutiveFailures >= 10) return false;
@@ -101,8 +127,7 @@ class BookSourceHealth {
   void recordSuccess(int responseTime) {
     successCount++;
     consecutiveFailures = 0;
-    lastSuccess = DateTime.now();
-    lastCheck = DateTime.now();
+    lastSuccess = lastCheck = clock.now();
 
     // 保留最近100次响应时间
     responseTimes.add(responseTime);
@@ -115,8 +140,7 @@ class BookSourceHealth {
   void recordFailure({String? errorType}) {
     failureCount++;
     consecutiveFailures++;
-    lastFailure = DateTime.now();
-    lastCheck = DateTime.now();
+    lastFailure = lastCheck = clock.now();
 
     // 统计错误类型
     if (errorType != null) {
@@ -125,9 +149,12 @@ class BookSourceHealth {
   }
 
   /// 禁用书源
-  void disable(String reason) {
+  void disable(String reason, {bool automatic = false}) {
     isDisabled = true;
     disabledReason = reason;
+    _automaticallyDisabled = automatic;
+    _recoveryProbe = null;
+    _cooldownStartedAt = automatic ? clock.now() : null;
 
     if (kDebugMode) {
       AppLogger.instance.warning(
@@ -139,6 +166,9 @@ class BookSourceHealth {
   /// 启用书源
   void enable() {
     isDisabled = false;
+    _automaticallyDisabled = false;
+    _recoveryProbe = null;
+    _cooldownStartedAt = null;
     disabledReason = null;
     consecutiveFailures = 0;
 
@@ -149,6 +179,7 @@ class BookSourceHealth {
 
   /// 重置统计
   void reset() {
+    _recoveryProbe = null;
     successCount = 0;
     failureCount = 0;
     consecutiveFailures = 0;
@@ -170,6 +201,8 @@ class BookSourceHealth {
       'responseTimes': responseTimes,
       'errorTypes': errorTypes,
       'isDisabled': isDisabled,
+      'automaticallyDisabled': _automaticallyDisabled,
+      'cooldownStartedAt': _cooldownStartedAt?.toIso8601String(),
       'disabledReason': disabledReason,
     };
   }
@@ -195,6 +228,17 @@ class BookSourceHealth {
     health.errorTypes = Map<String, int>.from(json['errorTypes'] ?? {});
     health.isDisabled = json['isDisabled'] ?? false;
     health.disabledReason = json['disabledReason'];
+    // Older records only distinguished the automatic ban by its fixed reason.
+    health._automaticallyDisabled =
+        health.isDisabled &&
+        (json['automaticallyDisabled'] ??
+            health.disabledReason == _automaticReason);
+    if (health._automaticallyDisabled) {
+      final cooldown = json['cooldownStartedAt'] as String?;
+      health._cooldownStartedAt = cooldown == null
+          ? health.lastFailure
+          : DateTime.parse(cooldown);
+    }
 
     return health;
   }
@@ -223,6 +267,7 @@ class BookSourceHealthMonitor {
 
   /// 是否启用自动禁用
   bool autoDisableEnabled = true;
+
   /// 初始化
   Future<void> initialize() {
     if (_initialized) return Future.value();
@@ -267,16 +312,21 @@ class BookSourceHealthMonitor {
     required bool success,
     int? responseTime,
     String? errorType,
+    bool allowAutoDisable = true,
+    Object? recoveryProbe,
   }) {
-    // 确保健康度对象存在
-    _healthMap.putIfAbsent(
+    if (recoveryProbe != null &&
+        !identical(_healthMap[sourceId]?._recoveryProbe, recoveryProbe)) {
+      // A reset or manual state change invalidated this probe.
+      return;
+    }
+    final health = _healthMap.putIfAbsent(
       sourceId,
       () => BookSourceHealth(sourceId: sourceId, sourceName: sourceName),
     );
 
-    final health = _healthMap[sourceId]!;
-
     if (success && responseTime != null) {
+      if (recoveryProbe != null) health.enable();
       health.recordSuccess(responseTime);
 
       if (kDebugMode) {
@@ -288,6 +338,7 @@ class BookSourceHealthMonitor {
       }
     } else {
       health.recordFailure(errorType: errorType);
+      if (recoveryProbe != null) health._cooldownStartedAt = health.lastFailure;
 
       if (kDebugMode) {
         AppLogger.instance.warning(
@@ -297,10 +348,11 @@ class BookSourceHealthMonitor {
       }
 
       // 自动禁用检查
-      if (autoDisableEnabled &&
+      if (allowAutoDisable &&
+          autoDisableEnabled &&
           health.shouldAutoDisable &&
           !health.isDisabled) {
-        health.disable('连续失败过多或成功率过低');
+        health.disable(BookSourceHealth._automaticReason, automatic: true);
       }
     }
   }
@@ -315,7 +367,7 @@ class BookSourceHealthMonitor {
   List<String> getHealthySources(List<String> sourceIds) {
     return sourceIds.where((id) {
       final health = _healthMap[id];
-      return health == null || health.isHealthy;
+      return health == null || health.isHealthy || health._canRecover;
     }).toList()..sort((a, b) {
       final healthA = _healthMap[a]?.healthScore ?? 100.0;
       final healthB = _healthMap[b]?.healthScore ?? 100.0;
@@ -397,7 +449,9 @@ class BookSourceHealthMonitor {
     return {
       'total': allSources.length,
       'healthy': allSources.where((h) => h.isHealthy).length,
-      'unhealthy': allSources.where((h) => !h.isHealthy).length,
+      'unhealthy': allSources
+          .where((h) => !h.isHealthy && !h.isDisabled)
+          .length,
       'disabled': allSources.where((h) => h.isDisabled).length,
       'totalRequests': allSources.fold<int>(
         0,
@@ -493,12 +547,18 @@ class BookSourceHealthMonitor {
     }
   }
 
+  Future<void> flush() async {
+    if (_initialized && _healthMap.isNotEmpty) await _saveToStorage();
+  }
+
   /// 清空所有数据
   Future<void> clear() async {
-    _healthMap.clear();
-
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_storageKey);
+    if (!await prefs.remove(_storageKey)) {
+      await prefs.reload();
+      throw StateError('未能清除书源健康度记录');
+    }
+    _healthMap.clear();
 
     if (kDebugMode) {
       AppLogger.instance.info('[BookSourceHealthMonitor] 所有数据已清空');

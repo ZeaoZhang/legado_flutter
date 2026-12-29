@@ -50,6 +50,62 @@ class FileService {
       value != '..' &&
       !value.contains(RegExp(r'[/\\:\x00-\x1f\x7f]'));
 
+  /// 相册封面、EPUB 提取图和导入书库的封面只允许从应用管理的目录读取。
+  Future<File?> existingCoverFile(String value) async {
+    final uri = Uri.tryParse(value);
+    if (uri == null || uri.hasAuthority && uri.host.isNotEmpty) return null;
+    if (uri.hasScheme && uri.scheme != 'file') return null;
+    final filename = uri.scheme == 'file' ? uri.toFilePath() : value;
+    if (path.split(filename).contains('..')) return null;
+    if (!const {
+      '.jpg',
+      '.jpeg',
+      '.png',
+      '.webp',
+      '.gif',
+      '.bmp',
+      '.avif',
+      '.heic',
+      '.heif',
+    }.contains(path.extension(filename).toLowerCase())) {
+      return null;
+    }
+    final roots = await Future.wait([
+      getAppDataDirectory(),
+      getApplicationDocumentsDirectory(),
+      getTemporaryDirectory(),
+    ]);
+    for (final root in roots) {
+      if (path.isAbsolute(filename) && !path.isWithin(root.path, filename)) {
+        continue;
+      }
+      final relative = path.isAbsolute(filename)
+          ? path.relative(filename, from: root.path)
+          : filename;
+      final parts = path.split(relative);
+      if (!parts.every(_safeBookSegment)) continue;
+      final allowed = switch (parts) {
+        ['covers' || 'epub_covers', _] => true,
+        [AppConstants.cachePath, 'epub_covers', _] => true,
+        [AppConstants.booksPath, final folder, final file] =>
+          folder.startsWith('transfer-') && file.startsWith('cover-'),
+        _ => false,
+      };
+      if (!allowed) continue;
+      var current = root.path;
+      for (final part in parts.take(parts.length - 1)) {
+        current = path.join(current, part);
+        await _checkBooksDirectory(Directory(current), create: false);
+      }
+      final file = File(path.join(current, parts.last));
+      if (await FileSystemEntity.type(file.path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        return file;
+      }
+    }
+    return null;
+  }
+
   static bool isManagedBookUrl(String url) {
     final parts = url.split('/');
     if ((parts.length != 2 && parts.length != 3) ||

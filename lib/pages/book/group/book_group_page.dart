@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
 import 'package:legado_ios/models/book_group.dart';
 import 'package:legado_ios/providers/book_group_provider.dart';
 import 'package:legado_ios/pages/book/group/book_group_edit_page.dart';
@@ -27,253 +28,108 @@ class _BookGroupPageState extends State<BookGroupPage> {
     super.initState();
     // 加载分组数据
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<BookGroupProvider>().loadGroups();
+      if (mounted) context.read<BookGroupProvider>().loadGroups();
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
+    final provider = context.watch<BookGroupProvider>();
+    final groups = provider.groups;
     return Scaffold(
       appBar: AppBar(
         title: const Text('分组管理'),
         actions: [
-          // 添加分组按钮
-          IconButton(
-            icon: const Icon(Icons.add),
-            tooltip: '添加分组',
-            onPressed: () => _addGroup(context),
-          ),
-        ],
-      ),
-      body: Consumer<BookGroupProvider>(
-        builder: (context, provider, child) {
-          if (provider.isLoading) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          if (provider.error != null) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.error_outline, size: 64, color: colorScheme.error),
-                  const SizedBox(height: 16),
-                  Text(
-                    provider.error!,
-                    style: theme.textTheme.bodyLarge?.copyWith(
-                      color: colorScheme.error,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 24),
-                  ElevatedButton.icon(
-                    onPressed: () => provider.loadGroups(),
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('重试'),
-                  ),
-                ],
-              ),
-            );
-          }
-
-          final groups = provider.groups;
-
-          if (groups.isEmpty) {
-            return _buildEmptyState(context);
-          }
-
-          return Column(
-            children: [
-              // 统计信息卡片
-              _buildStatisticsCard(context, provider),
-              // 分组列表
-              Expanded(
-                child: ReorderableListView.builder(
-                  padding: const EdgeInsets.only(bottom: 80),
-                  itemCount: groups.length,
-                  onReorder: (oldIndex, newIndex) {
-                    _onReorder(context, provider, oldIndex, newIndex);
-                  },
-                  itemBuilder: (context, index) {
-                    final group = groups[index];
-                    final bookCount = provider.getGroupBookCount(group.groupId);
-
-                    return Dismissible(
-                      key: Key('group_${group.groupId}'),
-                      direction: DismissDirection.endToStart,
-                      confirmDismiss: (direction) =>
-                          _confirmDelete(context, group),
-                      background: Container(
-                        alignment: Alignment.centerRight,
-                        padding: const EdgeInsets.only(right: 20),
-                        color: Colors.red,
-                        child: const Icon(
-                          Icons.delete,
-                          color: Colors.white,
-                          size: 32,
-                        ),
-                      ),
-                      child: BookGroupListItem(
-                        group: group,
-                        bookCount: bookCount,
-                        showDragHandle: true,
-                        onShowChanged: (show) {
-                          provider.toggleGroupShow(group.groupId, show);
-                        },
-                        onEdit: () => _editGroup(context, group),
-                        onDelete: () => _deleteGroup(context, provider, group),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-      // 悬浮添加按钮
-      floatingActionButton: Consumer<BookGroupProvider>(
-        builder: (context, provider, child) {
-          if (!provider.canAddGroup) {
-            return const SizedBox.shrink();
-          }
-
-          return FloatingActionButton.extended(
-            heroTag: 'book_group_fab',
-            onPressed: () => _addGroup(context),
-            icon: const Icon(Icons.add),
-            label: const Text('新建分组'),
-          );
-        },
-      ),
-    );
-  }
-
-  /// 构建统计信息卡片
-  Widget _buildStatisticsCard(
-    BuildContext context,
-    BookGroupProvider provider,
-  ) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
-    return Container(
-      margin: const EdgeInsets.all(16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            colorScheme.primaryContainer,
-            colorScheme.primaryContainer.withValues(alpha: 0.7),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(12),
-        boxShadow: [
-          BoxShadow(
-            color: colorScheme.primary.withValues(alpha: 0.2),
-            blurRadius: 8,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Wrap(
-        alignment: WrapAlignment.spaceAround,
-        runSpacing: 16,
-        spacing: 16,
-        children: [
-          _buildStatItem(
-            context,
-            Icons.folder,
-            '分组总数',
-            '${provider.groupCount}',
-          ),
-          _buildStatItem(
-            context,
-            Icons.book,
-            '书籍总数',
-            '${provider.getGroupBookCount(BookGroup.idAll)}',
-          ),
-          _buildStatItem(
-            context,
-            Icons.visibility,
-            '显示分组',
-            '${provider.getVisibleGroups().length}',
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 构建统计项
-  Widget _buildStatItem(
-    BuildContext context,
-    IconData icon,
-    String label,
-    String value,
-  ) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
-    return Column(
-      children: [
-        Icon(icon, color: colorScheme.primary, size: 28),
-        const SizedBox(height: 8),
-        Text(
-          value,
-          style: theme.textTheme.headlineSmall?.copyWith(
-            fontWeight: FontWeight.bold,
-            color: colorScheme.onPrimaryContainer,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          label,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: colorScheme.onPrimaryContainer.withValues(alpha: 0.8),
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// 构建空状态
-  Widget _buildEmptyState(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.folder_off_outlined,
-            size: 120,
-            color: colorScheme.onSurface.withValues(alpha: 0.3),
-          ),
-          const SizedBox(height: 24),
-          Text(
-            '还没有自定义分组',
-            style: theme.textTheme.titleLarge?.copyWith(
-              color: colorScheme.onSurface.withValues(alpha: 0.6),
+          if (groups.isNotEmpty && provider.canAddGroup)
+            IconButton(
+              icon: const Icon(Icons.add),
+              tooltip: '添加分组',
+              onPressed: () => _addGroup(context),
             ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            '点击右上角 + 按钮创建第一个分组',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: colorScheme.onSurface.withValues(alpha: 0.5),
-            ),
-          ),
-          const SizedBox(height: 32),
+        ],
+      ),
+      body: SafeArea(top: false, child: _buildContent(context, provider)),
+    );
+  }
+
+  Widget _buildContent(BuildContext context, BookGroupProvider provider) {
+    if (provider.isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (provider.error != null) {
+      return AppStatusPanel(
+        icon: Icons.error_outline,
+        iconColor: Theme.of(context).colorScheme.error,
+        title: '加载分组失败',
+        message: provider.error,
+        children: [
+          const SizedBox(height: 16),
+          FilledButton(onPressed: provider.loadGroups, child: const Text('重试')),
+        ],
+      );
+    }
+    final groups = provider.groups;
+    if (groups.isEmpty) {
+      return AppStatusPanel(
+        icon: Icons.folder_outlined,
+        title: '还没有自定义分组',
+        message: '创建分组，按自己的方式整理书架。',
+        children: [
+          const SizedBox(height: 16),
           FilledButton.icon(
             onPressed: () => _addGroup(context),
             icon: const Icon(Icons.add),
             label: const Text('创建分组'),
           ),
         ],
+      );
+    }
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: ReorderableListView.builder(
+          padding: const EdgeInsets.only(bottom: 16),
+          header: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+            child: Text(
+              '共 ${groups.length} 个分组 · 已显示 ${provider.getVisibleGroups().length} 个 · ${provider.getGroupBookCount(BookGroup.idAll)} 本书',
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ),
+          itemCount: groups.length,
+          buildDefaultDragHandles: false,
+          onReorder: (from, to) => _onReorder(context, provider, from, to),
+          itemBuilder: (context, index) {
+            final group = groups[index];
+            return Dismissible(
+              key: ValueKey(group.groupId),
+              direction: DismissDirection.endToStart,
+              confirmDismiss: (_) async {
+                // 仅在数据库删除成功后由 Provider 移除列表项。
+                await _deleteGroup(context, provider, group);
+                return false;
+              },
+              background: Container(
+                alignment: AlignmentDirectional.centerEnd,
+                padding: const EdgeInsetsDirectional.only(end: 28),
+                color: scheme.error,
+                child: Icon(Icons.delete_outline, color: scheme.onError),
+              ),
+              child: BookGroupListItem(
+                group: group,
+                bookCount: provider.getGroupBookCount(group.groupId),
+                dragIndex: index,
+                onShowChanged: (show) =>
+                    provider.toggleGroupShow(group.groupId, show),
+                onEdit: () => _editGroup(context, group),
+                onDelete: () => _deleteGroup(context, provider, group),
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -356,18 +212,13 @@ class _BookGroupPageState extends State<BookGroupPage> {
     final confirmed = await _confirmDelete(context, group);
     if (confirmed != true) return;
 
+    if (!context.mounted) return;
     final success = await provider.deleteGroup(group.groupId);
 
-    if (!context.mounted) return;
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(success ? '分组已删除' : provider.error ?? '删除失败'),
-          backgroundColor: success ? Colors.green : Colors.red,
-        ),
-      );
-    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(this.context).showSnackBar(
+      SnackBar(content: Text(success ? '分组已删除' : provider.error ?? '删除失败')),
+    );
   }
 
   /// 拖拽排序

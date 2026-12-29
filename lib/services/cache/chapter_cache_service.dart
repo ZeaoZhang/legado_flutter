@@ -15,6 +15,8 @@ import 'package:legado_ios/repositories/chapter_repository.dart';
 import 'package:legado_ios/repositories/chapter_cache_repository.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/services/book_source_service.dart';
+import 'package:legado_ios/services/analytics/book_source_analytics.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
 import 'package:legado_ios/apis/book_content_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -79,9 +81,11 @@ class ChapterCacheService {
   static Future<void> saveConcurrentDownloads(int value) async {
     final prefs = await SharedPreferences.getInstance();
     final limit = value.clamp(minConcurrentDownloads, maxConcurrentDownloads);
-    final saved = prefs.setInt(_maxConcurrentKey, limit);
+    final result = await SettingsService(
+      prefs,
+    ).savePreferences({_maxConcurrentKey: limit});
+    if (result != SettingsSaveResult.saved) throw StateError('无法保存缓存并发设置');
     _downloadSlots.resize(limit);
-    if (!await saved) throw StateError('无法保存缓存并发设置');
   }
 
   final _cacheRequests = <String, _ChapterCacheRequest>{};
@@ -321,20 +325,41 @@ class ChapterCacheService {
     return await isCached(bookUrl, chapterIndex);
   }
 
+  /// Local TXT, EPUB and PDF caches are subject to the same startup expiry
+  /// as source chapters. Never publish a partial body to a concurrent reader.
+  Future<File?> writeLocalChapter(
+    String bookUrl,
+    int index,
+    String content, {
+    bool Function()? isCurrent,
+  }) => _onlineCache.withIndexedChapter<File?>(bookUrl, index, (file) async {
+    if (isCurrent?.call() == false) return null;
+    if (content.trim().isEmpty) {
+      if (!await file.exists() || (await file.readAsString()).trim().isEmpty) {
+        return null;
+      }
+      return file;
+    }
+    return file.writeAsString(content);
+  });
+
   /// 获取章节缓存内容
   Future<String?> getCachedChapterContent(
     String bookUrl,
     int chapterIndex,
   ) async {
     try {
-      final filePath = await getChapterCacheFilePath(bookUrl, chapterIndex);
-      final file = File(filePath);
-      if (await file.exists()) {
-        final content = await file.readAsString();
-        if (content.trim().isEmpty) {
-          AppLogger.instance.warning(
-            '检测到空章节缓存，已自动清理并重新获取: $bookUrl#$chapterIndex',
-          );
+      return await _onlineCache.withIndexedChapter<String?>(
+        bookUrl,
+        chapterIndex,
+        (file) async {
+          if (!await file.exists()) return null;
+          final content = await file.readAsString();
+          if (content.trim().isNotEmpty &&
+              !ChapterCacheRepository.isLikelyBrokenJsonCache(content)) {
+            return content;
+          }
+          AppLogger.instance.warning('章节缓存为空或损坏，已清理: $bookUrl#$chapterIndex');
           await file.delete();
           await _chapterRepository.updateChapterCacheStatus(
             bookUrl,
@@ -342,22 +367,8 @@ class ChapterCacheService {
             false,
           );
           return null;
-        }
-        if (ChapterCacheRepository.isLikelyBrokenJsonCache(content)) {
-          AppLogger.instance.warning(
-            '检测到疑似损坏的章节缓存(JSON原文)，已自动清理: $bookUrl#$chapterIndex',
-          );
-          await file.delete();
-          await _chapterRepository.updateChapterCacheStatus(
-            bookUrl,
-            chapterIndex,
-            false,
-          );
-          return null;
-        }
-        return content;
-      }
-      return null;
+        },
+      );
     } catch (e) {
       AppLogger.instance.debug('读取缓存章节失败: $e');
       return null;
@@ -455,6 +466,19 @@ class ChapterCacheService {
       if (useCache) {
         final body = await getCachedOnlineChapter(book, chapter);
         _throwIfCancelled(cancelToken);
+        if (!book.isLocalBook) {
+          final analytics = BookSourceAnalytics();
+          await analytics.initialize();
+          _throwIfCancelled(cancelToken);
+          analytics.logRequest(
+            sourceId: book.origin,
+            sourceName: book.originName,
+            url: book.origin,
+            success: true,
+            isCacheLookup: true,
+            usedCache: body != null,
+          );
+        }
         if (body != null) {
           completer.complete(_ChapterCacheResult(body));
           return body;

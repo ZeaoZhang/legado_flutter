@@ -165,6 +165,8 @@ class BookCoverCard extends StatelessWidget {
     );
     if (onTap == null && onLongPress == null) return tile;
     return Semantics(
+      container: true,
+      button: true,
       selected: selected,
       child: InkWell(onTap: onTap, onLongPress: onLongPress, child: tile),
     );

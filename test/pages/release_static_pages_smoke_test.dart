@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,6 +37,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('关于'), findsOneWidget);
+    expect(find.text('com.example.legadoIos'), findsOneWidget);
     expect(
       find.text(isStoreRelease ? '前往 App Store 更新' : '检查更新'),
       findsOneWidget,
@@ -110,17 +112,37 @@ void main() {
     skip: isStoreRelease && storeReleaseMaterials.supportUri == null,
   );
 
-  testWidgets('许可证页可打开并支持搜索空态', (tester) async {
+  testWidgets('开源协议从打包声明读取，多包共用的声明可检索和查看', (tester) async {
+    LicenseRegistry.addLicense(() async* {
+      yield const LicenseEntryWithLineBreaks([
+        'Flutter',
+        'my_package',
+      ], 'First license.');
+      yield const LicenseEntryWithLineBreaks(['my_package'], 'Second license.');
+    });
+    addTearDown(LicenseRegistry.reset);
     await tester.pumpWidget(const MaterialApp(home: LicensesPage()));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(find.text('开源协议'), findsOneWidget);
     expect(find.text('Flutter'), findsOneWidget);
+    expect(find.text('2 份许可声明'), findsOneWidget);
+    await tester.enterText(find.byType(SearchBar), 'MY_PAC');
+    await tester.pump();
+    expect(find.text('Flutter'), findsNothing);
+    await tester.tap(find.text('my_package'));
+    await tester.pumpAndSettle();
+    expect(find.text('First license.'), findsOneWidget);
+    expect(find.text('Second license.'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(SearchBar), 'not-a-real-package');
     await tester.pump();
-
     expect(find.text('未找到匹配的依赖库'), findsOneWidget);
+    await tester.tap(find.byTooltip('清除搜索'));
+    await tester.pumpAndSettle();
+    expect(find.text('Flutter'), findsOneWidget);
   });
 
   testWidgets('贡献者和更新日志页可打开并显示数据', (tester) async {

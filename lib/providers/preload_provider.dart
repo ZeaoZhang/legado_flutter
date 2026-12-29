@@ -26,6 +26,7 @@ class PreloadProvider with ChangeNotifier {
 
   // 是否正在加载
   bool _isLoading = false;
+  bool _disposed = false;
 
   /// 构造函数
   PreloadProvider({required PreloadManager preloadManager})
@@ -57,8 +58,10 @@ class PreloadProvider with ChangeNotifier {
       // 初始化管理器
       await _preloadManager.initialize();
 
-      // 加载配置
+      if (_disposed) return;
       _config = _preloadManager.getConfig();
+      _statistics = _preloadManager.preloadService.statistics;
+      _tasks.addAll(_preloadManager.preloadService.tasks);
 
       // 订阅任务更新
       _taskSubscription = _preloadManager.taskUpdates.listen((
@@ -78,12 +81,17 @@ class PreloadProvider with ChangeNotifier {
       AppLogger.instance.debug('初始化预加载Provider失败: $e');
     } finally {
       _isLoading = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
   /// 更新任务
   void _updateTask(PreloadTask task) {
+    if (task.status == PreloadTaskStatus.canceled) {
+      _tasks.removeWhere((other) => other.id == task.id);
+      notifyListeners();
+      return;
+    }
     final int index = _tasks.indexWhere((PreloadTask t) => t.id == task.id);
     if (index >= 0) {
       _tasks[index] = task;
@@ -91,14 +99,10 @@ class PreloadProvider with ChangeNotifier {
       _tasks.add(task);
     }
 
-    // 移除已完成的旧任务（保留最近50个）
-    if (_tasks.length > 50) {
-      _tasks.removeWhere(
-        (PreloadTask t) =>
-            t.isFinished &&
-            t.completedAt != null &&
-            DateTime.now().difference(t.completedAt!).inMinutes > 30,
-      );
+    while (_tasks.length > 100) {
+      final oldest = _tasks.indexWhere((item) => item.isFinished);
+      if (oldest == -1) break;
+      _tasks.removeAt(oldest);
     }
 
     notifyListeners();
@@ -111,17 +115,14 @@ class PreloadProvider with ChangeNotifier {
 
     try {
       final bool success = await _preloadManager.updateConfig(newConfig);
-      if (success) {
-        _config = newConfig;
-        notifyListeners();
-      }
+      if (success) _config = newConfig;
       return success;
     } catch (e) {
       AppLogger.instance.debug('更新预加载配置失败: $e');
       return false;
     } finally {
       _isLoading = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -300,7 +301,7 @@ class PreloadProvider with ChangeNotifier {
   void dispose() {
     _taskSubscription?.cancel();
     _statisticsSubscription?.cancel();
-    _preloadManager.dispose();
+    _disposed = true;
     super.dispose();
   }
 }

@@ -75,7 +75,10 @@ void main() {
     bool preview = false,
   }) async {
     if (action != null) await tester.runAsync(action);
-    for (var i = 0; i < 60; i++) {
+    // SQLite, archive compression and sharing complete on the real event
+    // loop. Fake frame counts cannot bound that work under parallel load.
+    final elapsed = Stopwatch()..start();
+    while (elapsed.elapsed < const Duration(seconds: 10)) {
       await tester.pump(const Duration(milliseconds: 100));
       final view = tester.widget<BackupSettingsView>(
         find.byType(BackupSettingsView),
@@ -85,8 +88,38 @@ void main() {
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
     }
-    expect(finder, findsWidgets);
+    final view = tester.widget<BackupSettingsView>(
+      find.byType(BackupSettingsView),
+    );
+    fail('未等到 $finder，当前状态 ${view.statusMessage}，加载中 ${view.isLoading}');
   }
+
+  testWidgets('自动备份写入失败保留开关并提示', (tester) async {
+    await tester.runAsync(
+      () =>
+          db.execute('''CREATE TEMP TRIGGER reject_auto BEFORE INSERT ON config
+      WHEN NEW.key = 'auto_backup' BEGIN SELECT RAISE(ABORT, 'full'); END'''),
+    );
+    await tester.pumpWidget(
+      Provider<DatabaseService>.value(
+        value: dbService,
+        child: const MaterialApp(home: BackupSettingsPage()),
+      ),
+    );
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    await tester.pumpAndSettle();
+    final toggle = find.text('启用自动备份');
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await pumpUntil(
+      tester,
+      find.textContaining('备份设置保存失败'),
+      action: () => tester.tap(toggle),
+    );
+    expect(find.text('备份间隔'), findsNothing);
+  });
 
   testWidgets('导出数据取消或失败后不再停留在正在导出状态', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;

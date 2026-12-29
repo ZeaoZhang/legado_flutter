@@ -115,7 +115,9 @@ void main() {
     await t.tap(guide);
     await t.pumpAndSettle();
     expect(find.textContaining('轻点屏幕正中央'), findsOneWidget);
-    await t.tap(find.text('开始阅读'));
+    expect(find.text('开始阅读'), findsNothing);
+    expect(find.text('跳过'), findsNothing);
+    await t.tap(find.text('知道了'));
     await t.pumpAndSettle();
     expect(guide, findsOneWidget);
   });

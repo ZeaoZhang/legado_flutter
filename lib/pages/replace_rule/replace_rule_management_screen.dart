@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
 import 'package:legado_ios/providers/replace_rule_provider.dart';
 import 'package:legado_ios/models/replace_rule.dart';
 import 'package:legado_ios/utils/app_router.dart';
@@ -51,7 +52,9 @@ class _ReplaceRuleManagementScreenState
               // iOS 风格导航栏
               _buildNavigationBar(context, provider, backgroundColor),
               // 统计栏
-              if (!provider.isLoading && provider.error == null)
+              if (!provider.isLoading &&
+                  provider.error == null &&
+                  provider.totalRules > 0)
                 SliverToBoxAdapter(child: _buildStatsBar(provider, isDark)),
               // 内容
               if (provider.isLoading)
@@ -59,9 +62,12 @@ class _ReplaceRuleManagementScreenState
                   child: Center(child: CupertinoActivityIndicator(radius: 14)),
                 )
               else if (provider.error != null)
-                SliverFillRemaining(child: _buildErrorWidget(provider, isDark))
+                SliverFillRemaining(child: _buildErrorWidget(provider))
               else if (provider.replaceRules.isEmpty)
-                SliverFillRemaining(child: _buildEmptyWidget(isDark))
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: _buildEmptyWidget(provider),
+                )
               else
                 _buildRulesList(provider, isDark),
             ],
@@ -146,19 +152,21 @@ class _ReplaceRuleManagementScreenState
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          CupertinoButton(
-            padding: EdgeInsets.zero,
-            onPressed: () => _showSearchDialog(provider),
-            child: const Icon(CupertinoIcons.search, semanticLabel: '搜索规则'),
-          ),
-          CupertinoButton(
-            padding: EdgeInsets.zero,
-            onPressed: () => _showFilterDialog(provider),
-            child: const Icon(
-              CupertinoIcons.line_horizontal_3_decrease,
-              semanticLabel: '筛选规则',
+          if (provider.totalRules > 0) ...[
+            CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: () => _showSearchDialog(provider),
+              child: const Icon(CupertinoIcons.search, semanticLabel: '搜索规则'),
             ),
-          ),
+            CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: () => _showFilterDialog(provider),
+              child: const Icon(
+                CupertinoIcons.line_horizontal_3_decrease,
+                semanticLabel: '筛选规则',
+              ),
+            ),
+          ],
           CupertinoButton(
             padding: EdgeInsets.zero,
             onPressed: () => _showMoreActionsSheet(provider),
@@ -627,67 +635,39 @@ class _ReplaceRuleManagementScreenState
     );
   }
 
-  Widget _buildEmptyWidget(bool isDark) {
-    final tokens = AppColorTokens.of(context);
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            CupertinoIcons.arrow_2_squarepath,
-            size: 64,
-            color: tokens.systemGray3,
-          ),
+  Widget _buildEmptyWidget(ReplaceRuleProvider provider) {
+    final filtered =
+        provider.searchQuery.isNotEmpty ||
+        provider.selectedGroup != null ||
+        provider.showEnabledOnly;
+    return AppStatusPanel(
+      icon: filtered
+          ? CupertinoIcons.search
+          : CupertinoIcons.arrow_2_squarepath,
+      title: filtered ? '未找到匹配的替换规则' : '暂无替换规则',
+      message: filtered ? null : '从右上角菜单导入规则，或点右下角的加号新建规则。',
+      children: [
+        if (filtered) ...[
           const SizedBox(height: 16),
-          Text(
-            '暂无替换规则',
-            style: TextStyle(fontSize: 18, color: tokens.systemGray),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '点击右下角 + 添加替换规则',
-            style: TextStyle(fontSize: 14, color: tokens.systemGray2),
+          OutlinedButton(
+            onPressed: provider.clearFilters,
+            child: const Text('清除筛选'),
           ),
         ],
-      ),
+      ],
     );
   }
 
-  Widget _buildErrorWidget(ReplaceRuleProvider provider, bool isDark) {
-    final tokens = AppColorTokens.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            CupertinoIcons.exclamationmark_circle,
-            size: 64,
-            color: tokens.error.withValues(alpha: 0.7),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '加载失败',
-            style: TextStyle(
-              fontSize: 18,
-              color: Theme.of(context).colorScheme.onSurface,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            provider.error ?? '未知错误',
-            style: TextStyle(fontSize: 14, color: tokens.systemGray),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 24),
-          CupertinoButton(
-            color: scheme.primary,
-            foregroundColor: scheme.onPrimary,
-            onPressed: () => provider.refresh(),
-            child: const Text('重试'),
-          ),
-        ],
-      ),
+  Widget _buildErrorWidget(ReplaceRuleProvider provider) {
+    return AppStatusPanel(
+      icon: CupertinoIcons.exclamationmark_circle,
+      iconColor: AppColorTokens.of(context).error,
+      title: '加载替换规则失败',
+      message: provider.error,
+      children: [
+        const SizedBox(height: 16),
+        FilledButton(onPressed: provider.refresh, child: const Text('重试')),
+      ],
     );
   }
 

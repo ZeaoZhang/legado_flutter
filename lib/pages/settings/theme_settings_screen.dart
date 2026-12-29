@@ -3,13 +3,13 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:legado_ios/pages/settings/widgets/setting_save_feedback.dart';
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:legado_ios/apis/network/theme_download_api.dart';
 import 'package:legado_ios/utils/share_helper.dart';
-import 'package:dio/dio.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_row_icon.dart';
 import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
 import 'package:legado_ios/providers/theme_provider.dart';
@@ -18,9 +18,9 @@ import 'package:legado_ios/models/custom_theme.dart';
 import 'package:legado_ios/models/theme_preset.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_section.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_switch.dart';
+import 'package:legado_ios/pages/settings/widgets/setting_dropdown.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_slider.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_action_tile.dart';
-import 'package:legado_ios/services/reading/read_config_manager.dart';
 import 'package:legado_ios/services/theme/theme_builder_service.dart';
 import 'package:legado_ios/widgets/common/ios_style_widgets.dart';
 import 'package:legado_ios/utils/navigation_extensions.dart';
@@ -46,117 +46,92 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
       backgroundColor: backgroundColor,
       body: CustomScrollView(
         slivers: [
-          // iOS 风格导航栏
-          CupertinoSliverNavigationBar(
-            largeTitle: const Text('主题与外观'),
-            backgroundColor: backgroundColor,
-            border: null,
-            leading: Navigator.canPop(context)
-                ? CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size.square(44),
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    child: const Icon(CupertinoIcons.back, semanticLabel: '返回'),
-                  )
-                : null,
-          ),
+          settingsNavigationBar(context, '主题设置'),
           // 内容
           SettingsContentSliver(
             child: Consumer2<ThemeProvider, SettingsProvider>(
               builder: (context, themeProvider, settingsProvider, child) {
                 final interfaceSettings = settingsProvider.interface;
+                final visible = themeProvider.themeForBrightness(isDark);
+                final colors = visible.colors;
+                final card =
+                    colors.cardBackground ??
+                    Theme.of(context).cardTheme.color ??
+                    colors.surface;
+                final scheduled =
+                    themeProvider.schedulerService.config.enableAutoSwitch;
 
                 return Column(
                   children: [
                     const SizedBox(height: 16),
                     // 主题模式
                     SettingSection(
-                      title: '主题模式',
+                      title: '外观与配色',
                       children: [
-                        SettingSwitch(
-                          title: '深色模式',
-                          subtitle: themeProvider.isDarkMode
-                              ? '当前使用深色主题'
-                              : '当前使用浅色主题',
-                          leading: SettingRowIcon(
-                            themeProvider.isDarkMode
-                                ? CupertinoIcons.moon_fill
-                                : CupertinoIcons.sun_max_fill,
-                          ),
-                          value: themeProvider.isDarkMode,
-                          onChanged: (value) => themeProvider.toggleDarkMode(),
-                        ),
-                        SettingSwitch(
-                          title: '跟随系统',
-                          subtitle: '自动跟随系统的明暗主题设置',
+                        SettingDropdown<ThemeMode>(
+                          title: '外观',
+                          subtitle: scheduled ? '手动选择外观会关闭定时切换' : null,
                           leading: const SettingRowIcon(
                             CupertinoIcons.circle_lefthalf_fill,
                           ),
-                          value: themeProvider.followSystemBrightness,
-                          onChanged: (value) =>
-                              themeProvider.setFollowSystemBrightness(value),
+                          value: themeProvider.themeMode,
+                          items: const [
+                            DropdownMenuItem(
+                              value: ThemeMode.system,
+                              child: Text('跟随系统'),
+                            ),
+                            DropdownMenuItem(
+                              value: ThemeMode.light,
+                              child: Text('浅色'),
+                            ),
+                            DropdownMenuItem(
+                              value: ThemeMode.dark,
+                              child: Text('深色'),
+                            ),
+                          ],
+                          onChanged: (mode) {
+                            if (mode != null) {
+                              saveSetting(
+                                context,
+                                themeProvider.setThemeMode(mode),
+                                label: '外观',
+                              );
+                            }
+                          },
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    // 主题颜色
-                    SettingSection(
-                      title: '主题颜色',
-                      children: [
+                        SettingActionTile(
+                          title: '定时切换',
+                          subtitle: scheduled ? '已开启' : '已关闭',
+                          leading: const SettingRowIcon(CupertinoIcons.clock),
+                          onTap: context.goToThemeSchedule,
+                        ),
                         SettingActionTile(
                           title: '主题',
-                          subtitle: themeProvider.currentTheme?.name ?? '默认浅色',
+                          subtitle: visible.name,
                           leading: const SettingRowIcon(
                             CupertinoIcons.paintbrush,
                           ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              // 当前主题双色预览：背景色 + 卡片色
-                              Container(
-                                width: 24,
-                                height: 24,
-                                decoration: BoxDecoration(
-                                  color:
-                                      themeProvider
-                                          .currentTheme
-                                          ?.colors
-                                          .background ??
-                                      CupertinoColors.systemGroupedBackground,
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: isDark
-                                        ? Colors.white24
-                                        : CupertinoColors.systemGrey4,
-                                  ),
-                                ),
-                                child: Center(
-                                  child: Container(
-                                    width: 12,
-                                    height: 12,
-                                    decoration: BoxDecoration(
-                                      color:
-                                          themeProvider
-                                              .currentTheme
-                                              ?.colors
-                                              .surface ??
-                                          Colors.white,
-                                      borderRadius: BorderRadius.circular(3),
-                                    ),
-                                  ),
-                                ),
+                          trailing: Container(
+                            width: 28,
+                            height: 28,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: colors.background,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.outlineVariant,
                               ),
-                              const SizedBox(width: 8),
-                              Icon(
-                                CupertinoIcons.chevron_right,
-                                size: 16,
-                                color: isDark
-                                    ? Colors.white24
-                                    : CupertinoColors.systemGrey3,
+                            ),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: colors.primary,
+                                shape: BoxShape.circle,
                               ),
-                            ],
+                              child: const SizedBox.square(dimension: 12),
+                            ),
                           ),
-                          showChevron: false,
                           onTap: () =>
                               _showThemeSelector(context, themeProvider),
                         ),
@@ -172,10 +147,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                               width: 28,
                               height: 28,
                               decoration: BoxDecoration(
-                                color: themeProvider
-                                    .currentTheme!
-                                    .colors
-                                    .background,
+                                color: colors.background,
                                 borderRadius: BorderRadius.circular(6),
                                 border: Border.all(
                                   color: isDark
@@ -188,14 +160,17 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                             onTap: () => _showColorPicker(
                               context,
                               '背景色',
-                              themeProvider.currentTheme!.colors.background,
+                              colors.background,
                               (color) {
-                                final updatedTheme = themeProvider.currentTheme!
-                                    .copyWith(
-                                      colors: themeProvider.currentTheme!.colors
-                                          .copyWith(background: color),
-                                    );
-                                themeProvider.applyTheme(updatedTheme);
+                                saveSetting(
+                                  this.context,
+                                  themeProvider.updateColors(
+                                    isDark,
+                                    (colors) =>
+                                        colors.copyWith(background: color),
+                                  ),
+                                  label: '主题',
+                                );
                               },
                             ),
                           ),
@@ -211,8 +186,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                               width: 28,
                               height: 28,
                               decoration: BoxDecoration(
-                                color:
-                                    themeProvider.currentTheme!.colors.surface,
+                                color: card,
                                 borderRadius: BorderRadius.circular(6),
                                 border: Border.all(
                                   color: isDark
@@ -222,19 +196,20 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                               ),
                             ),
                             showChevron: false,
-                            onTap: () => _showColorPicker(
-                              context,
-                              '卡片色',
-                              themeProvider.currentTheme!.colors.surface,
-                              (color) {
-                                final updatedTheme = themeProvider.currentTheme!
-                                    .copyWith(
-                                      colors: themeProvider.currentTheme!.colors
-                                          .copyWith(surface: color),
-                                    );
-                                themeProvider.applyTheme(updatedTheme);
-                              },
-                            ),
+                            onTap: () =>
+                                _showColorPicker(context, '卡片色', card, (color) {
+                                  saveSetting(
+                                    this.context,
+                                    themeProvider.updateColors(
+                                      isDark,
+                                      (colors) => colors.copyWith(
+                                        surface: color,
+                                        cardBackground: color,
+                                      ),
+                                    ),
+                                    label: '主题',
+                                  );
+                                }),
                           ),
                         // 主色/强调色配置
                         if (themeProvider.currentTheme != null)
@@ -248,8 +223,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                               width: 28,
                               height: 28,
                               decoration: BoxDecoration(
-                                color:
-                                    themeProvider.currentTheme!.colors.primary,
+                                color: colors.primary,
                                 borderRadius: BorderRadius.circular(6),
                                 border: Border.all(
                                   color: isDark
@@ -283,6 +257,8 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                             min: 0.5,
                             max: 2.0,
                             divisions: 30,
+                            labelBuilder: (value) =>
+                                '${(value * 100).round()}%',
                             onChanged: (value) {
                               final updatedTheme = themeProvider.currentTheme!
                                   .copyWith(
@@ -291,7 +267,11 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                                         .typography
                                         .copyWith(fontScale: value),
                                   );
-                              themeProvider.applyTheme(updatedTheme);
+                              saveSetting(
+                                this.context,
+                                themeProvider.applyTheme(updatedTheme),
+                                label: '主题',
+                              );
                             },
                           ),
                         ],
@@ -309,9 +289,12 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                           ),
                           value: interfaceSettings.transparentStatusBar,
                           onChanged: (value) {
-                            settingsProvider.updateInterface(
-                              (latest) => latest.copyWith(
-                                transparentStatusBar: value,
+                            saveSetting(
+                              context,
+                              settingsProvider.updateInterface(
+                                (latest) => latest.copyWith(
+                                  transparentStatusBar: value,
+                                ),
                               ),
                             );
                           },
@@ -324,9 +307,11 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                           ),
                           value: interfaceSettings.immNavigationBar,
                           onChanged: (value) {
-                            settingsProvider.updateInterface(
-                              (latest) => latest.copyWith(
-                                immNavigationBar: value,
+                            saveSetting(
+                              context,
+                              settingsProvider.updateInterface(
+                                (latest) =>
+                                    latest.copyWith(immNavigationBar: value),
                               ),
                             );
                           },
@@ -334,67 +319,6 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                       ],
                     ),
                     const SizedBox(height: 16),
-                    // 界面定制
-                    SettingSection(
-                      title: '界面定制',
-                      children: [
-                        SettingSwitch(
-                          title: '使用默认封面',
-                          subtitle: '书籍无封面时使用默认封面图',
-                          leading: const SettingRowIcon(CupertinoIcons.photo),
-                          value: interfaceSettings.useDefaultCover,
-                          onChanged: (value) {
-                            settingsProvider.updateInterface(
-                              (latest) => latest.copyWith(
-                                useDefaultCover: value,
-                              ),
-                            );
-                          },
-                        ),
-                        SettingSwitch(
-                          title: '仅WiFi加载封面',
-                          subtitle: '仅在WiFi网络下加载书籍封面',
-                          leading: const SettingRowIcon(CupertinoIcons.wifi),
-                          value: interfaceSettings.loadCoverOnlyWifi,
-                          onChanged: (value) {
-                            settingsProvider.updateInterface(
-                              (latest) => latest.copyWith(
-                                loadCoverOnlyWifi: value,
-                              ),
-                            );
-                          },
-                        ),
-                        SettingSwitch(
-                          title: '优化渲染',
-                          subtitle: '使用Canvas Recorder优化渲染性能',
-                          leading: const SettingRowIcon(
-                            CupertinoIcons.speedometer,
-                          ),
-                          value: interfaceSettings.optimizeRender,
-                          onChanged: (value) {
-                            settingsProvider.updateInterface(
-                              (latest) =>
-                                  latest.copyWith(optimizeRender: value),
-                            );
-                          },
-                        ),
-                        SettingSwitch(
-                          title: '漫画模式UI',
-                          subtitle: '启用漫画阅读专用界面',
-                          leading: const SettingRowIcon(
-                            CupertinoIcons.photo_on_rectangle,
-                          ),
-                          value: interfaceSettings.showMangaUi,
-                          onChanged: (value) {
-                            settingsProvider.updateInterface(
-                              (latest) => latest.copyWith(showMangaUi: value),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    // 背景设置
                     if (themeProvider.currentTheme != null)
                       SettingSection(
                         title: '背景设置',
@@ -439,6 +363,8 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                                           .backgroundImage!,
                                     ),
                                     fit: BoxFit.cover,
+                                    errorBuilder: (_, _, _) =>
+                                        const Icon(CupertinoIcons.photo),
                                   ),
                                 ),
                               ),
@@ -467,12 +393,15 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                                     .copyWith(backgroundBlur: value);
                                 final updatedTheme = themeProvider.currentTheme!
                                     .copyWith(effects: updatedEffects);
-                                themeProvider.applyTheme(updatedTheme);
-                                _syncReaderWallpaperFromTheme(updatedTheme);
+                                saveSetting(
+                                  this.context,
+                                  themeProvider.applyTheme(updatedTheme),
+                                  label: '主题',
+                                );
                               },
                             ),
                             SettingSlider(
-                              title: '阅读壁纸透明度',
+                              title: '阅读壁纸不透明度',
                               subtitle: '调整阅读页背景图片可见程度',
                               leading: const SettingRowIcon(
                                 CupertinoIcons.slider_horizontal_3,
@@ -484,6 +413,8 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                               min: 0.1,
                               max: 1,
                               divisions: 9,
+                              labelBuilder: (value) =>
+                                  '${(value * 100).round()}%',
                               onChanged: (value) {
                                 final updatedEffects = themeProvider
                                     .currentTheme!
@@ -491,8 +422,11 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                                     .copyWith(backgroundOpacity: value);
                                 final updatedTheme = themeProvider.currentTheme!
                                     .copyWith(effects: updatedEffects);
-                                themeProvider.applyTheme(updatedTheme);
-                                _syncReaderWallpaperFromTheme(updatedTheme);
+                                saveSetting(
+                                  this.context,
+                                  themeProvider.applyTheme(updatedTheme),
+                                  label: '主题',
+                                );
                               },
                             ),
                           ],
@@ -501,7 +435,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                     const SizedBox(height: 16),
                     // 高级选项
                     SettingSection(
-                      title: '高级选项',
+                      title: '主题管理',
                       children: [
                         SettingActionTile(
                           title: '导入主题',
@@ -529,6 +463,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                         ),
                         SettingActionTile(
                           title: '重置为默认',
+                          showChevron: false,
                           subtitle: '恢复到系统默认主题',
                           leading: SettingRowIcon(
                             CupertinoIcons.arrow_counterclockwise,
@@ -550,30 +485,10 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
   }
 
   void _showToast(String message) {
-    showCupertinoDialog(
-      context: context,
-      barrierDismissible: true,
-      builder: (dialogContext) {
-        Future.delayed(const Duration(milliseconds: 1500), () {
-          if (dialogContext.mounted && Navigator.of(dialogContext).canPop()) {
-            Navigator.of(dialogContext).pop();
-          }
-        });
-        return Center(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.7),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Text(
-              message,
-              style: const TextStyle(color: Colors.white, fontSize: 15),
-            ),
-          ),
-        );
-      },
-    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   double _resolveBottomSheetHeight(
@@ -663,12 +578,16 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                   itemBuilder: (context, index) {
                     final theme = themeProvider.allThemes[index];
                     final isSelected =
-                        themeProvider.currentTheme?.id == theme.id;
+                        themeProvider.themeForBrightness(isDark).id == theme.id;
 
                     return GestureDetector(
                       onTap: () {
-                        themeProvider.applyTheme(theme);
                         Navigator.pop(context);
+                        saveSetting(
+                          this.context,
+                          themeProvider.applyTheme(theme, stopSchedule: true),
+                          label: '主题',
+                        );
                       },
                       child: Container(
                         margin: const EdgeInsets.only(bottom: 12),
@@ -760,27 +679,27 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
   void _importTheme(BuildContext context, ThemeProvider themeProvider) {
     showCupertinoModalPopup(
       context: context,
-      builder: (context) => CupertinoActionSheet(
+      builder: (sheet) => CupertinoActionSheet(
         title: const Text('导入主题'),
         message: const Text('选择导入方式'),
         actions: [
           CupertinoActionSheetAction(
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(sheet);
               _importFromClipboard(context, themeProvider);
             },
             child: const Text('从剪贴板导入'),
           ),
           CupertinoActionSheetAction(
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(sheet);
               _importFromUrl(context, themeProvider);
             },
             child: const Text('从网络链接导入'),
           ),
           CupertinoActionSheetAction(
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(sheet);
               _importFromFile(context, themeProvider);
             },
             child: const Text('从文件导入'),
@@ -788,7 +707,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
         ],
         cancelButton: CupertinoActionSheetAction(
           isDefaultAction: true,
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.pop(sheet),
           child: const Text('取消'),
         ),
       ),
@@ -822,7 +741,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
     BuildContext context,
     ThemeProvider themeProvider,
   ) async {
-    final textController = TextEditingController();
+    var url = '';
 
     final result = await showCupertinoDialog<String>(
       context: context,
@@ -831,7 +750,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
         content: Padding(
           padding: const EdgeInsets.only(top: 12),
           child: CupertinoTextField(
-            controller: textController,
+            onChanged: (value) => url = value,
             placeholder: 'https://...',
             placeholderStyle: TextStyle(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -847,28 +766,25 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
           ),
           CupertinoDialogAction(
             isDefaultAction: true,
-            onPressed: () => Navigator.pop(context, textController.text),
+            onPressed: () => Navigator.pop(context, url),
             child: const Text('确定'),
           ),
         ],
       ),
     );
 
-    if (result == null || result.trim().isEmpty) return;
-
+    if (!context.mounted || result == null || result.trim().isEmpty) return;
     try {
-      _showToast('正在下载主题...');
-      final dio = Dio();
-      final response = await dio.get(result.trim());
-      final text = response.data is String
-          ? response.data as String
-          : jsonEncode(response.data);
-
-      if (context.mounted) {
+      _showToast('正在下载主题…');
+      final text = await ThemeDownloadApi.download(result);
+      if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
         await _parseAndImportThemes(context, themeProvider, text);
       }
-    } catch (e) {
-      _showToast('下载失败: $e');
+    } on FormatException catch (error) {
+      _showToast(error.message);
+    } catch (_) {
+      _showToast('主题下载失败，请检查链接和网络');
     }
   }
 
@@ -881,12 +797,16 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['json'],
+        withData: true,
       );
 
       if (result == null || result.files.isEmpty) return;
 
-      final file = File(result.files.single.path!);
-      final text = await file.readAsString();
+      final file = result.files.single;
+      final bytes = file.bytes;
+      final text = bytes != null
+          ? utf8.decode(bytes)
+          : await File(file.path!).readAsString();
 
       if (context.mounted) {
         await _parseAndImportThemes(context, themeProvider, text);
@@ -903,31 +823,8 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
     String jsonText,
   ) async {
     try {
-      final decoded = jsonDecode(jsonText);
-      final List<CustomTheme> themes = [];
-
-      if (decoded is List) {
-        // 主题数组
-        for (final item in decoded) {
-          if (item is Map<String, dynamic>) {
-            themes.add(CustomTheme.fromJson(item));
-          }
-        }
-      } else if (decoded is Map<String, dynamic>) {
-        // 单个主题
-        themes.add(CustomTheme.fromJson(decoded));
-      } else {
-        _showToast('无效的主题格式');
-        return;
-      }
-
-      if (themes.isEmpty) {
-        _showToast('没有找到有效的主题');
-        return;
-      }
-
-      // 显示导入预览对话框
-      if (context.mounted) {
+      final themes = themeProvider.parseThemes(jsonText);
+      if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
         _showImportPreviewDialog(context, themeProvider, themes);
       }
     } catch (e) {
@@ -943,6 +840,8 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final selectedThemes = List<bool>.filled(themes.length, true);
+    var saving = false;
+    String? failure;
 
     showCupertinoModalPopup(
       context: context,
@@ -996,24 +895,32 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                       ),
                       CupertinoButton(
                         padding: EdgeInsets.zero,
-                        onPressed: () async {
-                          int importedCount = 0;
-                          for (int i = 0; i < themes.length; i++) {
-                            if (selectedThemes[i]) {
-                              // 生成新 ID 避免冲突
-                              final theme = themes[i].copyWith(
-                                id: 'imported_${DateTime.now().millisecondsSinceEpoch}_$i',
-                                isPreset: false,
-                              );
-                              await themeProvider.addCustomTheme(theme);
-                              importedCount++;
-                            }
-                          }
-                          if (dialogContext.mounted) {
-                            Navigator.pop(dialogContext);
-                          }
-                          _showToast('成功导入 $importedCount 个主题');
-                        },
+                        onPressed: saving || !selectedThemes.contains(true)
+                            ? null
+                            : () async {
+                                setState(() {
+                                  saving = true;
+                                  failure = null;
+                                });
+                                try {
+                                  final count = await themeProvider
+                                      .importThemes([
+                                        for (var i = 0; i < themes.length; i++)
+                                          if (selectedThemes[i]) themes[i],
+                                      ]);
+                                  if (!dialogContext.mounted) return;
+                                  Navigator.pop(dialogContext);
+                                  _showToast('成功导入 $count 个主题');
+                                } catch (error) {
+                                  if (!dialogContext.mounted) return;
+                                  setState(() {
+                                    saving = false;
+                                    failure = error is FormatException
+                                        ? error.message
+                                        : '主题未保存，请重试';
+                                  });
+                                }
+                              },
                         child: const Text(
                           '导入',
                           style: TextStyle(fontWeight: FontWeight.w600),
@@ -1022,6 +929,19 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                     ],
                   ),
                 ),
+                if (failure case final message?)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 4,
+                    ),
+                    child: Text(
+                      message,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ),
                 // 全选按钮
                 Padding(
                   padding: const EdgeInsets.symmetric(
@@ -1032,14 +952,22 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                     children: [
                       CupertinoButton(
                         padding: EdgeInsets.zero,
-                        onPressed: () {
-                          final allSelected = selectedThemes.every((e) => e);
-                          setState(() {
-                            for (int i = 0; i < selectedThemes.length; i++) {
-                              selectedThemes[i] = !allSelected;
-                            }
-                          });
-                        },
+                        onPressed: saving
+                            ? null
+                            : () {
+                                final allSelected = selectedThemes.every(
+                                  (e) => e,
+                                );
+                                setState(() {
+                                  for (
+                                    int i = 0;
+                                    i < selectedThemes.length;
+                                    i++
+                                  ) {
+                                    selectedThemes[i] = !allSelected;
+                                  }
+                                });
+                              },
                         child: Text(
                           selectedThemes.every((e) => e) ? '取消全选' : '全选',
                           style: const TextStyle(fontSize: 14),
@@ -1063,9 +991,15 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                     itemCount: themes.length,
                     itemBuilder: (context, index) {
                       final theme = themes[index];
-                      final existing = themeProvider.customThemes.any(
-                        (t) => t.name == theme.name,
-                      );
+                      final existing =
+                          themeProvider.allThemes.any(
+                            (t) => t.name == theme.name.trim(),
+                          ) ||
+                          themes
+                              .take(index)
+                              .any(
+                                (item) => item.name.trim() == theme.name.trim(),
+                              );
 
                       return Container(
                         margin: const EdgeInsets.only(bottom: 8),
@@ -1094,7 +1028,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                           title: Text(theme.name),
                           subtitle: Text(
                             existing
-                                ? '已存在同名主题（将覆盖）'
+                                ? '同名主题将另存为副本'
                                 : theme.category.displayName,
                             style: TextStyle(
                               color: existing
@@ -1107,9 +1041,13 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                             label: '导入主题 ${theme.name}',
                             child: CupertinoSwitch(
                               value: selectedThemes[index],
-                              onChanged: (value) {
-                                setState(() => selectedThemes[index] = value);
-                              },
+                              onChanged: saving
+                                  ? null
+                                  : (value) {
+                                      setState(
+                                        () => selectedThemes[index] = value,
+                                      );
+                                    },
                             ),
                           ),
                         ),
@@ -1135,14 +1073,14 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
 
     showCupertinoModalPopup(
       context: context,
-      builder: (context) => CupertinoActionSheet(
+      builder: (sheet) => CupertinoActionSheet(
         title: const Text('导出主题'),
         message: const Text('选择导出内容'),
         actions: [
           if (themeProvider.currentTheme != null)
             CupertinoActionSheetAction(
               onPressed: () {
-                Navigator.pop(context);
+                Navigator.pop(sheet);
                 _showExportOptions(
                   context,
                   themeProvider.currentTheme!.name,
@@ -1154,7 +1092,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
           if (themeProvider.customThemes.isNotEmpty)
             CupertinoActionSheetAction(
               onPressed: () {
-                Navigator.pop(context);
+                Navigator.pop(sheet);
                 _showExportOptions(
                   context,
                   '全部自定义主题',
@@ -1166,7 +1104,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
         ],
         cancelButton: CupertinoActionSheetAction(
           isDefaultAction: true,
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.pop(sheet),
           child: const Text('取消'),
         ),
       ),
@@ -1188,8 +1126,12 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
           CupertinoActionSheetAction(
             onPressed: () async {
               Navigator.pop(context);
-              await Clipboard.setData(ClipboardData(text: jsonString));
-              _showToast('已复制到剪贴板');
+              try {
+                await Clipboard.setData(ClipboardData(text: jsonString));
+                _showToast('已复制到剪贴板');
+              } catch (_) {
+                _showToast('无法写入剪贴板，请重试');
+              }
             },
             child: const Text('复制到剪贴板'),
           ),
@@ -1249,19 +1191,21 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
     ThemeProvider themeProvider,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final currentColor = themeProvider.currentTheme!.colors.primary;
+    final currentColor = themeProvider
+        .themeForBrightness(isDark)
+        .colors
+        .primary;
     final defaultAccent =
-        (themeProvider.currentTheme!.isDark
-                ? ThemePresets.defaultDark
-                : ThemePresets.defaultLight)
-            .colors;
+        (isDark ? ThemePresets.defaultDark : ThemePresets.defaultLight).colors;
 
     void applyAccent(BuildContext dialogContext, Color color, Color onPrimary) {
-      final theme = themeProvider.currentTheme!;
-      themeProvider.applyTheme(
-        theme.copyWith(
-          colors: theme.colors.copyWith(primary: color, onPrimary: onPrimary),
+      saveSetting(
+        context,
+        themeProvider.updateColors(
+          isDark,
+          (colors) => colors.copyWith(primary: color, onPrimary: onPrimary),
         ),
+        label: '主题',
       );
       Navigator.pop(dialogContext);
     }
@@ -1710,10 +1654,10 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
           ),
           CupertinoDialogAction(
             isDestructiveAction: true,
-            onPressed: () {
-              themeProvider.resetToDefault();
+            onPressed: () async {
               Navigator.pop(context);
-              _showToast('已重置为默认主题');
+              final saved = await themeProvider.resetToDefault();
+              _showToast(saved ? '已重置为默认主题' : '重置失败，请重试');
             },
             child: const Text('重置'),
           ),
@@ -1762,12 +1706,13 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
       final updatedTheme = themeProvider.currentTheme!.copyWith(
         effects: updatedEffects,
       );
-      await themeProvider.applyTheme(updatedTheme);
-      await _syncReaderWallpaperFromTheme(updatedTheme);
-
-      if (context.mounted) {
-        _showToast('背景图片已设置');
+      final saved = await themeProvider.applyTheme(updatedTheme);
+      if (!saved) {
+        await File(savedPath).delete();
+        _showToast('背景图片未保存，请重试');
+        return;
       }
+      _showToast('背景图片已设置');
     } catch (e) {
       if (context.mounted) {
         _showToast('设置背景图片失败: $e');
@@ -1787,7 +1732,11 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
       builder: (context) => CupertinoAlertDialog(
         content: ClipRRect(
           borderRadius: BorderRadius.circular(8),
-          child: Image.file(File(backgroundPath), fit: BoxFit.contain),
+          child: Image.file(
+            File(backgroundPath),
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) => const Text('找不到这张图片，可移除后重新选择。'),
+          ),
         ),
         actions: [
           CupertinoDialogAction(
@@ -1798,23 +1747,32 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
             isDestructiveAction: true,
             onPressed: () async {
               try {
-                final file = File(backgroundPath);
-                if (await file.exists()) {
-                  await file.delete();
-                }
-
                 final updatedEffects = themeProvider.currentTheme!.effects
                     .copyWith(backgroundImage: null, backgroundBlur: 0.0);
                 final updatedTheme = themeProvider.currentTheme!.copyWith(
                   effects: updatedEffects,
                 );
-                await themeProvider.applyTheme(updatedTheme);
-                await _syncReaderWallpaperFromTheme(updatedTheme);
-
-                if (context.mounted) {
-                  Navigator.pop(context);
-                  _showToast('背景图片已删除');
+                final saved = await themeProvider.applyTheme(updatedTheme);
+                if (context.mounted) Navigator.pop(context);
+                if (!saved) {
+                  _showToast('背景图片未移除，请重试');
+                  return;
                 }
+                // Imported themes can refer to files outside the managed folder.
+                final directory = await getApplicationDocumentsDirectory();
+                final file = File(backgroundPath);
+                final shared = themeProvider.customThemes.any(
+                  (theme) => theme.effects.backgroundImage == backgroundPath,
+                );
+                if (!shared &&
+                    file.parent.path == '${directory.path}/backgrounds' &&
+                    RegExp(
+                      r'^background_[0-9]+\.jpg$',
+                    ).hasMatch(file.uri.pathSegments.last) &&
+                    await file.exists()) {
+                  await file.delete();
+                }
+                _showToast('背景图片已移除');
               } catch (e) {
                 if (context.mounted) {
                   _showToast('删除失败: $e');
@@ -1824,20 +1782,6 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
             child: const Text('删除'),
           ),
         ],
-      ),
-    );
-  }
-
-  Future<void> _syncReaderWallpaperFromTheme(CustomTheme theme) async {
-    final prefs = await SharedPreferences.getInstance();
-    final manager = ReadConfigManager(sharedPreferences: prefs);
-    final config = await manager.loadReadConfig();
-    final effects = theme.effects;
-    await manager.saveReadConfig(
-      config.copyWith(
-        backgroundImage: effects.backgroundImage,
-        backgroundImageBlur: effects.backgroundBlur,
-        backgroundImageOpacity: effects.backgroundOpacity,
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'package:json_annotation/json_annotation.dart';
 import 'package:legado_ios/models/read_config.dart';
+import 'package:legado_ios/models/book_type.dart';
 import 'dart:convert';
 
 part 'book.g.dart';
@@ -252,7 +253,23 @@ class Book {
     return 'Book(name: $name, author: $author, bookUrl: $bookUrl)';
   }
 
-  // 便利方法和计算属性
+  /// 远程书籍也可能使用以 / 开头的相对链接。
+  bool get isLocalBook {
+    final url = bookUrl.toLowerCase().trim();
+    if (url.startsWith('http://') || url.startsWith('https://')) return false;
+    return origin == BookType.localTag ||
+        url.startsWith('file://') ||
+        url.endsWith('.txt') ||
+        url.endsWith('.epub') ||
+        url.endsWith('.pdf');
+  }
+
+  bool get canCacheChapters =>
+      !isLocalBook &&
+      origin.trim().isNotEmpty &&
+      origin != BookType.localTag &&
+      BookType.isText(type);
+
   // 最后一章索引
   int get lastChapterIndex => totalChapterNum - 1;
 

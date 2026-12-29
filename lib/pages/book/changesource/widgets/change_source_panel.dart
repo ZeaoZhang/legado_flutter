@@ -12,6 +12,7 @@ import 'package:legado_ios/models/search_book_result.dart';
 import 'package:legado_ios/pages/book/changesource/widgets/chapter_alignment_dialog.dart';
 import 'package:legado_ios/pages/book/changesource/widgets/source_comparison_card.dart';
 import 'package:legado_ios/providers/change_source_provider.dart';
+import 'package:legado_ios/providers/reader_provider.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
 import 'package:legado_ios/ui/theme/reader_chrome_palette.dart';
 import 'package:legado_ios/utils/book_reading_label.dart';
@@ -25,11 +26,40 @@ class ChangeSourcePanel extends StatefulWidget {
     this.hideCurrentSourceResult = false,
     this.autofocusSearch = false,
     this.onSourceChanged,
+    this.onSourceChangeStarted,
     this.onPrepareReader,
     this.beforeSourceChange,
     this.reverseToc,
     this.onSourceChangeAborted,
   });
+
+  /// All reader entry points must publish the same body that passed layout
+  /// before the transaction, even when writing it to the cache failed.
+  ChangeSourcePanel.forReader({
+    Key? key,
+    required Book book,
+    required ReadBookProvider reader,
+    required Future<void> Function(Book) onSourceChanged,
+    ValueChanged<Future<Book?>>? onSourceChangeStarted,
+    bool compact = false,
+  }) : this(
+         key: key,
+         book: book,
+         compact: compact,
+         hideCurrentSourceResult: true,
+         reverseToc: reader.readConfig.reverseToc,
+         beforeSourceChange: () async {
+           await reader.beforeSourceChange();
+           return reader.currentBook;
+         },
+         onSourceChangeStarted: onSourceChangeStarted,
+         onPrepareReader: reader.prepareSource,
+         onSourceChangeAborted: reader.cancelSourceChange,
+         onSourceChanged: (replacement) async {
+           await reader.activatePreparedSource(replacement);
+           await onSourceChanged(replacement);
+         },
+       );
 
   final Book book;
   final bool compact;
@@ -38,6 +68,9 @@ class ChangeSourcePanel extends StatefulWidget {
 
   /// Publishes the new book after its book and TOC transaction commits.
   final Future<void> Function(Book newBook)? onSourceChanged;
+
+  /// Lets route callers await a commit even after the page has been popped.
+  final ValueChanged<Future<Book?>>? onSourceChangeStarted;
 
   /// Prepares the reader with the target TOC in reading order and raw body.
   final Future<void> Function(Book, List<BookChapter>, String)? onPrepareReader;
@@ -140,7 +173,6 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
   }
 
   Future<void> _confirmChangeSource(
-    BuildContext context,
     ChangeSourceProvider provider,
     SearchBookResult result,
   ) async {
@@ -155,7 +187,10 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
     final beforeSourceChange = widget.beforeSourceChange;
     final onAborted = widget.onSourceChangeAborted;
     final openBook = widget.onSourceChanged;
-    var migrated = false;
+    final onStarted = widget.onSourceChangeStarted;
+    final completion = onStarted == null ? null : Completer<Book?>();
+    if (completion != null) onStarted!(completion.future);
+    Book? committedBook;
     var snapshotStarted = false;
     try {
       final current = provider.currentBook ?? widget.book;
@@ -164,26 +199,25 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
       final readerBook = beforeSourceChange == null
           ? null
           : await beforeSourceChange();
-      if (!mounted || !context.mounted) return;
+      if (!mounted) return;
       if (beforeSourceChange != null && readerBook == null) {
         throw StateError('无法读取当前阅读位置');
       }
       var newBook = await _changeSourceWithProgress(
-        context,
         provider,
         result,
         readerBook,
       );
-      migrated = newBook != null;
+      committedBook = newBook;
 
-      if (newBook == null && (!mounted || !context.mounted)) return;
+      if (newBook == null && !mounted) return;
 
       final loginException = provider.needsLoginException;
       if (newBook == null && loginException != null) {
         final source = await context
             .read<BookSourceRepository>()
             .getBookSourceByUrl(result.origin);
-        if (!mounted || !context.mounted) return;
+        if (!mounted) return;
 
         final loginSucceeded = await SourceLoginFlowHelper.handleNeedsLogin(
           context: context,
@@ -192,7 +226,7 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
         );
         provider.clearNeedsLoginException();
 
-        if (!mounted || !context.mounted || !loginSucceeded) {
+        if (!mounted || !loginSucceeded) {
           if (mounted) {
             setState(() {
               _lastChangeOutcome = 'login-cancelled: ${result.originName}';
@@ -203,14 +237,9 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
 
         // Only ask for login after the user has selected this result. Search
         // and background TOC checks remain non-interactive.
-        newBook = await _changeSourceWithProgress(
-          context,
-          provider,
-          result,
-          readerBook,
-        );
-        migrated = newBook != null;
-        if (newBook == null && (!mounted || !context.mounted)) return;
+        newBook = await _changeSourceWithProgress(provider, result, readerBook);
+        committedBook = newBook;
+        if (newBook == null && !mounted) return;
       }
 
       if (newBook == null) {
@@ -235,24 +264,26 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
 
       if (openBook != null || !mounted || _isE2eMode) return;
 
-      if (context.mounted) {
-        Navigator.of(context).pop(changedBook);
-      }
+      Navigator.of(context).pop(changedBook);
     } catch (e) {
       if (mounted) {
         setState(() {
           _lastChangeOutcome = 'exception: $e';
         });
-      }
-      if (context.mounted) {
         _showChangeError(context, '切换失败：$e');
       }
     } finally {
-      if (snapshotStarted && !migrated && onAborted != null) await onAborted();
-      _changePending = false;
+      try {
+        if (snapshotStarted && committedBook == null && onAborted != null) {
+          await onAborted();
+        }
+      } finally {
+        completion?.complete(committedBook);
+        _changePending = false;
+      }
       if (mounted &&
           !snapshotStarted &&
-          !migrated &&
+          committedBook == null &&
           _lastChangeOutcome == 'pending') {
         setState(() => _lastChangeOutcome = 'cancelled');
       }
@@ -291,7 +322,6 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
   }
 
   Future<Book?> _changeSourceWithProgress(
-    BuildContext context,
     ChangeSourceProvider provider,
     SearchBookResult result,
     Book? readerBook,
@@ -340,28 +370,34 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
       },
     );
 
-    navigator.push(progressRoute);
+    final dismissed = navigator.push(progressRoute);
     try {
-      // The detail page has no live reader; use the same persisted ordering
-      // that openBook will apply when the reader is next opened.
+      // Without a live reader, use the ordering that openBook will apply.
       var reversed = widget.reverseToc;
       if (reversed == null) {
         final config = ReadConfigManager(
           sharedPreferences: await SharedPreferences.getInstance(),
         );
-        reversed = (await config.loadReadConfig()).reverseToc;
+        reversed = config.loadReadConfig().reverseToc;
       }
-      if (!mounted || !context.mounted || !progressRoute.isActive) return null;
-      return await provider.changeSource(
+      bool active() => mounted && progressRoute.isActive;
+      if (!active()) return null;
+      final prepare = widget.onPrepareReader;
+      var finishing = false;
+      final change = provider.changeSource(
         result,
         readerBook: readerBook,
         reverseToc: reversed,
-        onPrepareReader: widget.onPrepareReader,
-        canCommit: () => mounted && progressRoute.isActive,
+        onPrepareReader: prepare == null
+            ? null
+            : (book, chapters, body) {
+                finishing = true;
+                return prepare(book, chapters, body);
+              },
+        onCommitStarted: () => finishing = true,
+        canCommit: active,
         reviewAlignment: (alignment) async {
-          if (!mounted || !context.mounted || !progressRoute.isActive) {
-            return null;
-          }
+          if (!active()) return null;
           progress.value = (isReviewing: true, confirmed: false);
           int? choice;
           try {
@@ -377,10 +413,18 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
             );
             return choice;
           } finally {
-            progress.value = (isReviewing: false, confirmed: choice != null);
+            if (active()) {
+              progress.value = (isReviewing: false, confirmed: choice != null);
+            }
           }
         },
       );
+      // Back during a slow request cancels immediately. Once preparation
+      // starts, wait for the transaction's actual outcome.
+      return await Future.any<Book?>([
+        change,
+        dismissed.then<Book?>((_) => finishing ? change : null),
+      ]);
     } finally {
       if (progressRoute.isActive) {
         navigator.removeRoute(progressRoute);
@@ -605,7 +649,6 @@ class _ChangeSourcePanelState extends State<ChangeSourcePanel> {
                                       onChangeTap: isCurrent
                                           ? null
                                           : () => _confirmChangeSource(
-                                              context,
                                               provider,
                                               result,
                                             ),

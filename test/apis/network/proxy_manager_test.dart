@@ -97,8 +97,11 @@ void main() {
       manager.markProxyFailure('bad', 'timeout');
       manager.markProxyFailure('bad', 'timeout');
 
-      final selections = List.generate(4, (_) => manager.getNextProxy()?.id);
-      expect(selections, everyElement(equals('good')));
+      final attempted = <String>{};
+      final selected = manager.getNextProxy(attempted: attempted);
+      expect(selected?.id, 'good');
+      manager.releaseProxyAttempt(selected!, attempted);
+      expect(manager.getNextProxy(attempted: attempted), isNull);
 
       manager.markProxySuccess('bad', responseTime: 10);
       expect(manager.getAllHealthStatus()['bad']!.isHealthy, isTrue);

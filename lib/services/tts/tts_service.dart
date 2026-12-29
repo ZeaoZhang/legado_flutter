@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:legado_ios/models/http_tts.dart';
+import 'package:legado_ios/services/tts/http_speech_session.dart';
 import 'package:legado_ios/utils/logger.dart';
 
 enum TTSState { stopped, playing, paused, continued }
@@ -56,6 +57,8 @@ class TTSService {
   bool _keepAwake = false;
   FlutterTts? _flutterTts;
   AudioPlayer? _audioPlayer;
+  HttpSpeechSession? _speechSession;
+  Completer<bool>? _httpPlayback;
   AudioSession? _audioSession;
   StreamSubscription<void>? _noisy;
   StreamSubscription<AudioInterruptionEvent>? _interruption;
@@ -327,6 +330,66 @@ class TTSService {
     return utterance.result.future;
   }
 
+  Future<void> _playHttpParagraph(
+    AudioPlayer player,
+    AudioSource source,
+    int generation,
+  ) async {
+    if (!_owns(generation)) return;
+    final playback = _httpPlayback = Completer<bool>();
+    var started = false;
+
+    void fail(Object error, StackTrace stackTrace) {
+      if (_owns(generation) && !playback.isCompleted) {
+        playback.completeError(error, stackTrace);
+      }
+    }
+
+    final errors = player.errorStream.listen((error) {
+      fail(error, StackTrace.current);
+    });
+    final states = player.playerStateStream.listen((state) {
+      if (started &&
+          state.playing &&
+          state.processingState == ProcessingState.completed &&
+          player.processingState == ProcessingState.completed &&
+          _owns(generation) &&
+          !playback.isCompleted) {
+        playback.complete(true);
+      }
+    });
+    unawaited(() async {
+      try {
+        await player.setAudioSource(source);
+        if (!_owns(generation) || playback.isCompleted) return;
+        await player.setVolume(_volume);
+        if (!_owns(generation) || playback.isCompleted) return;
+        await player.setSpeed(_speechRate);
+        if (!_owns(generation) || playback.isCompleted) return;
+        started = true;
+        // The native play future can resolve before completion or stay pending
+        // after a decoder error. Only the state stream advances the queue.
+        await player.play();
+      } catch (error, stackTrace) {
+        fail(error, stackTrace);
+      }
+    }());
+    try {
+      if (await playback.future && _owns(generation)) {
+        // just_audio leaves `playing` true at the end of a source. Reset it
+        // before loading another source and release decoders after the last.
+        if (_currentParagraph + 1 == _contentList.length) {
+          await player.stop();
+        } else {
+          await player.pause();
+        }
+      }
+    } finally {
+      if (identical(_httpPlayback, playback)) _httpPlayback = null;
+      await Future.wait([errors.cancel(), states.cancel()]);
+    }
+  }
+
   Future<void> _readQueue(int generation) async {
     try {
       while (_owns(generation) && _currentParagraph < _contentList.length) {
@@ -364,26 +427,21 @@ class TTSService {
             handleInterruptions: false,
             handleAudioSessionActivation: false,
           );
-          final encoded = Uri.encodeComponent(text);
-          final url = _currentHttpTts!.url
-              .replaceAll('{{content}}', encoded)
-              .replaceAll('{text}', encoded);
-          await player.setUrl(url);
+          final session = _speechSession ??= HttpSpeechSession(
+            _currentHttpTts!,
+          );
+          await session.playParagraph(
+            _contentList,
+            paragraph,
+            (source) => _playHttpParagraph(player, source, generation),
+          );
           if (!_owns(generation)) return;
-          await player.setVolume(_volume);
-          await player.setSpeed(_speechRate);
-          await player.setPitch(_pitch);
-          if (!_owns(generation)) return;
-          await player.play();
-          if (!_owns(generation)) return;
-          if (player.processingState != ProcessingState.completed) {
-            await pause();
-            return;
-          }
         }
         _currentParagraph++;
       }
       if (!_owns(generation)) return;
+      _speechSession?.close();
+      _speechSession = null;
       final completed = _delegates.toList();
       if (_engine == TTSEngine.system) {
         _flutterTts?.setProgressHandler(_ignoreProgress);
@@ -418,6 +476,11 @@ class TTSService {
   Future<void> _cancel(TTSState state) {
     final wasActive = isPlaying || _starting;
     _generation++;
+    if (_httpPlayback case final playback? when !playback.isCompleted) {
+      playback.complete(false);
+    }
+    _speechSession?.close();
+    _speechSession = null;
     final utterance = _currentAppleUtterance;
     utterance?.cancelQueue();
     _currentAppleUtterance = null;

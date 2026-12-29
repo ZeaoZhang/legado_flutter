@@ -1,3 +1,4 @@
+import 'package:legado_ios/ui/components/app_status_panel.dart';
 import 'package:legado_ios/pages/login/login_button_widget.dart';
 import 'package:legado_ios/services/login/source_credential_store.dart';
 import 'dart:async';
@@ -311,24 +312,10 @@ class _ExploreSourcePageState extends State<ExploreSourcePage>
 
   /// 构建空视图
   Widget _buildEmptyView() {
-    final theme = Theme.of(context);
-
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.error_outline, size: 64, color: theme.colorScheme.error),
-          const SizedBox(height: 16),
-          Text('暂无分类', style: theme.textTheme.titleMedium),
-          const SizedBox(height: 8),
-          Text(
-            '该书源暂未提供可浏览的分类',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
+    return const AppStatusPanel(
+      icon: Icons.explore_outlined,
+      title: '暂无分类',
+      message: '该书源暂未提供可浏览的分类',
     );
   }
 

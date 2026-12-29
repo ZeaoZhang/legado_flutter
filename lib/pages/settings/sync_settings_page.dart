@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
+import 'package:legado_ios/pages/settings/widgets/setting_save_feedback.dart';
+import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import 'package:legado_ios/models/sync/sync_method.dart';
@@ -11,6 +12,7 @@ import 'package:legado_ios/pages/settings/sync_log_page.dart';
 import 'package:legado_ios/pages/settings/webdav_config_page.dart';
 import 'package:legado_ios/pages/sync/webdav_sync_page.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_section.dart';
+import 'package:legado_ios/pages/settings/widgets/setting_switch.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_dropdown.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_action_tile.dart';
 import 'package:legado_ios/widgets/common/app_color_tokens.dart';
@@ -25,30 +27,19 @@ class SyncSettingsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final backgroundColor = Theme.of(context).scaffoldBackgroundColor;
     final tokens = AppColorTokens.of(context);
+    Future<void> save(Future<bool> result) =>
+        saveSetting(context, result, label: '同步设置');
 
     return Scaffold(
       backgroundColor: backgroundColor,
       body: CustomScrollView(
         slivers: [
-          // iOS 风格导航栏
-          CupertinoSliverNavigationBar(
-            largeTitle: const Text('云同步设置'),
-            backgroundColor: backgroundColor,
-            border: null,
-            leading: CupertinoButton(
-              padding: EdgeInsets.zero,
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                }
-              },
-              child: const Icon(CupertinoIcons.back, semanticLabel: '返回'),
-            ),
-          ),
+          settingsNavigationBar(context, 'WebDAV 设置'),
           // 内容
-          SliverToBoxAdapter(
+          SettingsContentSliver(
             child: Consumer<SyncProvider>(
               builder: (context, provider, child) {
+                final enabled = provider.syncMethod == SyncMethod.webdav;
                 final lastSuccess = provider.lastSuccessfulSyncTime?.toLocal();
                 final localizations = MaterialLocalizations.of(context);
                 final lastSuccessLabel = lastSuccess == null
@@ -58,38 +49,22 @@ class SyncSettingsPage extends StatelessWidget {
                 return Column(
                   children: [
                     const SizedBox(height: 16),
-                    // 同步方式设置
                     SettingSection(
-                      title: '同步方式',
+                      title: '同步配置',
+                      subtitle: '同步阅读进度、书签、批注和阅读配置，不包含书架、书源和本地书籍文件。',
                       children: [
-                        SettingDropdown<SyncMethod>(
-                          title: '同步方式',
-                          subtitle: _getSyncMethodDescription(
-                            provider.syncMethod,
-                          ),
+                        SettingSwitch(
+                          title: '启用 WebDAV 同步',
                           leading: const SettingRowIcon(CupertinoIcons.cloud),
-                          value: provider.syncMethod,
-                          items: SyncMethod.values.map((method) {
-                            return DropdownMenuItem(
-                              value: method,
-                              child: Text(_getSyncMethodName(method)),
-                            );
-                          }).toList(),
-                          onChanged: (value) {
-                            if (value != null) {
-                              provider.setSyncMethod(value);
-                            }
-                          },
+                          value: enabled,
+                          enabled: !provider.syncBusy,
+                          onChanged: (value) => save(
+                            provider.setSyncMethod(
+                              value ? SyncMethod.webdav : SyncMethod.none,
+                            ),
+                          ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
-
-                    // WebDAV 设置（仅在选择 WebDAV 时显示）
-                    if (provider.syncMethod == SyncMethod.webdav)
-                      SettingSection(
-                        title: 'WEBDAV 设置',
-                        children: [
+                        if (enabled) ...[
                           SettingActionTile(
                             title: 'WebDAV 服务器',
                             subtitle:
@@ -117,36 +92,67 @@ class SyncSettingsPage extends StatelessWidget {
                               ),
                             ),
                           ),
-                          SwitchListTile.adaptive(
-                            title: const Text('前台自动同步'),
+                        ],
+                      ],
+                    ),
+                    if (enabled) ...[
+                      const SizedBox(height: 16),
+                      SettingSection(
+                        title: '同步规则',
+                        children: [
+                          SettingSwitch(
+                            title: '前台自动同步',
+                            leading: const SettingRowIcon(
+                              CupertinoIcons.arrow_2_circlepath,
+                            ),
                             value: provider.autoSyncEnabled,
-                            onChanged: provider.setAutoSyncEnabled,
+                            onChanged: (value) =>
+                                save(provider.setAutoSyncEnabled(value)),
                           ),
-                          SwitchListTile.adaptive(
-                            title: const Text('仅在 Wi‑Fi 下自动同步'),
-                            value: provider.syncOnlyOnWifi,
-                            onChanged: provider.setSyncOnlyOnWifi,
-                          ),
-                          SettingDropdown<int>(
-                            title: '自动同步间隔',
-                            value: provider.autoSyncInterval,
-                            items:
-                                {5, 15, 30, 60, 120, provider.autoSyncInterval}
-                                    .map(
-                                      (value) => DropdownMenuItem(
-                                        value: value,
-                                        child: Text('$value 分钟'),
-                                      ),
-                                    )
-                                    .toList(),
-                            onChanged: (value) {
-                              if (value != null) {
-                                provider.setAutoSyncInterval(value);
-                              }
-                            },
-                          ),
+                          if (provider.autoSyncEnabled) ...[
+                            SettingSwitch(
+                              title: '仅在 Wi-Fi 下自动同步',
+                              leading: const SettingRowIcon(
+                                CupertinoIcons.wifi,
+                              ),
+                              value: provider.syncOnlyOnWifi,
+                              onChanged: (value) =>
+                                  save(provider.setSyncOnlyOnWifi(value)),
+                            ),
+                            SettingDropdown<int>(
+                              title: '自动同步间隔',
+                              leading: const SettingRowIcon(
+                                CupertinoIcons.timer,
+                              ),
+                              value: provider.autoSyncInterval,
+                              items:
+                                  {
+                                        5,
+                                        15,
+                                        30,
+                                        60,
+                                        120,
+                                        provider.autoSyncInterval,
+                                      }
+                                      .map(
+                                        (value) => DropdownMenuItem(
+                                          value: value,
+                                          child: Text('$value 分钟'),
+                                        ),
+                                      )
+                                      .toList(),
+                              onChanged: (value) {
+                                if (value != null) {
+                                  save(provider.setAutoSyncInterval(value));
+                                }
+                              },
+                            ),
+                          ],
                           SettingDropdown<ConflictResolution>(
                             title: '冲突处理策略',
+                            leading: const SettingRowIcon(
+                              CupertinoIcons.arrow_swap,
+                            ),
                             value: provider.defaultConflictResolution,
                             items:
                                 {
@@ -164,18 +170,20 @@ class SyncSettingsPage extends StatelessWidget {
                                     .toList(),
                             onChanged: (value) {
                               if (value != null) {
-                                provider.setDefaultConflictResolution(value);
+                                save(
+                                  provider.setDefaultConflictResolution(value),
+                                );
                               }
                             },
                           ),
                         ],
                       ),
-                    if (provider.syncMethod == SyncMethod.webdav)
-                      const SizedBox(height: 24),
+                    ],
+                    const SizedBox(height: 16),
 
                     // 同步操作
                     SettingSection(
-                      title: '同步操作',
+                      title: '同步记录与操作',
                       children: [
                         // 同步状态显示
                         if (provider.syncBusy)
@@ -185,17 +193,11 @@ class SyncSettingsPage extends StatelessWidget {
                               height: 30,
                               child: CupertinoActivityIndicator(),
                             ),
-                            title: provider.isSyncing ? '同步中...' : '正在结束同步…',
+                            title: provider.isSyncing ? '同步中…' : '正在结束同步…',
                             subtitle: provider.syncMessage,
                             showChevron: false,
                           )
-                        else if (provider.syncMethod == SyncMethod.none)
-                          const IOSListTile(
-                            title: '同步未启用',
-                            subtitle: '请选择同步方式',
-                            showChevron: false,
-                          )
-                        else
+                        else if (enabled)
                           SettingActionTile(
                             title: provider.hasError ? '重试同步' : '立即同步',
                             subtitle: provider.hasError
@@ -204,6 +206,7 @@ class SyncSettingsPage extends StatelessWidget {
                             leading: const SettingRowIcon(
                               CupertinoIcons.arrow_2_circlepath,
                             ),
+                            showChevron: false,
                             onTap: provider.hasError
                                 ? provider.retryFailedSync
                                 : provider.syncNow,
@@ -211,17 +214,25 @@ class SyncSettingsPage extends StatelessWidget {
                         if (provider.isSyncing)
                           SettingActionTile(
                             title: '取消同步',
+                            leading: const SettingRowIcon(
+                              CupertinoIcons.xmark_circle,
+                            ),
+                            showChevron: false,
                             onTap: provider.cancelSync,
                           ),
                         if (lastSuccessLabel != null)
                           IOSListTile(
                             title: '上次成功同步',
+                            leading: const SettingRowIcon(CupertinoIcons.clock),
                             subtitle: lastSuccessLabel,
                             showChevron: false,
                           ),
                         for (final entry in provider.stageResults.entries)
                           IOSListTile(
                             title: entry.key,
+                            leading: const SettingRowIcon(
+                              CupertinoIcons.doc_text,
+                            ),
                             subtitle: switch (entry.value) {
                               final result
                                   when !result.success &&
@@ -254,14 +265,6 @@ class SyncSettingsPage extends StatelessWidget {
                               child: Text(error),
                             ),
                           ),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
-
-                    // 同步日志
-                    SettingSection(
-                      title: '同步日志',
-                      children: [
                         SettingActionTile(
                           title: '同步日志',
                           subtitle: '查看最近的同步活动',
@@ -278,24 +281,6 @@ class SyncSettingsPage extends StatelessWidget {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 24),
-
-                    // 同步说明
-                    SettingSection(
-                      title: '说明',
-                      children: [
-                        IOSListTile(
-                          leading: const SettingRowIcon(
-                            CupertinoIcons.info_circle,
-                          ),
-                          title: '关于云同步',
-                          subtitle:
-                              '通过 WebDAV 同步阅读进度、书签、批注和阅读配置。'
-                              '不包含书架、书源和本地书籍文件。',
-                          showChevron: false,
-                        ),
-                      ],
-                    ),
                     const SizedBox(height: 32),
                   ],
                 );
@@ -305,23 +290,5 @@ class SyncSettingsPage extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  String _getSyncMethodName(SyncMethod method) {
-    switch (method) {
-      case SyncMethod.none:
-        return '关闭';
-      case SyncMethod.webdav:
-        return 'WebDAV';
-    }
-  }
-
-  String _getSyncMethodDescription(SyncMethod method) {
-    switch (method) {
-      case SyncMethod.none:
-        return '未启用云同步';
-      case SyncMethod.webdav:
-        return '使用 WebDAV 协议同步';
-    }
   }
 }

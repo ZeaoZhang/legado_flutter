@@ -70,7 +70,7 @@ class AppProvider extends ChangeNotifier {
     try {
       _isInitialized = false;
       _setAppState(AppState.initializing);
-      _setLoading(true, 'Initializing application...');
+      _setLoading(true, '正在加载书库…');
 
       // Load persisted state
       await _loadPersistedState();
@@ -94,7 +94,7 @@ class AppProvider extends ChangeNotifier {
         e,
         stackTrace,
       );
-      _setError('Failed to initialize: $e');
+      _setError(e.toString());
       _setAppState(AppState.error);
     } finally {
       _setLoading(false);
@@ -316,7 +316,7 @@ class AppProvider extends ChangeNotifier {
   /// Reset all app state to defaults
   Future<void> resetToDefaults() async {
     try {
-      _setLoading(true, 'Resetting to defaults...');
+      _setLoading(true, '正在恢复默认设置…');
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_keyThemeMode);

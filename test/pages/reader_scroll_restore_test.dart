@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 // Use the plugin's platform interface to avoid native battery calls in this test.
 // ignore: depend_on_referenced_packages
 import 'package:battery_plus_platform_interface/battery_plus_platform_interface.dart';
+import 'package:flutter/cupertino.dart' show CupertinoPageRoute;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/read_config.dart';
@@ -16,6 +19,7 @@ import 'package:legado_ios/repositories/bookmark_repository.dart';
 import 'package:legado_ios/repositories/reading_stats_repository.dart';
 import 'package:legado_ios/services/book_source_service.dart';
 import 'package:legado_ios/services/cache/preload_service.dart';
+import 'package:legado_ios/services/font_loader_service.dart';
 import 'package:legado_ios/services/purchase/reading_presets.dart';
 import 'package:legado_ios/services/reading/book_reading_service.dart';
 import 'package:legado_ios/services/database/database_service.dart';
@@ -103,11 +107,16 @@ void main() {
     return result;
   }
 
-  Future<void> mountReader(WidgetTester tester) async {
+  Future<void> mountReader(
+    WidgetTester tester, {
+    bool cupertinoRoute = false,
+  }) async {
     final sources = BookSourceRepository(databaseService: databaseService);
+    final preferences = await SharedPreferences.getInstance();
     await tester.pumpWidget(
       MultiProvider(
         providers: [
+          Provider<SharedPreferences>.value(value: preferences),
           Provider<BookSourceRepository>.value(value: sources),
           Provider<BookSourceService>(
             create: (_) => BookSourceService(sources),
@@ -120,40 +129,484 @@ void main() {
                 ReadingStatsRepository(databaseService: databaseService),
           ),
           Provider<PreloadService>(create: (_) => _UnusedPreloader()),
+          Provider<FontLoaderService>(create: (_) => FontLoaderService()),
         ],
-        child: MaterialApp(home: ReaderPage(book: book)),
+        child: MaterialApp(
+          home: cupertinoRoute
+              ? const Scaffold(body: Text('书架'))
+              : ReaderPage(book: book),
+        ),
       ),
     );
+    if (cupertinoRoute) {
+      Navigator.of(
+        tester.element(find.text('书架')),
+      ).push(CupertinoPageRoute<void>(builder: (_) => ReaderPage(book: book)));
+    }
   }
+
+  Future<ReadBookProvider> waitForReader(WidgetTester tester) async {
+    final viewport = find.byType(ListView);
+    for (var i = 0; i < 200 && viewport.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    return tester.element(viewport).read<ReadBookProvider>();
+  }
+
+  Future<ReadBookProvider> openScrollReader(
+    WidgetTester tester, {
+    bool cupertinoRoute = false,
+  }) async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool('reader.guide.scroll', true);
+    await mountReader(tester, cupertinoRoute: cupertinoRoute);
+    return waitForReader(tester);
+  }
+
+  Future<void> closeReader(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settleReader(tester, BookReadingService.waitForProgressWrites());
+    await tester.pump();
+  }
+
+  Future<void> waitForStyle(WidgetTester tester, Brightness brightness) async {
+    for (
+      var i = 0;
+      i < 100 &&
+          SystemChrome.latestStyle?.statusBarIconBrightness != brightness;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    expect(SystemChrome.latestStyle?.statusBarIconBrightness, brightness);
+  }
+
+  testWidgets('打开夜间阅读页时首帧直接使用保存的纸色', (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    final night = ReadConfig.darkConfig.copyWith(
+      pageAnim: PageFlipAnimation.scroll.index,
+    );
+    await prefs.setString('read_config', jsonEncode(night.toJson()));
+    await prefs.setBool('reader.guide.scroll', true);
+    await mountReader(tester);
+    try {
+      Color? background() =>
+          tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor;
+      expect(background(), night.backgroundColor);
+      await waitForReader(tester);
+      expect(background(), night.backgroundColor);
+    } finally {
+      await closeReader(tester);
+      RuleJsExecutor.instance.dispose();
+    }
+  });
+
+  testWidgets(
+    '开书不改亮度，手调后退出并快速重进恢复实际亮度而非插件旧值',
+    (tester) async {
+      const channel = MethodChannel('github.com/aaassseee/screen_brightness');
+      // iOS 的 reset 会写回插件缓存的亮度，它可能与当前实际亮度不同。
+      var screen = 0.24;
+      var cached = 0.78;
+      var custom = false;
+      var animate = true;
+      final changes = <double>[];
+      final allowReset = Completer<void>();
+      void display(double value) {
+        changes.add(value);
+        if (animate) {
+          Future<void>.delayed(
+            const Duration(seconds: 1),
+            () => screen = value,
+          );
+        } else {
+          screen = value;
+        }
+      }
+
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        call,
+      ) async {
+        switch (call.method) {
+          case 'getApplicationScreenBrightness':
+            return screen;
+          case 'hasApplicationScreenBrightnessChanged':
+            return custom;
+          case 'isAnimate':
+            return animate;
+          case 'setAnimate':
+            animate = call.arguments['isAnimate'] as bool;
+          case 'getSystemScreenBrightness':
+            return cached;
+          case 'setSystemScreenBrightness':
+            cached = call.arguments['brightness'] as double;
+            if (!custom) display(cached);
+          case 'resetApplicationScreenBrightness':
+            await allowReset.future;
+            custom = false;
+            display(cached);
+          case 'setApplicationScreenBrightness':
+            custom = true;
+            display(call.arguments['brightness'] as double);
+        }
+        return null;
+      });
+      try {
+        await openScrollReader(tester);
+        expect(screen, 0.24);
+        await closeReader(tester);
+        final reader = await openScrollReader(tester);
+        expect(screen, 0.24);
+        await reader.loadReaderBrightness();
+        expect(reader.readerBrightness, 0.24);
+        expect(screen, 0.24);
+        expect(changes, isEmpty);
+        await reader.updateReaderBrightness(0.36);
+        expect(screen, 0.36);
+        await reader.updateReaderBrightness(0.47);
+        await closeReader(tester);
+        final reopened = await openScrollReader(tester);
+        final loading = reopened.loadReaderBrightness();
+        await tester.pump();
+        allowReset.complete();
+        await loading;
+        expect(reopened.readerBrightness, 0.24);
+        expect(reopened.hasReaderBrightness, isFalse);
+        expect(changes, [0.36, 0.47, 0.24]);
+        await tester.pump(const Duration(seconds: 1));
+        expect(screen, 0.24);
+        expect(animate, isTrue);
+        await closeReader(tester);
+      } finally {
+        if (!allowReset.isCompleted) allowReset.complete();
+        RuleJsExecutor.instance.dispose();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets('状态栏图标跟随阅读纸色，不受应用主题限制', (tester) async {
+    final reader = await openScrollReader(tester);
+    try {
+      expect(
+        SystemChrome.latestStyle?.statusBarIconBrightness,
+        Brightness.dark,
+      );
+      await tester.tapAt(tester.getCenter(find.byType(ListView)));
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const ValueKey('reader-menu-action-day-night'));
+      await tester.tap(toggle);
+      await waitForStyle(tester, Brightness.light);
+      expect(SystemChrome.latestStyle?.statusBarBrightness, Brightness.dark);
+      await tester.tap(toggle);
+      await waitForStyle(tester, Brightness.dark);
+      expect(SystemChrome.latestStyle?.statusBarBrightness, Brightness.light);
+    } finally {
+      await closeReader(tester);
+      RuleJsExecutor.instance.dispose();
+    }
+  });
+
+  testWidgets(
+    'iOS 左缘滑动逐层关闭菜单、搜索和选区，正文保留路由侧滑',
+    (tester) async {
+      final reader = await openScrollReader(tester, cupertinoRoute: true);
+      try {
+        await tester.runAsync(() async => reader.jumpToPage(0));
+        await tester.pumpAndSettle();
+
+        Future<void> tapKey(String key) async {
+          final target = find.byKey(ValueKey(key));
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> back({double distance = 160}) async {
+          await tester.timedDragFrom(
+            const Offset(2, 300),
+            Offset(distance, 0),
+            const Duration(milliseconds: 240),
+          );
+          await tester.pumpAndSettle();
+          expect(reader.currentPageIndex, 0);
+          expect(find.byType(ReaderPage), findsOneWidget);
+        }
+
+        await tester.tapAt(tester.getCenter(find.byType(ListView)));
+        await tester.pumpAndSettle();
+        await tapKey('reader-menu-action-settings');
+        await tapKey('reader-settings-open-spacing');
+        await tapKey('reader-font-picker-button');
+        await back(distance: 30);
+        expect(find.text('下一组'), findsOneWidget);
+        await back();
+        expect(
+          find.byKey(const ValueKey('reader-font-picker-button')),
+          findsOneWidget,
+        );
+        await back();
+        expect(
+          find.byKey(const ValueKey('reader-settings-open-spacing')),
+          findsOneWidget,
+        );
+        await back();
+        expect(reader.showMenu, isTrue);
+
+        await tapKey('reader-menu-action-read-aloud');
+        final play = find.byKey(
+          const ValueKey('reader-read-aloud-play-button'),
+        );
+        expect(play, findsOneWidget);
+        await tapKey('reader-aloud-options');
+        expect(play, findsNothing);
+        expect(find.text('语速'), findsOneWidget);
+        await back();
+        expect(play, findsOneWidget);
+        await back();
+        expect(play, findsNothing);
+        await tapKey('reader-menu-action-more');
+        expect(find.text('更多操作'), findsOneWidget);
+        await tapKey('reader-more-maintenance');
+        expect(find.text('更多操作'), findsNothing);
+        await back();
+        expect(find.text('更多操作'), findsOneWidget);
+        await back();
+        expect(find.text('更多操作'), findsNothing);
+        await back();
+        expect(reader.showMenu, isFalse);
+
+        Future<void> selectText() async {
+          final finder = find.byWidgetPredicate(
+            (widget) => widget is TextPageWidget && widget.page.pageIndex == 0,
+          );
+          final page = tester.widget<TextPageWidget>(finder);
+          final line = page.page.lines.firstWhere(
+            (line) => !line.isTitle && line.text.trim().isNotEmpty,
+          );
+          await tester.longPressAt(
+            tester.getTopLeft(finder) +
+                Offset(
+                  page.horizontalInset + 70,
+                  (line.lineTop + line.lineBottom) / 2,
+                ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('搜索本章'), findsOneWidget);
+        }
+
+        await selectText();
+        await back();
+        expect(find.text('搜索本章'), findsNothing);
+        await selectText();
+        await tester.tap(find.text('搜索本章'));
+        final list = find.byWidgetPredicate(
+          (widget) =>
+              widget is Text &&
+              (widget.data == '更多结果' || widget.data == '结果列表'),
+        );
+        for (var i = 0; i < 100 && list.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(list, findsOneWidget);
+        await tester.ensureVisible(list);
+        await tester.pumpAndSettle();
+        await tester.tap(list);
+        await tester.pumpAndSettle();
+        expect(find.text('搜索结果'), findsOneWidget);
+        await back();
+        expect(find.text('搜索结果'), findsNothing);
+        expect(find.byTooltip('关闭搜索'), findsOneWidget);
+        await back();
+        expect(find.byTooltip('关闭搜索'), findsNothing);
+
+        await tester.dragFrom(const Offset(2, 300), const Offset(590, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('书架'), findsOneWidget);
+        expect(find.byType(ReaderPage), findsNothing);
+      } finally {
+        await closeReader(tester);
+        RuleJsExecutor.instance.dispose();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'iOS 音量边界提供翻页按钮，音频路由基线、菜单和关闭开关不会翻页',
+    (tester) async {
+      MockStreamHandlerEventSink? volume;
+      tester.binding.defaultBinaryMessenger.setMockStreamHandler(
+        const EventChannel('legado/reader_volume'),
+        MockStreamHandler.inline(
+          onListen: (_, sink) {
+            volume = sink;
+            sink.success(0.5);
+          },
+          onCancel: (_) => volume = null,
+        ),
+      );
+      final reader = await openScrollReader(tester);
+      try {
+        final initial = reader.currentPageIndex;
+        expect(reader.readConfig.volumeKeyPage, isTrue);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(volume, isNotNull);
+        volume!.success(0.5);
+        await tester.pumpAndSettle();
+        expect(reader.currentPageIndex, initial);
+        volume!.success(0.4375);
+        await tester.pumpAndSettle();
+        expect(reader.currentPageIndex, initial + 1);
+        volume!.success(0.5);
+        await tester.pumpAndSettle();
+        expect(reader.currentPageIndex, initial);
+
+        volume!.success(0.0);
+        await tester.pumpAndSettle();
+        expect(reader.currentPageIndex, initial + 1);
+        final next = find.text('音量最低 · 下一页');
+        expect(next, findsOneWidget);
+        volume!.success(0.0);
+        await tester.pumpAndSettle();
+        expect(reader.currentPageIndex, initial + 1);
+        await tester.tap(next);
+        await tester.pumpAndSettle();
+        expect(reader.currentPageIndex, initial + 2);
+
+        volume!.success(null);
+        volume!.success(1.0);
+        await tester.pumpAndSettle();
+        expect(reader.currentPageIndex, initial + 2);
+        final previous = find.text('音量最高 · 上一页');
+        expect(previous, findsOneWidget);
+        await tester.tap(previous);
+        await tester.pumpAndSettle();
+        expect(reader.currentPageIndex, initial + 1);
+
+        reader.toggleMenu();
+        await tester.pumpAndSettle();
+        expect(volume, isNull);
+        expect(previous, findsNothing);
+        reader.toggleMenu();
+        await tester.pumpAndSettle();
+        expect(volume, isNotNull);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pumpAndSettle();
+        expect(volume, isNull);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(volume, isNotNull);
+        volume!.success(null);
+        volume!.success(0.0);
+        await tester.pumpAndSettle();
+        expect(next, findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeUp);
+        await tester.pumpAndSettle();
+        expect(reader.currentPageIndex, initial);
+        await settleReader(tester, reader.updateVolumeKeyPage(false));
+        await tester.pumpAndSettle();
+        expect(volume, isNull);
+        expect(next, findsNothing);
+        await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+        await tester.pumpAndSettle();
+        expect(reader.currentPageIndex, initial);
+      } finally {
+        await closeReader(tester);
+        RuleJsExecutor.instance.dispose();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets('滚动模式显式翻页会移动正文，抵达首尾时不误报加载', (tester) async {
+    final reader = await openScrollReader(tester);
+    try {
+      final viewport = find.byType(ListView);
+      final controller = tester.widget<ListView>(viewport).controller!;
+      final height = tester.getSize(viewport).height;
+      await tester.runAsync(() async => reader.jumpToPage(0));
+      await tester.pumpAndSettle();
+      await tester.tapAt(tester.getTopLeft(viewport) + const Offset(80, 90));
+      await tester.pumpAndSettle();
+      expect(find.text('已到第一页'), findsOneWidget);
+      expect(reader.currentChapterIndex, 0);
+      await tester.runAsync(() => reader.nextPage());
+      await tester.pumpAndSettle();
+      expect(controller.offset, closeTo(height, 1));
+      await settleReader(tester, reader.jumpToChapter(1));
+      await tester.runAsync(
+        () async => reader.jumpToPage(reader.currentPages.length - 1),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(
+        tester.getBottomRight(viewport) - const Offset(80, 90),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已到最后一页'), findsOneWidget);
+      expect(reader.currentChapterIndex, 1);
+    } finally {
+      await closeReader(tester);
+      RuleJsExecutor.instance.dispose();
+    }
+  });
+
+  testWidgets('单页章节上拉读下一章、下拉回上一章', (tester) async {
+    await tester.runAsync(
+      () => File(book.bookUrl).writeAsString('第1章\n第一段正文。\n第2章\n第二段正文。'),
+    );
+    final reader = await openScrollReader(tester);
+    try {
+      expect(reader.currentPages, hasLength(1));
+      final viewport = find.byType(ListView);
+      for (final (delta, target) in [(-120.0, 1), (120.0, 0)]) {
+        await tester.drag(viewport, Offset(0, delta));
+        for (
+          var i = 0;
+          i < 100 && (reader.isLoading || reader.currentChapterIndex != target);
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await tester.pumpAndSettle();
+        expect(reader.currentChapterIndex, target);
+        expect(reader.currentPages, hasLength(1));
+      }
+    } finally {
+      await closeReader(tester);
+      RuleJsExecutor.instance.dispose();
+    }
+  });
 
   testWidgets('scroll saves the first visible line across reader disposal', (
     tester,
   ) async {
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setBool('reader.guide.scroll', true);
     await tester.binding.setSurfaceSize(const Size(360, 660));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final viewport = find.byType(ListView);
-    Future<ReadBookProvider> open() async {
-      await mountReader(tester);
-      for (var i = 0; i < 200 && viewport.evaluate().isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
-      await tester.pumpAndSettle();
-      return tester.element(viewport).read<ReadBookProvider>();
-    }
-
-    Future<void> close() async {
-      await tester.pumpWidget(const SizedBox.shrink());
-      await settleReader(tester, BookReadingService.waitForProgressWrites());
-      await tester.pump();
-    }
-
     try {
-      final reader = await open();
+      final reader = await openScrollReader(tester);
       final controller = tester.widget<ListView>(viewport).controller!;
       final height = tester.getSize(viewport).height;
       final page = reader.currentPages[3];
@@ -183,14 +636,14 @@ void main() {
       await settleReader(tester, BookReadingService.waitForProgressWrites());
       final writes = await tester.runAsync(() => db.query('saved_offsets'));
       expect(writes?.map((row) => row['pos']), [line.lineStart]);
-      await close();
+      await closeReader(tester);
       final saved = await tester.runAsync(
         () => BookRepository(
           databaseService: databaseService,
         ).getBookByUrl(book.bookUrl),
       );
       expect(saved?.durChapterPos, line.lineStart);
-      final restored = await open();
+      final restored = await openScrollReader(tester);
       expect(restored.currentPageIndex, 3);
       expect(
         tester.getTopLeft(viewport).dy,
@@ -202,7 +655,7 @@ void main() {
       restored.jumpToPage(3);
       await tester.pumpAndSettle();
       expect(scrolling.offset, closeTo(3 * height, 1));
-      await close();
+      await closeReader(tester);
       final jumped = await tester.runAsync(
         () => BookRepository(
           databaseService: databaseService,
@@ -210,7 +663,7 @@ void main() {
       );
       expect(jumped?.durChapterPos, page.textStart);
     } finally {
-      await close();
+      await closeReader(tester);
       RuleJsExecutor.instance.dispose();
     }
   });
@@ -307,11 +760,31 @@ void main() {
       final provider = tester
           .element(find.byType(ListView))
           .read<ReadBookProvider>();
+      // 断言辅助功能实际可遍历的树，离屏 ListView 仍会缓存正文的渲染对象。
+      final pageBody = find.semantics.byLabel(RegExp('旧码头|石阶|灯塔'));
+      expect(pageBody, findsAtLeast(1));
       await tester.tapAt(tester.getCenter(find.byType(ListView)));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(provider.showMenu, isTrue);
+      expect(pageBody, findsNothing, reason: '菜单展开后读屏不能继续选中下层正文');
+      expect(find.semantics.byLabel('返回'), findsOne);
+      expect(
+        find.byKey(const ValueKey('reader-menu-back-button')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('reader-menu-action-more')));
+      await tester.pumpAndSettle();
+      expect(pageBody, findsNothing);
+      // 矮横屏让出顶部工具栏，仍然可以关闭面板。
+      expect(find.semantics.byLabel('关闭'), findsOne);
+      await tester.tap(
+        find.byKey(const ValueKey('reader-settings-close-button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.semantics.byLabel('返回'), findsOne);
       provider.hideAllMenus();
       await tester.pump();
+      expect(pageBody, findsAtLeast(1));
       const targetIndex = 4;
       expect(provider.currentPageIndex, isNot(targetIndex));
       expect(provider.currentPages.length, greaterThan(targetIndex));
@@ -425,6 +898,20 @@ void main() {
       expect(advanced, inInclusiveRange(restored.textStart, restored.textEnd));
       expect(restored.chapterIndex, 1);
       expect(find.text('翻页阅读手势'), findsNothing);
+      // 常规高度的翻页阅读器在更多面板中保留返回按钮。
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      await tester.pumpAndSettle();
+      expect(pageBody, findsAtLeast(1));
+      await tester.tapAt(const Offset(195, 422));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('reader-menu-action-more')));
+      await tester.pumpAndSettle();
+      expect(pageBody, findsNothing);
+      expect(find.semantics.byLabel('返回'), findsOne);
+      expect(
+        find.byKey(const ValueKey('reader-menu-back-button')).hitTestable(),
+        findsOneWidget,
+      );
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       RuleJsExecutor.instance.dispose();

@@ -17,6 +17,7 @@ import 'package:legado_ios/models/replace_rule.dart';
 import 'package:legado_ios/services/qrcode/qrcode_service.dart';
 import 'package:legado_ios/services/javascript/js_bridge.dart';
 import 'package:legado_ios/providers/toc_provider.dart';
+import 'package:legado_ios/providers/reader_provider.dart';
 import 'package:legado_ios/providers/app_provider.dart';
 import 'package:legado_ios/pages/import/book_import_screen.dart';
 
@@ -252,14 +253,28 @@ extension AppNavigation on BuildContext {
   void goToBookGroup() => push(AppRouter.bookGroup);
 
   /// 跳转到书籍详情页
-  void goToBookInfo(Book book) {
-    push(AppRouter.bookInfo, extra: book);
+  Future<void> goToBookInfo(Book book, {ReadBookProvider? reader}) {
+    return push<void>(
+      AppRouter.bookInfo,
+      extra: reader == null ? book : {'book': book, 'reader': reader},
+    );
   }
 
-  /// 跳转到换源页面 (push 以便获取返回值)
-  Future<Book?> pushToChangeSource(Book book) async {
+  /// 跳转到换源页面，返回实际提交的书籍，即使页面已被关闭。
+  Future<Book?> pushToChangeSource(Book book, {ReadBookProvider? reader}) async {
     final bookUrl = Uri.encodeComponent(book.bookUrl);
-    return push<Book>('/book/$bookUrl/change-source', extra: book);
+    Future<Book?>? pendingChange;
+    final result = await push<Book>(
+      '/book/$bookUrl/change-source',
+      extra: {
+        'book': book,
+        'reader': reader,
+        'onSourceChangeStarted': (Future<Book?> change) {
+          pendingChange = change;
+        },
+      },
+    );
+    return result ?? await pendingChange;
   }
 
   /// 返回首页，可指定主界面应恢复的一级标签页。
@@ -331,8 +346,13 @@ extension AppNavigation on BuildContext {
   }
 
   /// 跳转到媒体阅读器（自动检测类型）
-  void goToMediaReader(Book book) {
-    push(AppRouter.mediaReader, extra: book);
+  void goToMediaReader(Book book, {ValueChanged<Book>? onSourceChanged}) {
+    push(
+      AppRouter.mediaReader,
+      extra: onSourceChanged == null
+          ? book
+          : {'book': book, 'onSourceChanged': onSourceChanged},
+    );
   }
 
   /// 跳转到书源登录页面 (push 以便获取返回的 cookie)

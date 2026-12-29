@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
 import 'package:intl/intl.dart';
 import 'package:legado_ios/services/error_logger_service.dart';
 import 'package:legado_ios/widgets/common/adaptive_dropdown_form_field.dart';
@@ -164,20 +165,12 @@ class _LogsViewerPageState extends State<LogsViewerPage> {
   }
 
   Widget _buildEmptyState(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24),
-        child: Text(
-          _errorLogger.isLoggingEnabled
-              ? '暂无日志文件'
-              : '日志记录未开启。\n请先在“隐私与安全”中开启“记录日志”。',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-            height: 1.5,
-          ),
-        ),
-      ),
+    return AppStatusPanel(
+      icon: Icons.description_outlined,
+      title: _errorLogger.isLoggingEnabled ? '暂无日志文件' : '日志记录未开启',
+      message: _errorLogger.isLoggingEnabled
+          ? '记录到错误后，日志会显示在这里。'
+          : '前往「应用设置 → 高级设置」开启日志记录。',
     );
   }
 

@@ -1,3 +1,4 @@
+import AVFoundation
 import Flutter
 import Security
 import StoreKit
@@ -144,5 +145,75 @@ struct WebDAVKeychain {
     default: response["state"] = "unavailable"
     }
     return response
+  }
+}
+
+/// Observe real changes without writing the user's volume or taking the audio
+/// session away from speech playback. The reader unsubscribes while covered.
+final class ReaderVolumeObserver: NSObject, FlutterStreamHandler {
+  private let audio = AVAudioSession.sharedInstance()
+  private var observation: NSKeyValueObservation?
+  private var routeObserver: NSObjectProtocol?
+  private var activatedAmbient = false
+  private var outputs: [String] = []
+  private var generation = 0
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    generation += 1
+    let current = generation
+    if audio.category == .soloAmbient {
+      do {
+        try audio.setCategory(.ambient)
+        try audio.setActive(true)
+        activatedAmbient = true
+      } catch {
+        try? audio.setCategory(.soloAmbient)
+      }
+    }
+    outputs = audio.currentRoute.outputs.map { $0.uid }
+    routeObserver = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.routeChangeNotification, object: audio, queue: .main
+    ) { [weak self] _ in
+      guard let self, self.generation == current else { return }
+      self.resetRouteIfNeeded(self.audio.currentRoute.outputs.map { $0.uid }, events)
+    }
+    observation = audio.observe(\.outputVolume, options: [.initial, .new]) { [weak self] session, change in
+      guard let level = change.newValue else { return }
+      let observedOutputs = session.currentRoute.outputs.map { $0.uid }
+      DispatchQueue.main.async {
+        guard let self, self.generation == current else { return }
+        let activeOutputs = session.currentRoute.outputs.map { $0.uid }
+        let routeChanged = self.resetRouteIfNeeded(activeOutputs, events)
+        guard !routeChanged, observedOutputs == activeOutputs else { return }
+        events(Double(level))
+      }
+    }
+    return nil
+  }
+
+  @discardableResult
+  private func resetRouteIfNeeded(_ route: [String], _ events: FlutterEventSink) -> Bool {
+    guard route != outputs else { return false }
+    outputs = route
+    // A new output has a separate volume level; it is not a paging action.
+    events(nil)
+    events(Double(audio.outputVolume))
+    return true
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    generation += 1
+    observation?.invalidate()
+    observation = nil
+    if let routeObserver {
+      NotificationCenter.default.removeObserver(routeObserver)
+      self.routeObserver = nil
+    }
+    if activatedAmbient && audio.category == .ambient {
+      try? audio.setActive(false)
+      try? audio.setCategory(.soloAmbient)
+    }
+    activatedAmbient = false
+    return nil
   }
 }

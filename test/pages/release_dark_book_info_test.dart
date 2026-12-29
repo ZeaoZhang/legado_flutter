@@ -194,6 +194,8 @@ void main() {
 
       expect(find.text('更换封面'), findsOneWidget);
       expect(find.text('当前封面'), findsOneWidget);
+      expect(find.text('无自定义封面'), findsNothing);
+      expect(find.text('恢复默认封面'), findsNothing);
       expect(find.text('自定义封面URL'), findsOneWidget);
       expect(
         tester

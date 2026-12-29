@@ -19,6 +19,8 @@ import UIKit
     let messenger = registrar.messenger()
     FlutterMethodChannel(name: RssBackgroundSchedule.channel, binaryMessenger: messenger)
       .setMethodCallHandler { call, reply in reply(rssSchedule.handle(call)) }
+    FlutterEventChannel(name: "legado/reader_volume", binaryMessenger: messenger)
+      .setStreamHandler(ReaderVolumeObserver())
     let session = FlutterMethodChannel(name: "legado/reading_session", binaryMessenger: messenger)
     session.setMethodCallHandler { call, reply in
       guard call.method == "setKeepAwake", let enabled = call.arguments as? Bool else {

@@ -1,6 +1,5 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import 'package:legado_ios/pages/settings/siri_shortcuts_settings_page.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_row_icon.dart';
 import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
@@ -21,21 +20,7 @@ class SettingsScreen extends StatelessWidget {
       backgroundColor: backgroundColor,
       body: CustomScrollView(
         slivers: [
-          // iOS 风格导航栏
-          CupertinoSliverNavigationBar(
-            largeTitle: const Text('应用设置'),
-            backgroundColor: backgroundColor,
-            border: null,
-            leading: IconButton(
-              tooltip: '返回',
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                }
-              },
-              icon: const Icon(CupertinoIcons.back),
-            ),
-          ),
+          settingsNavigationBar(context, '应用设置'),
           // 内容
           SettingsContentSliver(
             child: Column(
@@ -65,26 +50,26 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
                 IOSGroupedList(
-                  header: '数据管理',
+                  header: '存储与下载',
                   children: [
                     IOSListTile(
                       leading: const SettingRowIcon(CupertinoIcons.folder),
                       title: '存储与缓存',
                       onTap: () => context.goToSettingsStorage(),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                IOSGroupedList(
-                  header: '高级与系统',
-                  children: [
                     IOSListTile(
                       leading: const SettingRowIcon(
                         CupertinoIcons.arrow_down_circle,
                       ),
-                      title: '预下载设置',
+                      title: '预加载设置',
                       onTap: () => context.goToPreloadSettings(),
                     ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                IOSGroupedList(
+                  header: '工具与系统',
+                  children: [
                     IOSListTile(
                       leading: const SettingRowIcon(CupertinoIcons.chart_bar),
                       title: '书源监控',

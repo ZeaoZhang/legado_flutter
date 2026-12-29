@@ -4,6 +4,7 @@ import 'package:legado_ios/providers/dict_provider.dart';
 import 'package:legado_ios/models/dict_query_history.dart';
 import 'package:legado_ios/pages/dict/dict_query_dialog.dart';
 import 'package:legado_ios/widgets/common/app_color_tokens.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
 
 /// Dictionary query history page
 class DictQueryHistoryPage extends StatefulWidget {
@@ -24,7 +25,7 @@ class _DictQueryHistoryPageState extends State<DictQueryHistoryPage>
     _tabController = TabController(length: 2, vsync: this);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<DictProvider>().loadQueryHistory();
+      if (mounted) context.read<DictProvider>().loadQueryHistory();
     });
   }
 
@@ -37,183 +38,121 @@ class _DictQueryHistoryPageState extends State<DictQueryHistoryPage>
   @override
   Widget build(BuildContext context) {
     final colorTokens = AppColorTokens.of(context);
+    final provider = context.watch<DictProvider>();
+    final hasRecords = provider.queryHistory.isNotEmpty;
     return Scaffold(
       appBar: AppBar(
         title: const Text('查询历史'),
         actions: [
-          PopupMenuButton<String>(
-            tooltip: '查询历史操作',
-            onSelected: _handleMenuAction,
-            itemBuilder: (context) => [
-              const PopupMenuItem(
-                value: 'delete_old',
-                child: Row(
-                  children: [
-                    Icon(Icons.delete_outline),
-                    SizedBox(width: 8),
-                    Flexible(child: Text('删除30天前记录')),
-                  ],
+          if (hasRecords)
+            PopupMenuButton<String>(
+              tooltip: '查询历史操作',
+              onSelected: _handleMenuAction,
+              itemBuilder: (context) => [
+                const PopupMenuItem(
+                  value: 'delete_old',
+                  child: Row(
+                    children: [
+                      Icon(Icons.delete_outline),
+                      SizedBox(width: 8),
+                      Flexible(child: Text('删除30天前记录')),
+                    ],
+                  ),
                 ),
-              ),
-              PopupMenuItem(
-                value: 'clear_all',
-                child: Row(
-                  children: [
-                    Icon(Icons.delete_sweep, color: colorTokens.destructive),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        '清空所有历史',
-                        style: TextStyle(color: colorTokens.destructive),
+                PopupMenuItem(
+                  value: 'clear_all',
+                  child: Row(
+                    children: [
+                      Icon(Icons.delete_sweep, color: colorTokens.destructive),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          '清空所有历史',
+                          style: TextStyle(color: colorTokens.destructive),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
+              ],
+            ),
+        ],
+        bottom: !hasRecords
+            ? null
+            : TabBar(
+                controller: _tabController,
+                isScrollable: true,
+                tabs: const [
+                  Tab(text: '最近查询', icon: Icon(Icons.access_time)),
+                  Tab(text: '常用词汇', icon: Icon(Icons.star)),
+                ],
               ),
-            ],
+      ),
+      body: SafeArea(top: false, child: _content(provider)),
+    );
+  }
+
+  Widget _content(DictProvider provider) {
+    if (provider.isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (provider.error != null) {
+      return AppStatusPanel(
+        icon: Icons.error_outline,
+        title: '加载查询历史失败',
+        message: provider.error,
+        children: [
+          const SizedBox(height: 16),
+          FilledButton(
+            onPressed: provider.loadQueryHistory,
+            child: const Text('重试'),
           ),
         ],
-        bottom: TabBar(
-          controller: _tabController,
-          isScrollable: true,
-          tabs: const [
-            Tab(text: '最近查询', icon: Icon(Icons.access_time)),
-            Tab(text: '常用词汇', icon: Icon(Icons.star)),
-          ],
-        ),
-      ),
-      body: Column(
-        children: [
-          // Search bar
-          Container(
-            padding: const EdgeInsets.all(16),
-            color: Theme.of(context).cardColor,
-            child: TextField(
-              decoration: const InputDecoration(
-                hintText: '搜索历史记录',
-                prefixIcon: Icon(Icons.search),
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-              onChanged: (value) {
-                setState(() {
-                  _searchKeyword = value;
-                });
-              },
+      );
+    }
+    if (provider.queryHistory.isEmpty) {
+      return const AppStatusPanel(
+        icon: Icons.history,
+        title: '暂无查询历史',
+        message: '查询过的词语和查询次数会显示在这里。',
+      );
+    }
+    // 复用已加载的历史，输入关键词时不用重复请求数据库。
+    final keyword = _searchKeyword.trim().toLowerCase();
+    final recent = provider.queryHistory
+        .where((item) => item.word.toLowerCase().contains(keyword))
+        .toList();
+    final frequent = recent.toList()
+      ..sort((a, b) {
+        final byCount = b.queryCount.compareTo(a.queryCount);
+        return byCount == 0 ? b.queryTime.compareTo(a.queryTime) : byCount;
+      });
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: TextField(
+            decoration: const InputDecoration(
+              hintText: '搜索历史记录',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
+              isDense: true,
             ),
+            onChanged: (value) => setState(() => _searchKeyword = value),
           ),
-
-          // Content
-          Expanded(
-            child: Consumer<DictProvider>(
-              builder: (context, provider, child) {
-                if (provider.isLoading) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-
-                if (provider.error != null) {
-                  return Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.error_outline,
-                          size: 64,
-                          color: colorTokens.error,
-                        ),
-                        const SizedBox(height: 16),
-                        Text('加载失败: ${provider.error}'),
-                        const SizedBox(height: 16),
-                        ElevatedButton(
-                          onPressed: () => provider.loadQueryHistory(),
-                          child: const Text('重试'),
-                        ),
-                      ],
-                    ),
-                  );
-                }
-
-                return TabBarView(
+        ),
+        Expanded(
+          child: recent.isEmpty
+              ? const AppStatusPanel(icon: Icons.search_off, title: '没有找到匹配的记录')
+              : TabBarView(
                   controller: _tabController,
                   children: [
-                    _buildRecentList(provider),
-                    _buildFrequentList(provider),
+                    _buildHistoryList(recent, sortByTime: true),
+                    _buildHistoryList(frequent, sortByTime: false),
                   ],
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRecentList(DictProvider provider) {
-    return FutureBuilder<List<DictQueryHistory>>(
-      future: provider.getRecentQueries(limit: 100),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
-        }
-
-        if (!snapshot.hasData || snapshot.data!.isEmpty) {
-          return _buildEmptyState('暂无查询历史');
-        }
-
-        var history = snapshot.data!;
-
-        // Apply search filter
-        if (_searchKeyword.isNotEmpty) {
-          history = history
-              .where(
-                (h) =>
-                    h.word.toLowerCase().contains(_searchKeyword.toLowerCase()),
-              )
-              .toList();
-        }
-
-        if (history.isEmpty) {
-          return _buildEmptyState('没有找到匹配的记录');
-        }
-
-        return _buildHistoryList(history, sortByTime: true);
-      },
-    );
-  }
-
-  Widget _buildFrequentList(DictProvider provider) {
-    return FutureBuilder<List<DictQueryHistory>>(
-      future: provider.searchQueryHistory(''), // Get all
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
-        }
-
-        if (!snapshot.hasData || snapshot.data!.isEmpty) {
-          return _buildEmptyState('暂无查询历史');
-        }
-
-        var history = snapshot.data!;
-
-        // Sort by query count
-        history.sort((a, b) => b.queryCount.compareTo(a.queryCount));
-
-        // Apply search filter
-        if (_searchKeyword.isNotEmpty) {
-          history = history
-              .where(
-                (h) =>
-                    h.word.toLowerCase().contains(_searchKeyword.toLowerCase()),
-              )
-              .toList();
-        }
-
-        if (history.isEmpty) {
-          return _buildEmptyState('没有找到匹配的记录');
-        }
-
-        return _buildHistoryList(history, sortByTime: false);
-      },
+                ),
+        ),
+      ],
     );
   }
 
@@ -222,11 +161,10 @@ class _DictQueryHistoryPageState extends State<DictQueryHistoryPage>
     required bool sortByTime,
   }) {
     return ListView.builder(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       itemCount: history.length,
-      itemBuilder: (context, index) {
-        final item = history[index];
-        return _buildHistoryItem(item, sortByTime: sortByTime);
-      },
+      itemBuilder: (context, index) =>
+          _buildHistoryItem(history[index], sortByTime: sortByTime),
     );
   }
 
@@ -283,29 +221,6 @@ class _DictQueryHistoryPageState extends State<DictQueryHistoryPage>
           ),
         );
       },
-    );
-  }
-
-  Widget _buildEmptyState(String message) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.history,
-            size: 64,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            message,
-            style: TextStyle(
-              fontSize: 16,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
     );
   }
 

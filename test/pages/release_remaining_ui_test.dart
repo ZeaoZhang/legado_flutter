@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,9 +15,15 @@ import 'package:legado_ios/pages/book/cache/widgets/chapter_cache_item.dart';
 import 'package:legado_ios/pages/book/cache/widgets/task_list_item.dart';
 import 'package:legado_ios/pages/rss/rss_source_debug_page.dart';
 import 'package:legado_ios/pages/source/ai/ai_source_analysis_page.dart';
+import 'package:legado_ios/providers/cache_provider.dart';
 import 'package:legado_ios/repositories/chapter_cache_repository.dart';
 import 'package:legado_ios/services/cache/cache_management_service.dart';
 import 'package:legado_ios/services/database/database_service.dart';
+import 'package:legado_ios/services/javascript/rule_js_executor.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../test_utils/test_environment.dart';
@@ -529,27 +536,29 @@ void main() {
   testWidgets('缓存设置清理按钮显示确认、取消和结果反馈', (tester) async {
     var clearAllCalls = 0;
     var clearOldCalls = 0;
+    var autoClean = false;
 
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: CacheSettingsView(
             maxConcurrent: 3,
-            autoCleanEnabled: true,
+            autoCleanEnabled: autoClean,
             autoClearDays: 30,
             cacheSizeLimit: 500,
             statistics: null,
             cacheUsagePercentage: 0,
             isCacheOverLimit: false,
             onMaxConcurrentChanged: (_) {},
-            onAutoCleanEnabledChanged: (_) {},
+            onAutoCleanEnabledChanged: (value) => autoClean = value,
             onAutoClearDaysChanged: (_) {},
             onCacheSizeLimitChanged: (_) {},
             onClearAllCache: () async {
               clearAllCalls += 1;
               return 2;
             },
-            onClearOldCache: () async {
+            onClearOldCache: (days) async {
+              expect(days, 30);
               clearOldCalls += 1;
               return 0;
             },
@@ -559,18 +568,27 @@ void main() {
     );
     await _pumpShort(tester);
 
+    await tester.ensureVisible(find.text('自动清理旧缓存'));
+    await tester.tap(find.text('自动清理旧缓存'));
+    await _pumpShort(tester);
+    expect(autoClean, isTrue);
+    expect(clearOldCalls, 0);
     await tester.ensureVisible(find.text('清理所有缓存'));
     await tester.tap(find.text('清理所有缓存'));
     await _pumpShort(tester);
 
     expect(find.text('确认清理'), findsOneWidget);
-    expect(find.text('确定要清理所有缓存吗?此操作不可恢复。'), findsOneWidget);
+    expect(find.text('确定要清理所有缓存吗？此操作不可恢复。'), findsOneWidget);
     await tester.tap(_buttonByText('取消'));
     await _pumpShort(tester);
     expect(clearAllCalls, 0);
 
     await tester.ensureVisible(find.text('清理旧缓存'));
     await tester.tap(find.text('清理旧缓存'));
+    await _pumpShort(tester);
+    expect(clearOldCalls, 0);
+    expect(find.text('将删除 30 天前的章节缓存，确定继续吗？'), findsOneWidget);
+    await tester.tap(_buttonByText('确定'));
     await _pumpShort(tester);
     expect(find.text('没有需要清理的旧缓存'), findsOneWidget);
     expect(clearOldCalls, 1);
@@ -590,6 +608,187 @@ void main() {
 
     expect(find.text('确认清理'), findsNothing);
     expect(clearAllCalls, 1);
+  });
+
+  for (final fromSettings in [true, false]) {
+    testWidgets('${fromSettings ? '缓存设置' : '缓存列表'}确认旧缓存清理后不使用刚保存的保留期', (
+      tester,
+    ) async {
+      late CacheProvider provider;
+      final oldStore = SharedPreferencesStorePlatform.instance;
+      final store = _DelayedRetentionStore();
+      SharedPreferencesStorePlatform.instance = store;
+      SharedPreferences.resetStatic();
+      addTearDown(() {
+        SharedPreferencesStorePlatform.instance = oldStore;
+        SharedPreferences.resetStatic();
+      });
+
+      late File expired;
+      late File retained;
+      await tester.runAsync(() async {
+        provider = CacheProvider(databaseService: dbService);
+        addTearDown(provider.dispose);
+        addTearDown(RuleJsExecutor.instance.dispose);
+        final repository = ChapterCacheRepository(databaseService: dbService);
+        final directory = await repository.getBookCacheDirectory(
+          'https://book.test/confirmed-retention',
+        );
+        Future<File> seed(int index, int age) async {
+          final file = await File(
+            '${directory.path}/chapter_$index.txt',
+          ).writeAsString('缓存正文');
+          await file.setLastAccessed(
+            DateTime.now().subtract(Duration(days: age)),
+          );
+          return file;
+        }
+
+        expired = await seed(0, 40);
+        retained = await seed(1, 16);
+        await provider.initialize();
+      });
+
+      final saving = provider.setAutoClearDays(14);
+      await tester.pump();
+      expect(store.attempted, isTrue);
+      expect(provider.autoClearDays, 30);
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: provider,
+          child: MaterialApp(
+            home: fromSettings
+                ? const CacheSettingsPage()
+                : const CacheListPage(autoInitialize: false),
+          ),
+        ),
+      );
+      if (fromSettings) {
+        await tester.ensureVisible(find.text('清理旧缓存'));
+      } else {
+        // The menu's completion callback opens the dialog and starts I/O.
+        await tester.runAsync(() => tester.tap(find.byTooltip('更多缓存操作')));
+        await tester.pumpAndSettle();
+      }
+      await tester.runAsync(() => tester.tap(find.text('清理旧缓存')));
+      await tester.pumpAndSettle();
+      final confirmation = find.text('将删除 30 天前的章节缓存，确定继续吗？');
+      expect(confirmation, findsOneWidget);
+
+      store.release.complete();
+      await tester.pump();
+      expect(await saving, isTrue);
+      await tester.pump();
+      expect(provider.autoClearDays, 14);
+      expect(confirmation, findsOneWidget);
+
+      await tester.runAsync(() async {
+        final loaded = Completer<void>();
+        var loading = false;
+        void onChange() {
+          if (provider.isLoading) loading = true;
+          if (loading && !provider.isLoading && !loaded.isCompleted) {
+            loaded.complete();
+          }
+        }
+
+        provider.addListener(onChange);
+        try {
+          await tester.tap(_buttonByText('确定'));
+          await loaded.future.timeout(const Duration(seconds: 5));
+        } finally {
+          provider.removeListener(onChange);
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(expired.existsSync(), isFalse);
+      expect(retained.existsSync(), isTrue);
+      expect(find.text('已清理 1 个缓存文件'), findsOneWidget);
+    });
+  }
+
+  test('手动清理拒绝不支持的保留期并保留旧文件', () async {
+    final repository = ChapterCacheRepository(databaseService: dbService);
+    final directory = await repository.getBookCacheDirectory(
+      'https://book.test/invalid-retention',
+    );
+    final file = await File(
+      '${directory.path}/chapter_0.txt',
+    ).writeAsString('缓存正文');
+    await file.setLastAccessed(
+      DateTime.now().subtract(const Duration(days: 100)),
+    );
+    final provider = CacheProvider(databaseService: dbService);
+    addTearDown(provider.dispose);
+
+    expect(await provider.clearOldCache(0), 0);
+    expect(provider.error, startsWith('清理旧缓存失败'));
+    expect(await file.exists(), isTrue);
+  });
+
+  test('自动清理默认关闭，重启后只删除超过保留期的章节，关闭后不再删除', () async {
+    final repository = ChapterCacheRepository(databaseService: dbService);
+    final directory = await repository.getBookCacheDirectory(
+      'https://book.test',
+    );
+    Future<File> seed(String name, int age) async {
+      final file = await File('${directory.path}/$name').writeAsString('正文');
+      await file.setLastAccessed(DateTime.now().subtract(Duration(days: age)));
+      return file;
+    }
+
+    final expired = await seed('chapter_0.txt', 16);
+    final fresh = await seed('chapter_1.txt', 12);
+    final notes = await seed('notes.txt', 20);
+    final outside = await File(
+      '${testEnvironment.tempDir.path}/chapter_2.txt',
+    ).writeAsString('不属于缓存');
+    await outside.setLastAccessed(
+      DateTime.now().subtract(const Duration(days: 20)),
+    );
+    await Link(
+      '${directory.parent.path}/linked',
+    ).create(testEnvironment.tempDir.path);
+    Future<void> restart() async {
+      SharedPreferences.resetStatic();
+      await CacheManagementService.cleanOnStartup(
+        await SharedPreferences.getInstance(),
+        dbService,
+      );
+    }
+
+    await restart();
+    expect(await expired.exists(), isTrue);
+    final provider = CacheProvider(databaseService: dbService);
+    addTearDown(provider.dispose);
+    await provider.setAutoClearDays(14);
+    await provider.setAutoCleanEnabled(true);
+    await restart();
+    expect(await expired.exists(), isFalse);
+    expect(await fresh.exists(), isTrue);
+    expect(await notes.exists(), isTrue);
+    expect(await outside.exists(), isTrue);
+    await provider.setAutoCleanEnabled(false);
+    await seed('chapter_0.txt', 40);
+    await restart();
+    expect(await expired.exists(), isTrue);
+    SharedPreferences.setMockInitialValues({
+      'cache.auto_clean_enabled': true,
+      'cache.auto_clear_days': -1,
+    });
+    await restart();
+    expect(await expired.exists(), isTrue);
+    final restored = CacheProvider(databaseService: dbService);
+    addTearDown(restored.dispose);
+    await restored.initialize();
+    expect(restored.autoCleanEnabled, isFalse);
+    expect(await restored.setAutoClearDays(0), isFalse);
+    await restored.setAutoClearDays(30);
+    await restart();
+    expect(await expired.exists(), isTrue);
+    await restored.setAutoCleanEnabled(true);
+    await restart();
+    expect(await expired.exists(), isFalse);
   });
 
   test('缓存清理服务可删除测试缓存文件', () async {
@@ -622,7 +821,13 @@ void main() {
     expect(await cacheFileTwo.exists(), isFalse);
   });
 
-  testWidgets('RSS 调试页连接失败时显示明确错误和重试入口', (tester) async {
+  testWidgets('RSS 调试页大字模式下可重试并展开失败详情', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final urls = <String>[];
     await tester.pumpWidget(
       MaterialApp(
         home: RssSourceDebugPage(
@@ -630,7 +835,8 @@ void main() {
             sourceUrl: 'https://debug.example/rss.xml',
             sourceName: '发布 RSS 调试源',
           ),
-          webSocketConnector: (_) async {
+          webSocketConnector: (url) async {
+            urls.add(url);
             throw const SocketException('Connection refused');
           },
         ),
@@ -642,7 +848,18 @@ void main() {
     expect(find.text('调试: 发布 RSS 调试源'), findsOneWidget);
     expect(find.text('调试日志'), findsOneWidget);
     expect(find.textContaining('连接失败'), findsWidgets);
-    expect(find.text('重新连接'), findsOneWidget);
+    expect(urls.single, 'ws://127.0.0.1:1123/rssSourceDebug');
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('SocketException'), findsNothing);
+    await tester.ensureVisible(find.text('重新连接'));
+    await tester.tap(find.text('重新连接'));
+    await tester.pumpAndSettle();
+    expect(urls, hasLength(2));
+    await tester.ensureVisible(find.text('错误详情'));
+    await tester.tap(find.text('错误详情'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Connection refused'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('AI 书源分析页未配置时生成显示明确错误', (tester) async {
@@ -662,6 +879,22 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1600));
     await tester.pumpAndSettle();
   });
+}
+
+class _DelayedRetentionStore extends InMemorySharedPreferencesStore {
+  _DelayedRetentionStore() : super.empty();
+
+  final release = Completer<void>();
+  bool attempted = false;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (key == 'flutter.${CacheManagementService.autoClearDaysKey}') {
+      attempted = true;
+      await release.future;
+    }
+    return super.setValue(valueType, key, value);
+  }
 }
 
 Future<void> _pumpShort(WidgetTester tester) async {

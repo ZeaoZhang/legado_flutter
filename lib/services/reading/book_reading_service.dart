@@ -18,7 +18,7 @@ import 'package:legado_ios/services/epub/epub_parser_service.dart';
 import 'package:legado_ios/services/cache/chapter_cache_service.dart';
 import 'package:legado_ios/services/reading/replace_service.dart';
 import 'package:legado_ios/services/replace/effective_replace_service.dart';
-import 'package:legado_ios/services/cache/preload_service.dart'; // Import PreloadService
+import 'package:legado_ios/services/cache/preload_service.dart';
 import 'package:legado_ios/repositories/chapter_repository.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
 import 'package:legado_ios/repositories/book_repository.dart';
@@ -85,6 +85,25 @@ class BookReadingService {
   int _navigationRevision = 0;
   int _navigationIntentRevision = 0;
   final _preloads = <Future<void>>{};
+  Stopwatch? _pageTime;
+
+  void recordPageChange(int characters) {
+    final timer = _pageTime;
+    if (timer == null) return;
+    final elapsed = timer.elapsedMilliseconds;
+    // Ignore rapid seeks and long interruptions when estimating reading speed.
+    if (elapsed >= 1000 && elapsed <= 300000 && characters > 0) {
+      _preloadService?.updateReadingSpeed(characters, elapsed);
+    }
+    timer.reset();
+    _preloadService?.recordActivity(_readerRequests);
+  }
+
+  void _cancelPreloading() {
+    if (_pageTime == null) return;
+    _pageTime = null;
+    _preloadService?.cancelReader(_readerRequests);
+  }
 
   /// A retry continues this reader's last intent; it must not supersede a
   /// newer navigation from another reader for the same book.
@@ -92,6 +111,7 @@ class BookReadingService {
   CancelToken _readerRequests = CancelToken();
 
   CancelToken _beginReaderSession() {
+    _cancelPreloading();
     _readerRequests.cancel('Reader session changed');
     return _readerRequests = CancelToken();
   }
@@ -154,6 +174,7 @@ class BookReadingService {
   ChapterNumbering _numbering = ChapterNumbering(const []);
 
   void _setChapters(List<BookChapter> rows) {
+    _cancelPreloading();
     _chapters = rows;
     _chapterView = UnmodifiableListView(rows);
     _numbering = ChapterNumbering(rows);
@@ -171,7 +192,7 @@ class BookReadingService {
   ReadingAvailabilityFailure? get availabilityFailure => _availabilityFailure;
   bool get currentChapterHasBody =>
       _currentChapterContent != null && !_currentChapterUsesTitleFallback;
-  bool get isLocalBook => _currentBook != null && _isLocalBook(_currentBook!);
+  bool get isLocalBook => _currentBook != null && _currentBook!.isLocalBook;
   final Set<(int, String)> _readableChapters = {};
 
   bool hasLoadedChapterBody(BookChapter chapter) =>
@@ -316,7 +337,7 @@ class BookReadingService {
     if (book == null) throw StateError('未打开任何书籍');
     final revision = ++_tocLoadRevision;
     final reversed = _readConfig.reverseToc;
-    final local = _isLocalBook(book);
+    final local = book.isLocalBook;
     void checkActive() {
       _throwIfCancelled(cancelToken);
       if (_tocLoadRevision != revision) throw StateError('目录加载已过期');
@@ -433,7 +454,7 @@ class BookReadingService {
   Future<bool> _shouldRefreshSuspiciousMangaChapters(
     List<BookChapter> chapters,
   ) async {
-    if (_currentBook == null || _isLocalBook(_currentBook!)) {
+    if (_currentBook == null || _currentBook!.isLocalBook) {
       return false;
     }
     if (chapters.isEmpty) {
@@ -524,6 +545,7 @@ class BookReadingService {
     }
 
     final bookAtStart = _currentBook!;
+    _cancelPreloading();
     final session = _readerRequests;
     final bookUrlAtStart = bookAtStart.bookUrl;
     final chapter = _chapters[chapterIndex];
@@ -546,7 +568,7 @@ class BookReadingService {
     try {
       _currentChapterIndex = chapterIndex;
 
-      final isLocal = _isLocalBook(bookAtStart);
+      final isLocal = bookAtStart.isLocalBook;
       // 本地缓存按索引，在线缓存按来源和章节身份写入。
       if (forceRefresh && isLocal) {
         AppLogger.instance.debug('🔄 强制刷新章节: ${chapter.title}');
@@ -604,15 +626,13 @@ class BookReadingService {
             epubConfig,
           );
 
-          // 缓存章节内容 - 直接写入文件
           if (content.trim().isNotEmpty) {
             try {
-              final filePath = await _cacheService.getChapterCacheFilePath(
+              await _cacheService.writeLocalChapter(
                 bookUrlAtStart,
                 chapterIndex,
+                content,
               );
-              final cacheFile = File(filePath);
-              await cacheFile.writeAsString(content);
             } catch (e) {
               AppLogger.instance.error('缓存章节失败: $e');
             }
@@ -648,7 +668,9 @@ class BookReadingService {
       }
 
       // A request-scoped refresh must not outlive its caller.
-      if (cancelToken == null && !onlineRefetch && !cacheOnly) {
+      if ((cancelToken == null || identical(cancelToken, session)) &&
+          !onlineRefetch &&
+          !cacheOnly) {
         final preload = _preloadAdjacentChapters(chapterIndex).catchError((
           Object error,
         ) {
@@ -736,7 +758,7 @@ class BookReadingService {
       // during earlier I/O must invalidate this read's cache writes.
       final cacheGeneration = _txtParser.searchCacheGeneration;
       final config = _readConfig;
-      final rawBody = _isLocalBook(book)
+      final rawBody = book.isLocalBook
           ? await _readLocalBody(
               await _getBookFile(book.bookUrl),
               book,
@@ -827,39 +849,25 @@ class BookReadingService {
     try {
       bool cached;
       int? cachedFileSize;
-      if (_isLocalBook(book)) {
+      if (book.isLocalBook) {
         final file = await _getBookFile(bookUrl);
         final content = await _readLocalBody(file, book, chapter, epubConfig);
-        if (content.trim().isNotEmpty) {
-          final filePath = await _cacheService.getChapterCacheFilePath(
-            bookUrl,
-            chapterIndex,
-          );
-          final cacheFile = File(filePath);
-          await cacheFile.writeAsString(content);
-        }
-
-        final cachedPath = await _cacheService.getChapterCacheFilePath(
+        final cachedFile = await _cacheService.writeLocalChapter(
           bookUrl,
           chapterIndex,
+          content,
         );
-        final cachedFile = File(cachedPath);
-        if (await cachedFile.exists()) {
-          final cachedContent = await cachedFile.readAsString();
-          cached = cachedContent.trim().isNotEmpty;
-          if (cached) {
-            cachedFileSize = await cachedFile.length();
-            await _chapterRepository.updateChapterCacheStatus(
-              bookUrl,
-              chapterIndex,
-              true,
-            );
-            await _chapterRepository.updateChapter(
-              chapter.copyWith(isCached: true, chapterSize: cachedFileSize),
-            );
-          }
-        } else {
-          cached = false;
+        cached = cachedFile != null;
+        if (cachedFile != null) {
+          cachedFileSize = await cachedFile.length();
+          await _chapterRepository.updateChapterCacheStatus(
+            bookUrl,
+            chapterIndex,
+            true,
+          );
+          await _chapterRepository.updateChapter(
+            chapter.copyWith(isCached: true, chapterSize: cachedFileSize),
+          );
         }
       } else {
         cached = await _cacheService.cacheChapter(
@@ -915,7 +923,7 @@ class BookReadingService {
   }) async {
     final book = _currentBook;
     final snapshot = _chapters;
-    if (book == null || _isLocalBook(book)) return false;
+    if (book == null || book.isLocalBook) return false;
     var changed = false;
     for (var i = start; i < end && i < snapshot.length; i++) {
       if (!identical(snapshot, _chapters) || !isCurrent()) return false;
@@ -936,7 +944,7 @@ class BookReadingService {
   /// or login on a large sparse directory, or trust an old is_cached bit.
   Future<int?>? get offlineRecovery {
     final book = _currentBook;
-    if (book == null || _isLocalBook(book) || currentChapter == null) {
+    if (book == null || book.isLocalBook || currentChapter == null) {
       return null;
     }
     final generation = _chapterLoadGeneration;
@@ -984,7 +992,24 @@ class BookReadingService {
     if (currentBook == null) return;
     if (currentIndex < 0 || currentIndex >= chapters.length) return;
 
-    final file = _isLocalBook(currentBook)
+    final preloader = _preloadService;
+    if (!currentBook.isLocalBook && preloader != null) {
+      _pageTime = Stopwatch()..start();
+      await preloader.triggerPreload(
+        currentBook,
+        currentIndex,
+        owner: _readerRequests,
+        chapters: chapters,
+        onCached: (chapter) {
+          if (generation == _chapterLoadGeneration) {
+            _markChapterCached(currentBook, chapter);
+          }
+        },
+      );
+      return;
+    }
+
+    final file = currentBook.isLocalBook
         ? await _getBookFile(currentBook.bookUrl)
         : null;
     for (final index in [
@@ -1055,15 +1080,13 @@ class BookReadingService {
       }
       if (content.trim().isEmpty) return;
 
-      // 直接写入缓存文件
       try {
-        final filePath = await _cacheService.getChapterCacheFilePath(
+        await _cacheService.writeLocalChapter(
           chapter.bookUrl,
           index,
+          content,
+          isCurrent: () => generation == _chapterLoadGeneration,
         );
-        if (generation != _chapterLoadGeneration) return;
-        final cacheFile = File(filePath);
-        await cacheFile.writeAsString(content);
       } catch (e) {
         AppLogger.instance.error('预加载缓存失败: $e');
       }
@@ -1273,19 +1296,6 @@ class BookReadingService {
     return book.bookUrl.toLowerCase().endsWith('.pdf');
   }
 
-  bool _isLocalBook(Book book) {
-    final url = book.bookUrl.toLowerCase().trim();
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      return false;
-    }
-    // 注意：远程书籍的相对链接也可能以 "/" 开头（例如 /html/xxx/），不能据此判断为本地书籍。
-    return url.startsWith('file://') ||
-        book.origin == 'local' ||
-        url.endsWith('.txt') ||
-        url.endsWith('.epub') ||
-        url.endsWith('.pdf');
-  }
-
   /// 获取书籍文件（处理相对路径和绝对路径）
   ///
   /// 相对路径由 FileService 按导入存储规则解析。
@@ -1438,7 +1448,7 @@ class BookReadingService {
 
   bool get canRefetchCurrentChapterOnline {
     final book = _currentBook;
-    return book != null && !_isLocalBook(book) && currentChapter != null;
+    return book != null && !book.isLocalBook && currentChapter != null;
   }
 
   /// Bypass only this remote chapter's cache, without deleting its old file
@@ -1452,6 +1462,7 @@ class BookReadingService {
 
   /// 清除指定书籍的所有缓存
   Future<void> clearBookCache(String bookUrl) async {
+    if (_currentBook?.bookUrl == bookUrl) _cancelPreloading();
     await _cacheService.clearAllCache(bookUrl, throwOnFailure: true);
     AppLogger.instance.debug('已清除书籍缓存: $bookUrl');
   }

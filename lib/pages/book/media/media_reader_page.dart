@@ -18,11 +18,13 @@ class MediaReaderPage extends StatefulWidget {
   /// 需要打开的书籍
   final Book book;
   final bool startReadAloud;
+  final ValueChanged<Book>? onSourceChanged;
 
   const MediaReaderPage({
     super.key,
     required this.book,
     this.startReadAloud = false,
+    this.onSourceChanged,
   });
 
   @override
@@ -211,8 +213,13 @@ class _MediaReaderPageState extends State<MediaReaderPage> {
     // 使用现有的阅读器路由（通过 extra 传递 Book，避免路径参数导致路由不匹配）
     context.pushReplacement(
       AppRouter.reading,
-      extra: widget.startReadAloud
-          ? {'book': widget.book, 'startReadAloud': true}
+      extra: widget.startReadAloud || widget.onSourceChanged != null
+          ? {
+              'book': widget.book,
+              if (widget.startReadAloud) 'startReadAloud': true,
+              if (widget.onSourceChanged != null)
+                'onSourceChanged': widget.onSourceChanged,
+            }
           : widget.book,
     );
   }

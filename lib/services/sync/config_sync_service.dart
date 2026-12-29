@@ -203,7 +203,7 @@ class ConfigSyncService {
 
     // Keep the existing wire format; old installs used individual preferences.
     final reader = _prefs.containsKey('read_config')
-        ? await ReadConfigManager(sharedPreferences: _prefs).loadReadConfig()
+        ? ReadConfigManager(sharedPreferences: _prefs).loadReadConfig()
         : null;
     final readingSettings = ReadingSettings(
       textSize: reader?.textSize ?? _prefs.getInt('text_size') ?? 20,

@@ -292,7 +292,8 @@ Widget _details(
       GoRoute(
         path: '/book/:bookUrl/change-source',
         builder: (_, state) {
-          onChangeSource?.call(state.extra! as Book);
+          final extra = state.extra! as Map<String, Object?>;
+          onChangeSource?.call(extra['book']! as Book);
           return const Scaffold(body: Text('换源测试入口'));
         },
       ),

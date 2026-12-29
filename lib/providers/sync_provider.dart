@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:synchronized/synchronized.dart';
 import 'package:flutter/widgets.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:legado_ios/services/sync/sync_run_gate.dart';
@@ -324,10 +325,18 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Persist configuration
-  Future<void> _persistConfig() async {
+  // User changes and the result of an in-flight sync share one document.
+  // Build it inside the lock so a delayed result cannot undo a newer choice.
+  final _configWrites = Lock();
+
+  Future<bool> _persistConfig({
+    String? key,
+    Object? value,
+    VoidCallback? apply,
+  }) => _configWrites.synchronized(() async {
     try {
-      final config = {
+      if (key != null && !_observing) await _initialization;
+      final config = <String, dynamic>{
         'syncMethod': _syncMethod.index,
         'autoSyncEnabled': _autoSyncEnabled,
         'autoSyncInterval': _autoSyncInterval,
@@ -344,15 +353,26 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
         },
       };
 
-      await _persistenceService.saveState(_stateKey, config);
+      if (key != null) {
+        if (config[key] == value) return true;
+        config[key] = value;
+        if (key == 'syncMethod') config['failedStages'] = <String, String>{};
+      }
+      if (!await _persistenceService.saveState(_stateKey, config)) return false;
     } catch (e, stackTrace) {
       AppLogger.instance.error(
         '[$_tag] Failed to persist config',
         e,
         stackTrace,
       );
+      return false;
     }
-  }
+    if (apply != null && !_disposed) {
+      apply();
+      notifyListeners();
+    }
+    return true;
+  });
 
   /// Setup sync state listener
   void _setupSyncStateListener() {
@@ -799,75 +819,59 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Set sync method
-  Future<void> setSyncMethod(SyncMethod method) async {
-    if (_syncMethod == method) return;
-    _preflightGeneration++;
+  Future<bool> setSyncMethod(SyncMethod method) => _persistConfig(
+    key: 'syncMethod',
+    value: method.index,
+    apply: () {
+      _preflightGeneration++;
+      if (_manualSyncRun != null) cancelSync();
+      _syncMethod = method;
+      _clearError();
+      _syncMessage = null;
+      _setupSyncStateListener();
+      _failedStages.clear();
+      _stageResults.clear();
+      _scheduleAutoSync();
+    },
+  );
 
-    if (_manualSyncRun != null) cancelSync();
-    _syncMethod = method;
-    _setupSyncStateListener(); // Re-setup listener for new method
-    _failedStages.clear();
-    _stageResults.clear();
-    _scheduleAutoSync();
-    await _persistConfig();
-    notifyListeners();
+  Future<bool> setAutoSyncEnabled(bool enabled) => _persistConfig(
+    key: 'autoSyncEnabled',
+    value: enabled,
+    apply: () {
+      _preflightGeneration++;
+      _autoSyncEnabled = enabled;
+      _scheduleAutoSync();
+    },
+  );
 
-    AppLogger.instance.info('[$_tag] Sync method set to $method');
-  }
-
-  /// Set auto sync enabled
-  Future<void> setAutoSyncEnabled(bool enabled) async {
-    if (_autoSyncEnabled == enabled) return;
-    _preflightGeneration++;
-
-    _autoSyncEnabled = enabled;
-    _scheduleAutoSync();
-    await _persistConfig();
-    notifyListeners();
-
-    AppLogger.instance.info(
-      '[$_tag] Auto sync ${enabled ? "enabled" : "disabled"}',
+  Future<bool> setAutoSyncInterval(int minutes) async {
+    if (minutes < 5 || minutes > 1440) return false;
+    return _persistConfig(
+      key: 'autoSyncInterval',
+      value: minutes,
+      apply: () {
+        _autoSyncInterval = minutes;
+        _scheduleAutoSync();
+      },
     );
   }
 
-  /// Set auto sync interval
-  Future<void> setAutoSyncInterval(int minutes) async {
-    if (_autoSyncInterval == minutes) return;
+  Future<bool> setSyncOnlyOnWifi(bool enabled) => _persistConfig(
+    key: 'syncOnlyOnWifi',
+    value: enabled,
+    apply: () {
+      _preflightGeneration++;
+      _syncOnlyOnWifi = enabled;
+    },
+  );
 
-    if (minutes < 5 || minutes > 1440) {
-      AppLogger.instance.warning('[$_tag] Invalid sync interval: $minutes');
-      return;
-    }
-
-    _autoSyncInterval = minutes;
-    _scheduleAutoSync();
-    await _persistConfig();
-    notifyListeners();
-  }
-
-  /// Set sync only on WiFi
-  Future<void> setSyncOnlyOnWifi(bool enabled) async {
-    if (_syncOnlyOnWifi == enabled) return;
-
-    _syncOnlyOnWifi = enabled;
-    await _persistConfig();
-    notifyListeners();
-
-    AppLogger.instance.info('[$_tag] Sync only on WiFi: $enabled');
-  }
-
-  /// Set default conflict resolution strategy
-  Future<void> setDefaultConflictResolution(
-    ConflictResolution resolution,
-  ) async {
-    if (_defaultConflictResolution == resolution) return;
-
-    _defaultConflictResolution = resolution;
-    await _persistConfig();
-    notifyListeners();
-
-    AppLogger.instance.info('[$_tag] Default conflict resolution: $resolution');
-  }
+  Future<bool> setDefaultConflictResolution(ConflictResolution resolution) =>
+      _persistConfig(
+        key: 'defaultConflictResolution',
+        value: resolution.index,
+        apply: () => _defaultConflictResolution = resolution,
+      );
 
   /// Resolve a specific conflict
   Future<void> resolveConflict(

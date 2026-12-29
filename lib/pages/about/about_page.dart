@@ -5,7 +5,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:legado_ios/config/store_release.dart';
 import 'package:legado_ios/services/update/app_update_service.dart';
 import 'package:legado_ios/utils/app_router.dart';
-import 'package:legado_ios/widgets/common/app_color_tokens.dart';
+import 'package:legado_ios/pages/settings/widgets/setting_row_icon.dart';
+import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_section.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_action_tile.dart';
 
@@ -21,6 +22,7 @@ class AboutPage extends StatefulWidget {
 class _AboutPageState extends State<AboutPage> {
   final AppUpdateService _updateService = AppUpdateService();
   AppInfo? _appInfo;
+  bool _loadingInfo = true;
   bool _checkingUpdate = false;
 
   @override
@@ -30,10 +32,16 @@ class _AboutPageState extends State<AboutPage> {
   }
 
   Future<void> _loadAppInfo() async {
-    final info = await _updateService.getCurrentAppInfo();
+    AppInfo? info;
+    try {
+      info = await _updateService.getCurrentAppInfo();
+    } catch (_) {
+      // 当前平台无法提供安装包信息时，保留其他入口。
+    }
     if (mounted) {
       setState(() {
         _appInfo = info;
+        _loadingInfo = false;
       });
     }
   }
@@ -159,34 +167,19 @@ class _AboutPageState extends State<AboutPage> {
   @override
   Widget build(BuildContext context) {
     final backgroundColor = Theme.of(context).scaffoldBackgroundColor;
-    final tokens = AppColorTokens.of(context);
 
     return Scaffold(
       backgroundColor: backgroundColor,
       body: CustomScrollView(
         slivers: [
-          // iOS 风格导航栏
-          CupertinoSliverNavigationBar(
-            largeTitle: const Text('关于'),
-            backgroundColor: backgroundColor,
-            border: null,
-            leading: CupertinoButton(
-              padding: EdgeInsets.zero,
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                }
-              },
-              child: const Icon(CupertinoIcons.back, semanticLabel: '返回'),
-            ),
-          ),
+          settingsNavigationBar(context, '关于'),
           // App 信息头部
           SliverToBoxAdapter(child: _buildAppInfoHeader()),
           // 内容
-          SliverToBoxAdapter(
+          SettingsContentSliver(
             child: Column(
               children: [
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
                 // 检查更新
                 SettingSection(
                   title: '版本',
@@ -196,18 +189,18 @@ class _AboutPageState extends State<AboutPage> {
                       subtitle: isStoreRelease
                           ? '由 App Store 管理更新'
                           : '查看是否有新版本可用',
-                      leading: _buildIcon(
+                      leading: const SettingRowIcon(
                         CupertinoIcons.arrow_down_circle,
-                        tokens.primary,
                       ),
                       trailing: _checkingUpdate
                           ? const CupertinoActivityIndicator()
                           : null,
+                      showChevron: isStoreRelease,
                       onTap: _checkingUpdate ? null : _checkForUpdates,
                     ),
                   ],
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
                 // 项目信息
                 SettingSection(
                   title: '项目信息',
@@ -215,35 +208,26 @@ class _AboutPageState extends State<AboutPage> {
                     SettingActionTile(
                       title: '开源协议',
                       subtitle: '查看应用使用的开源协议',
-                      leading: _buildIcon(
-                        CupertinoIcons.doc_text,
-                        tokens.warning,
-                      ),
+                      leading: const SettingRowIcon(CupertinoIcons.doc_text),
                       onTap: () => context.goToLicenses(),
                     ),
                     SettingActionTile(
                       title: '上游贡献者',
                       subtitle: '查看上游阅读 Legado 贡献者',
-                      leading: _buildIcon(
-                        CupertinoIcons.person_2,
-                        tokens.success,
-                      ),
+                      leading: const SettingRowIcon(CupertinoIcons.person_2),
                       onTap: () => context.goToContributors(),
                     ),
                     SettingActionTile(
                       title: '上游更新日志',
                       subtitle: '查看上游阅读 Legado 版本历史',
-                      leading: _buildIcon(
-                        CupertinoIcons.clock,
-                        const Color(0xFFAF52DE),
-                      ),
+                      leading: const SettingRowIcon(CupertinoIcons.clock),
                       onTap: () => context.goToChangelog(),
                     ),
                   ],
                 ),
-                const SizedBox(height: 24),
-                _buildReleaseLinks(tokens),
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
+                _buildReleaseLinks(),
+                const SizedBox(height: 16),
                 // 版权信息
                 _buildCopyright(),
                 const SizedBox(height: 32),
@@ -256,58 +240,46 @@ class _AboutPageState extends State<AboutPage> {
   }
 
   Widget _buildAppInfoHeader() {
-    final tokens = AppColorTokens.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 32),
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final info = _appInfo;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
       child: Column(
         children: [
-          // App 图标
           Container(
-            width: 88,
-            height: 88,
+            width: 72,
+            height: 72,
             decoration: BoxDecoration(
-              color: tokens.primary,
-              borderRadius: BorderRadius.circular(20),
-              boxShadow: [
-                BoxShadow(
-                  color: tokens.primary.withValues(alpha: 0.3),
-                  blurRadius: 20,
-                  offset: const Offset(0, 8),
-                ),
-              ],
+              color: scheme.primary,
+              borderRadius: BorderRadius.circular(18),
             ),
-            child: const Icon(
-              CupertinoIcons.book,
-              size: 48,
-              color: Colors.white,
-            ),
+            child: Icon(CupertinoIcons.book, size: 40, color: scheme.onPrimary),
           ),
           const SizedBox(height: 16),
-          // App 名称
           Text(
-            _appInfo?.appName ?? 'Legado iOS',
-            style: TextStyle(
-              fontSize: 24,
+            info?.appName ?? 'Legado iOS',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.headlineSmall?.copyWith(
               fontWeight: FontWeight.bold,
-              color: Theme.of(context).colorScheme.onSurface,
             ),
           ),
           const SizedBox(height: 8),
-          // 版本号
-          Text(
-            '版本 ${_appInfo?.version ?? '1.0.0'} (${_appInfo?.buildNumber ?? '1'})',
-            style: TextStyle(
-              fontSize: 15,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+          if (_loadingInfo)
+            const CupertinoActivityIndicator()
+          else
+            Text(
+              info == null
+                  ? '无法获取版本信息'
+                  : '版本 ${info.version} (${info.buildNumber})',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyLarge,
             ),
-          ),
           const SizedBox(height: 4),
-          // 描述
           Text(
             isStoreRelease ? 'App Store 发行' : '非商店发行',
-            style: TextStyle(
-              fontSize: 14,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
             ),
           ),
         ],
@@ -315,7 +287,7 @@ class _AboutPageState extends State<AboutPage> {
     );
   }
 
-  Widget _buildReleaseLinks(AppColorTokens tokens) {
+  Widget _buildReleaseLinks() {
     final supportUri = isStoreRelease
         ? storeReleaseMaterials.supportUri
         : Uri.https(
@@ -328,7 +300,7 @@ class _AboutPageState extends State<AboutPage> {
         SettingActionTile(
           title: '技术支持',
           subtitle: supportUri == null ? '尚未配置支持地址' : '联系当前发行项目',
-          leading: _buildIcon(CupertinoIcons.bubble_left, tokens.primary),
+          leading: const SettingRowIcon(CupertinoIcons.bubble_left),
           onTap: supportUri == null
               ? null
               : () => _launchUrl(supportUri.toString()),
@@ -336,13 +308,13 @@ class _AboutPageState extends State<AboutPage> {
         SettingActionTile(
           title: '隐私与安全',
           subtitle: '查看联网说明与隐私政策',
-          leading: _buildIcon(CupertinoIcons.shield, tokens.primary),
+          leading: const SettingRowIcon(CupertinoIcons.shield),
           onTap: () => context.pushNamed('settingsPrivacy'),
         ),
         SettingActionTile(
           title: '上游开源项目（致谢）',
           subtitle: '阅读 Legado · 与本 iOS 发行独立',
-          leading: _buildIcon(CupertinoIcons.link, tokens.systemGray),
+          leading: const SettingRowIcon(CupertinoIcons.link),
           onTap: () => _launchUrl('https://github.com/gedoor/legado'),
         ),
       ],
@@ -364,8 +336,19 @@ class _AboutPageState extends State<AboutPage> {
             ),
           ),
           const SizedBox(height: 4),
+          if (_appInfo case final info?) ...[
+            SelectableText(
+              info.packageName,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 4),
+          ],
           Text(
             'Released under GPL-3.0 License',
+            textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13,
               color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -373,18 +356,6 @@ class _AboutPageState extends State<AboutPage> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildIcon(IconData icon, Color color) {
-    return Container(
-      width: 30,
-      height: 30,
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Icon(icon, color: Colors.white, size: 18),
     );
   }
 

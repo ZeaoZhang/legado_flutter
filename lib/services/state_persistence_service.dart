@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
 import 'package:legado_ios/utils/logger.dart';
 
 /// Service for persisting and hydrating provider state
@@ -37,17 +38,17 @@ class StatePersistenceService {
         jsonString = jsonEncode(state);
       } else if (state is String) {
         jsonString = state;
-      } else if (state == null) {
-        await prefs.remove(stateKey);
-        return true;
-      } else {
+      } else if (state != null) {
         AppLogger.instance.warning(
           '[$_tag] Cannot persist state of type ${state.runtimeType} for key $key',
         );
         return false;
       }
 
-      final success = await prefs.setString(stateKey, jsonString);
+      final result = await SettingsService(
+        prefs,
+      ).savePreferences({stateKey: jsonString});
+      final success = result == SettingsSaveResult.saved;
 
       if (success) {
         AppLogger.instance.debug(

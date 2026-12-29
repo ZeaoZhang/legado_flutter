@@ -5,7 +5,13 @@ class ParsedUrlOption {
   final String url;
   final Map<String, String>? headers;
 
-  const ParsedUrlOption({required this.url, this.headers});
+  final Map<String, dynamic> options;
+
+  const ParsedUrlOption({
+    required this.url,
+    this.headers,
+    this.options = const {},
+  });
 }
 
 /// URL 选项解析器
@@ -79,7 +85,11 @@ class UrlOptionParser {
     final headers =
         _normalizeHeaders(optionMap['headers']) ??
         _normalizeHeaders(optionMap['header']);
-    return ParsedUrlOption(url: fallbackUrl, headers: headers);
+    return ParsedUrlOption(
+      url: fallbackUrl,
+      headers: headers,
+      options: optionMap,
+    );
   }
 
   static String _safeDecodeComponent(String text) {

@@ -143,11 +143,12 @@ class BackupRecoveryService {
 
   // 备份记录
   final List<BackupItem> _backupHistory = [];
+  late final Future<void> historyLoaded;
 
   BackupRecoveryService._internal({BackupConfig? config}) {
     _fileService = FileService();
     _config = config ?? const BackupConfig();
-    _loadBackupHistory();
+    historyLoaded = _loadBackupHistory();
   }
 
   factory BackupRecoveryService({BackupConfig? config}) {
@@ -175,7 +176,8 @@ class BackupRecoveryService {
     String? name,
     BackupProgressCallback? onProgress,
   }) async {
-    if (_isBackupRunning) {
+    await historyLoaded;
+    if (_isBackupRunning || _isRestoreRunning) {
       AppLogger.instance.debug('[BACKUP] Backup already running');
       return null;
     }
@@ -278,7 +280,8 @@ class BackupRecoveryService {
     String? name,
     BackupProgressCallback? onProgress,
   }) async {
-    if (_isBackupRunning) {
+    await historyLoaded;
+    if (_isBackupRunning || _isRestoreRunning) {
       AppLogger.instance.debug('[BACKUP] Backup already running');
       return null;
     }
@@ -286,12 +289,9 @@ class BackupRecoveryService {
     // 查找最近的完整备份
     final lastFullBackup = _backupHistory
         .where((item) => item.type == BackupType.full)
-        .cast<BackupItem?>()
-        .reduce(
-          (a, b) =>
-              (a?.createTime.isAfter(b?.createTime ?? DateTime(0)) ?? false)
-              ? a
-              : b,
+        .fold<BackupItem?>(
+          null,
+          (a, b) => a != null && a.createTime.isAfter(b.createTime) ? a : b,
         );
 
     if (lastFullBackup == null) {
@@ -334,6 +334,7 @@ class BackupRecoveryService {
           AppLogger.instance.error(
             '[BACKUP ERROR] Failed to backup file ${file.path}: $e',
           );
+          rethrow;
         }
       }
 
@@ -389,7 +390,8 @@ class BackupRecoveryService {
     RestoreOptions? options,
     BackupProgressCallback? onProgress,
   }) async {
-    if (_isRestoreRunning) {
+    await historyLoaded;
+    if (_isRestoreRunning || _isBackupRunning) {
       AppLogger.instance.debug('[BACKUP] Restore already running');
       return false;
     }
@@ -415,11 +417,21 @@ class BackupRecoveryService {
         }
       }
 
+      final items = <BackupItem>[];
       if (backupItem.type == BackupType.incremental) {
-        return await _restoreIncrementalBackup(backupItem, options, onProgress);
-      } else {
-        return await _restoreFullBackup(backupItem, options, onProgress);
+        final base = _backupHistory.firstWhere(
+          (item) =>
+              item.id == backupItem.metadata['baseBackup'] &&
+              item.type == BackupType.full,
+        );
+        if (options.verifyIntegrity && !await _verifyBackupIntegrity(base)) {
+          return false;
+        }
+        items.add(base);
       }
+      items.add(backupItem);
+      await _restoreFiles(items, options, onProgress);
+      return true;
     } catch (e) {
       AppLogger.instance.error('[BACKUP ERROR] Failed to restore backup: $e');
       return false;
@@ -498,7 +510,10 @@ class BackupRecoveryService {
 
     await targetDir.create(recursive: true);
 
-    await for (final entity in sourceDir.list(recursive: true)) {
+    await for (final entity in sourceDir.list(
+      recursive: true,
+      followLinks: false,
+    )) {
       if (entity is File) {
         try {
           final relativePath = path.relative(entity.path, from: sourceDir.path);
@@ -513,6 +528,7 @@ class BackupRecoveryService {
           AppLogger.instance.error(
             '[BACKUP ERROR] Failed to backup file ${entity.path}: $e',
           );
+          rethrow;
         }
       }
     }
@@ -549,7 +565,10 @@ class BackupRecoveryService {
       final sourcesDir = await _fileService.getSourcesDirectory();
 
       for (final dir in [booksDir, sourcesDir]) {
-        await for (final entity in dir.list(recursive: true)) {
+        await for (final entity in dir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
           if (entity is File) {
             final stat = entity.statSync();
             if (stat.modified.isAfter(since)) {
@@ -610,7 +629,10 @@ class BackupRecoveryService {
 
     try {
       if (await directory.exists()) {
-        await for (final entity in directory.list(recursive: true)) {
+        await for (final entity in directory.list(
+          recursive: true,
+          followLinks: false,
+        )) {
           if (entity is File) {
             size += await entity.length();
           }
@@ -630,8 +652,15 @@ class BackupRecoveryService {
     try {
       final files = <String>[];
 
-      await for (final entity in directory.list(recursive: true)) {
+      await for (final entity in directory.list(
+        recursive: true,
+        followLinks: false,
+      )) {
         if (entity is File) {
+          // 清单在计算校验值后生成，创建和恢复都只计算原始备份内容。
+          if (entity.path == path.join(directory.path, 'backup_info.json')) {
+            continue;
+          }
           final content = await entity.readAsBytes();
           final fileHash = sha256.convert(content).toString();
           files.add(
@@ -670,7 +699,8 @@ class BackupRecoveryService {
       }
 
       final currentChecksum = await _calculateDirectoryChecksum(backupDir);
-      return currentChecksum == backupItem.checksum;
+      return currentChecksum.isNotEmpty &&
+          currentChecksum == backupItem.checksum;
     } catch (e) {
       AppLogger.instance.error(
         '[BACKUP ERROR] Failed to verify backup integrity: $e',
@@ -679,119 +709,51 @@ class BackupRecoveryService {
     }
   }
 
-  /// 恢复完整备份
-  Future<bool> _restoreFullBackup(
-    BackupItem backupItem,
+  /// 合并已校验的基础备份与增量。先选定最新版本，再决定是否保留本机同名文件。
+  Future<void> _restoreFiles(
+    List<BackupItem> items,
     RestoreOptions options,
     BackupProgressCallback? onProgress,
   ) async {
-    try {
-      final backupDir = Directory(backupItem.path);
-      final appDir = await _fileService.getAppDocumentsDirectory();
-
-      // 计算需要恢复的文件数量
-      final files = <File>[];
-      await for (final entity in backupDir.list(recursive: true)) {
-        if (entity is File && !entity.path.endsWith('backup_info.json')) {
-          files.add(entity);
+    final root =
+        options.targetDirectory ??
+        (await _fileService.getAppDocumentsDirectory()).path;
+    final files = <String, File>{};
+    for (final item in items) {
+      final directory = Directory(item.path);
+      await for (final entity in directory.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is! File) continue;
+        final relative = path.relative(entity.path, from: directory.path);
+        final folder = path.split(relative).first;
+        // 只恢复本机文件备份的两个数据目录，清单和差异信息留在备份内。
+        if (folder != 'books' && folder != 'sources') continue;
+        final types = options.fileTypes;
+        if (types != null &&
+            !types.contains(path.extension(relative).toLowerCase())) {
+          continue;
         }
+        files[relative] = entity;
       }
-
-      int processedFiles = 0;
-
-      for (final file in files) {
-        try {
-          final relativePath = path.relative(file.path, from: backupDir.path);
-          final targetPath = path.join(
-            options.targetDirectory ?? appDir.path,
-            relativePath,
-          );
-
-          final targetFile = File(targetPath);
-
-          // 检查是否需要覆盖
-          if (await targetFile.exists() && !options.overwriteExisting) {
-            continue;
-          }
-
-          // 检查文件类型过滤
-          if (options.fileTypes != null) {
-            final ext = path.extension(file.path).toLowerCase();
-            if (!options.fileTypes!.contains(ext)) {
-              continue;
-            }
-          }
-
-          await targetFile.parent.create(recursive: true);
-          await file.copy(targetFile.path);
-
-          processedFiles++;
-          final progress = processedFiles / files.length;
-          onProgress?.call('恢复文件', progress, path.basename(file.path));
-        } catch (e) {
-          AppLogger.instance.error(
-            '[BACKUP ERROR] Failed to restore file ${file.path}: $e',
-          );
-        }
-      }
-
-      onProgress?.call('恢复完成', 1.0, '');
-      AppLogger.instance.debug('[BACKUP] Full backup restored successfully');
-      return true;
-    } catch (e) {
-      AppLogger.instance.error(
-        '[BACKUP ERROR] Failed to restore full backup: $e',
-      );
-      return false;
     }
-  }
 
-  /// 恢复增量备份
-  Future<bool> _restoreIncrementalBackup(
-    BackupItem backupItem,
-    RestoreOptions options,
-    BackupProgressCallback? onProgress,
-  ) async {
-    try {
-      // 首先需要恢复基础的完整备份
-      final baseBackupId = backupItem.metadata['baseBackup'] as String?;
-      if (baseBackupId == null) {
-        throw Exception('Base backup ID not found');
+    var processed = 0;
+    for (final entry in files.entries) {
+      final target = File(path.join(root, entry.key));
+      if (options.overwriteExisting || !await target.exists()) {
+        await target.parent.create(recursive: true);
+        await entry.value.copy(target.path);
       }
-
-      final baseBackup = _backupHistory.firstWhere(
-        (item) => item.id == baseBackupId,
-        orElse: () => throw Exception('Base backup not found: $baseBackupId'),
+      processed++;
+      onProgress?.call(
+        '恢复文件',
+        processed / files.length,
+        path.basename(entry.key),
       );
-
-      onProgress?.call('恢复基础备份', 0.0, '');
-      final baseRestored = await _restoreFullBackup(baseBackup, options, (
-        op,
-        progress,
-        file,
-      ) {
-        onProgress?.call('恢复基础备份', progress * 0.7, file);
-      });
-
-      if (!baseRestored) {
-        throw Exception('Failed to restore base backup');
-      }
-
-      // 然后恢复增量部分
-      onProgress?.call('恢复增量部分', 0.7, '');
-      return await _restoreFullBackup(backupItem, options, (
-        op,
-        progress,
-        file,
-      ) {
-        onProgress?.call('恢复增量部分', 0.7 + progress * 0.3, file);
-      });
-    } catch (e) {
-      AppLogger.instance.error(
-        '[BACKUP ERROR] Failed to restore incremental backup: $e',
-      );
-      return false;
     }
+    onProgress?.call('恢复完成', 1.0, '');
   }
 
   /// 清理旧备份
@@ -804,8 +766,14 @@ class BackupRecoveryService {
       // 按创建时间排序，保留最新的备份
       _backupHistory.sort((a, b) => b.createTime.compareTo(a.createTime));
 
+      final retainedBases = _backupHistory
+          .take(_config.maxBackupCount)
+          .map((item) => item.metadata['baseBackup'])
+          .whereType<String>()
+          .toSet();
       final backupsToDelete = _backupHistory
           .skip(_config.maxBackupCount)
+          .where((item) => !retainedBases.contains(item.id))
           .toList();
 
       for (final backup in backupsToDelete) {

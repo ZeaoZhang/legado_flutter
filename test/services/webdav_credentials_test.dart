@@ -5,6 +5,22 @@ import 'package:legado_ios/services/sync/sync_run_gate.dart';
 import 'package:legado_ios/services/webdav/webdav_service.dart';
 import 'package:legado_ios/models/webdav_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+
+class _RejectPassword extends InMemorySharedPreferencesStore {
+  _RejectPassword() : super.empty();
+  bool reject = false;
+  @override
+  Future<bool> remove(String key) async =>
+      reject && key.endsWith('webdav_password') ? false : super.remove(key);
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async =>
+      reject && key.endsWith('webdav_password')
+      ? false
+      : super.setValue(valueType, key, value);
+}
 
 class _Connected extends WebDavService {
   _Connected() : super.testing(ping: (_) async {});
@@ -50,6 +66,7 @@ void main() {
           if (rejectReadback) throw PlatformException(code: 'locked');
           return saved;
         case 'delete':
+          if (fail) throw PlatformException(code: 'locked');
           saved = null;
           return null;
         default:
@@ -191,6 +208,72 @@ void main() {
     }
     await service.configure(service.config!.copyWith(username: 'other'));
     expect(service.config?.username, 'other');
+  });
+
+  test('非钥匙串存储写入失败保留原 WebDAV 账号，冷启动也不混用两组配置', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final store = _RejectPassword();
+    SharedPreferencesStorePlatform.instance = store;
+    final service = _Connected();
+    const first = WebDavConfig(
+      url: 'https://first.invalid',
+      username: 'reader',
+      password: 'sample',
+    );
+    await service.configure(first);
+    store.reject = true;
+    await expectLater(
+      service.configure(
+        const WebDavConfig(
+          url: 'https://second.invalid',
+          username: 'other',
+          password: 'new',
+        ),
+      ),
+      throwsException,
+    );
+    expect(service.config?.url, first.url);
+    SharedPreferences.resetStatic();
+    final reopened = _Connected();
+    await reopened.init();
+    expect(reopened.config?.toJson(), first.toJson());
+  });
+
+  test('钥匙串拒绝清除时恢复已保存的账号标记', () async {
+    final service = _Connected();
+    await service.init();
+    fail = true;
+    await expectLater(service.clearConfiguration(), throwsException);
+    expect(service.isConfigured, isTrue);
+    fail = false;
+    SharedPreferences.resetStatic();
+    final reopened = _Connected();
+    await reopened.init();
+    expect(reopened.config?.username, 'reader');
+  });
+
+  test('非钥匙串存储清除失败不会误报成功或留下部分登录信息', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final store = _RejectPassword();
+    SharedPreferencesStorePlatform.instance = store;
+    final service = _Connected();
+    const original = WebDavConfig(
+      url: 'https://first.invalid',
+      username: 'reader',
+      password: 'sample',
+    );
+    await service.configure(original);
+    store.reject = true;
+    await expectLater(service.clearConfiguration(), throwsException);
+    expect(service.config?.toJson(), original.toJson());
+    SharedPreferences.resetStatic();
+    final reopened = _Connected();
+    await reopened.init();
+    expect(reopened.config?.toJson(), original.toJson());
+    store.reject = false;
+    await reopened.clearConfiguration();
+    expect(reopened.config, isNull);
+    expect(reopened.hasSavedAccount, isFalse);
   });
 
   test('connection validation cannot expose the candidate account', () async {

@@ -3,7 +3,9 @@ import 'package:provider/provider.dart';
 import 'package:legado_ios/providers/theme_provider.dart';
 import 'package:legado_ios/models/custom_theme.dart';
 import 'package:legado_ios/pages/settings/theme/theme_preview_dialog.dart';
+import 'package:legado_ios/pages/settings/widgets/setting_save_feedback.dart';
 import 'package:legado_ios/utils/app_router.dart';
+import 'package:legado_ios/utils/share_helper.dart';
 
 /// Theme gallery page for browsing and selecting themes
 class ThemeGalleryPage extends StatefulWidget {
@@ -196,22 +198,32 @@ class _ThemeGalleryPageState extends State<ThemeGalleryPage>
   }
 
   void _onThemeTap(BuildContext context, CustomTheme theme) {
-    final themeProvider = context.read<ThemeProvider>();
-
-    // Show preview dialog
-    showDialog(
+    showDialog<void>(
       context: context,
-      builder: (context) => ThemePreviewDialog(
+      builder: (dialogContext) => ThemePreviewDialog(
         theme: theme,
         onApply: () {
-          themeProvider.applyTheme(theme);
-          Navigator.pop(context);
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text('已应用主题: ${theme.name}')));
+          Navigator.pop(dialogContext);
+          _applyTheme(theme);
         },
       ),
     );
+  }
+
+  Future<void> _applyTheme(CustomTheme theme) async {
+    final result = context.read<ThemeProvider>().applyTheme(
+      theme,
+      stopSchedule: true,
+    );
+    final saved = await result;
+    if (!mounted) return;
+    if (!saved) {
+      await saveSetting(context, result, label: '主题');
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text('已应用主题: ${theme.name}')));
   }
 
   void _showThemeOptions(BuildContext context, CustomTheme theme) {
@@ -219,85 +231,91 @@ class _ThemeGalleryPageState extends State<ThemeGalleryPage>
 
     showModalBottomSheet(
       context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.check),
-              title: const Text('应用主题'),
-              onTap: () {
-                Navigator.pop(context);
-                themeProvider.applyTheme(theme);
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(SnackBar(content: Text('已应用主题: ${theme.name}')));
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.visibility),
-              title: const Text('预览主题'),
-              onTap: () {
-                Navigator.pop(context);
-                _onThemeTap(context, theme);
-              },
-            ),
-            if (!theme.isPreset) ...[
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               ListTile(
-                leading: const Icon(Icons.edit),
-                title: const Text('编辑主题'),
+                leading: const Icon(Icons.check),
+                title: const Text('应用主题'),
                 onTap: () {
-                  Navigator.pop(context);
-                  context.goToThemeEditor(theme);
+                  Navigator.pop(sheetContext);
+                  _applyTheme(theme);
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.copy),
-                title: const Text('复制主题'),
+                leading: const Icon(Icons.visibility),
+                title: const Text('预览主题'),
                 onTap: () {
-                  Navigator.pop(context);
-                  final newTheme = theme.copyWith(
-                    id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
-                    name: '${theme.name} (副本)',
-                    isPreset: false,
+                  Navigator.pop(sheetContext);
+                  _onThemeTap(context, theme);
+                },
+              ),
+              if (!theme.isPreset) ...[
+                ListTile(
+                  leading: const Icon(Icons.edit),
+                  title: const Text('编辑主题'),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    context.goToThemeEditor(theme);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.copy),
+                  title: const Text('复制主题'),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    final newTheme = theme.copyWith(
+                      id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
+                      name: '${theme.name} (副本)',
+                      isPreset: false,
+                    );
+                    context.goToThemeEditor(newTheme);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.delete, color: Colors.red),
+                  title: const Text(
+                    '删除主题',
+                    style: TextStyle(color: Colors.red),
+                  ),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _showDeleteConfirmation(context, theme);
+                  },
+                ),
+              ] else ...[
+                ListTile(
+                  leading: const Icon(Icons.copy),
+                  title: const Text('基于此主题创建'),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    final newTheme = theme.copyWith(
+                      id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
+                      name: '${theme.name} (自定义)',
+                      isPreset: false,
+                    );
+                    context.goToThemeEditor(newTheme);
+                  },
+                ),
+              ],
+              ListTile(
+                leading: const Icon(Icons.share),
+                title: const Text('分享主题'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  ShareHelper.shareText(
+                    themeProvider.exportThemeToJson(theme),
+                    subject: theme.name,
+                    context: context,
                   );
-                  context.goToThemeEditor(newTheme);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.delete, color: Colors.red),
-                title: const Text('删除主题', style: TextStyle(color: Colors.red)),
-                onTap: () {
-                  Navigator.pop(context);
-                  _showDeleteConfirmation(context, theme);
-                },
-              ),
-            ] else ...[
-              ListTile(
-                leading: const Icon(Icons.copy),
-                title: const Text('基于此主题创建'),
-                onTap: () {
-                  Navigator.pop(context);
-                  final newTheme = theme.copyWith(
-                    id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
-                    name: '${theme.name} (自定义)',
-                    isPreset: false,
-                  );
-                  context.goToThemeEditor(newTheme);
                 },
               ),
             ],
-            ListTile(
-              leading: const Icon(Icons.share),
-              title: const Text('分享主题'),
-              onTap: () {
-                Navigator.pop(context);
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('功能开发中')));
-              },
-            ),
-          ],
+          ),
         ),
       ),
     );

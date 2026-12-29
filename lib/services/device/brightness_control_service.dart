@@ -1,6 +1,8 @@
 import 'package:legado_ios/utils/logger.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:screen_brightness/screen_brightness.dart';
+import 'package:synchronized/synchronized.dart';
 
 abstract class BrightnessControlService {
   Future<double> getCurrentBrightness();
@@ -17,11 +19,49 @@ abstract class BrightnessControlService {
 
 class ScreenBrightnessControlService implements BrightnessControlService {
   static const MethodChannel _channel = MethodChannel('legado_ios/brightness');
+  // Each reader creates a service, but all of them use the same UIScreen.
+  static final _iosScreen = Lock();
+  static bool get _isIOS =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+  int _writeRevision = 0;
+
+  Future<void> _writeIOS(double? value) {
+    final revision = ++_writeRevision;
+    return _iosScreen.synchronized(() async {
+      if (revision != _writeRevision) return;
+      final screen = ScreenBrightness.instance;
+      final custom = await screen.hasApplicationScreenBrightnessChanged;
+      if (!custom && value == null) return;
+      final initial = custom ? null : await screen.application;
+      // The plugin returns before animated frames have finished writing.
+      final animated = await screen.isAnimate;
+      if (animated) await screen.setAnimate(false);
+      try {
+        if (value == null) {
+          await screen.resetApplicationScreenBrightness();
+        } else {
+          await screen.setApplicationScreenBrightness(value);
+          if (initial != null) {
+            // On iOS, while an app override is active, this only updates the
+            // plugin's reset target. It otherwise uses the value from launch.
+            await screen.setSystemScreenBrightness(initial);
+          }
+        }
+      } finally {
+        if (animated) await screen.setAnimate(true);
+      }
+    });
+  }
 
   /// 获取当前屏幕亮度
   @override
   Future<double> getCurrentBrightness() async {
     try {
+      if (_isIOS) {
+        return await _iosScreen.synchronized(
+          () => ScreenBrightness().application,
+        );
+      }
       return await ScreenBrightness().application;
     } catch (e) {
       AppLogger.instance.debug('获取屏幕亮度失败: $e');
@@ -35,9 +75,13 @@ class ScreenBrightnessControlService implements BrightnessControlService {
     try {
       // 确保亮度值在有效范围内
       final clampedBrightness = brightness.clamp(0.0, 1.0);
-      await ScreenBrightness().setApplicationScreenBrightness(
-        clampedBrightness,
-      );
+      if (_isIOS) {
+        await _writeIOS(clampedBrightness);
+      } else {
+        await ScreenBrightness().setApplicationScreenBrightness(
+          clampedBrightness,
+        );
+      }
     } catch (e) {
       AppLogger.instance.debug('设置屏幕亮度失败: $e');
       // 如果插件失败，尝试使用原生方法
@@ -49,7 +93,11 @@ class ScreenBrightnessControlService implements BrightnessControlService {
   @override
   Future<void> resetBrightness() async {
     try {
-      await ScreenBrightness().resetApplicationScreenBrightness();
+      if (_isIOS) {
+        await _writeIOS(null);
+      } else {
+        await ScreenBrightness().resetApplicationScreenBrightness();
+      }
     } catch (e) {
       AppLogger.instance.debug('重置屏幕亮度失败: $e');
     }

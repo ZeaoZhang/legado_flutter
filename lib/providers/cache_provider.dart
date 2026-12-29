@@ -5,6 +5,8 @@ import 'package:legado_ios/models/book_type.dart';
 import 'package:legado_ios/models/cache_info.dart';
 import 'package:legado_ios/services/cache/cache_management_service.dart';
 import 'package:legado_ios/services/cache/chapter_cache_service.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
+import 'package:synchronized/synchronized.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/repositories/book_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,8 +17,6 @@ import 'package:legado_ios/utils/logger.dart';
 /// 缓存管理Provider
 /// 管理缓存相关的状态和业务逻辑
 class CacheProvider with ChangeNotifier {
-  static const String _autoClearDaysKey = 'cache.auto_clear_days';
-  static const String _autoCleanEnabledKey = 'cache.auto_clean_enabled';
   static const String _cacheSizeLimitKey = 'cache.size_limit_mb';
 
   final CacheManagementService _cacheService;
@@ -33,10 +33,11 @@ class CacheProvider with ChangeNotifier {
   List<CacheTask> _tasks = [];
   bool _isLoading = false;
   String? _error;
+  String? _preferenceError;
 
   // 缓存设置
   int _maxConcurrent = ChapterCacheService.defaultConcurrentDownloads;
-  int _autoClearDays = 30;
+  int _autoClearDays = CacheManagementService.defaultRetentionDays;
   bool _autoCleanEnabled = false;
   int _cacheSizeLimit = 500; // MB
 
@@ -46,7 +47,7 @@ class CacheProvider with ChangeNotifier {
   Map<String, BookCacheInfo> get bookCacheInfoMap => _bookCacheInfoMap;
   List<CacheTask> get tasks => _tasks;
   bool get isLoading => _isLoading;
-  String? get error => _error;
+  String? get error => _preferenceError ?? _error;
   int get maxConcurrent => _maxConcurrent;
   int get autoClearDays => _autoClearDays;
   bool get autoCleanEnabled => _autoCleanEnabled;
@@ -122,12 +123,21 @@ class CacheProvider with ChangeNotifier {
       _submitDownload(_cacheService.cacheUnreadChapters(book));
 
   /// 缓存指定章节范围
-  Future<CacheTask?> cacheChapterRange(Book book, int startIndex, int endIndex) =>
-      _submitDownload(_cacheService.cacheChapterRange(book, startIndex, endIndex));
+  Future<CacheTask?> cacheChapterRange(
+    Book book,
+    int startIndex,
+    int endIndex,
+  ) => _submitDownload(
+    _cacheService.cacheChapterRange(book, startIndex, endIndex),
+  );
 
   /// 缓存选定的章节
-  Future<CacheTask?> cacheSelectedChapters(Book book, List<int> selectedIndexes) =>
-      _submitDownload(_cacheService.cacheSelectedChapters(book, selectedIndexes));
+  Future<CacheTask?> cacheSelectedChapters(
+    Book book,
+    List<int> selectedIndexes,
+  ) => _submitDownload(
+    _cacheService.cacheSelectedChapters(book, selectedIndexes),
+  );
 
   Future<CacheTask?> cacheChapterUrls(Book book, List<String> urls) =>
       _submitDownload(_cacheService.cacheChapterUrls(book, urls));
@@ -231,9 +241,9 @@ class CacheProvider with ChangeNotifier {
   }
 
   /// 清理旧缓存
-  Future<int> clearOldCache() async {
+  Future<int> clearOldCache(int days) async {
     try {
-      final count = await _cacheService.clearOldCache(_autoClearDays);
+      final count = await _cacheService.clearOldCache(days);
       await loadCacheStatistics();
       return count;
     } catch (e) {
@@ -424,58 +434,85 @@ class CacheProvider with ChangeNotifier {
 
   // ===== 设置管理 =====
 
-  /// 设置最大并发数
-  Future<void> setMaxConcurrent(int value) async {
-    _maxConcurrent = value.clamp(
-      ChapterCacheService.minConcurrentDownloads,
-      ChapterCacheService.maxConcurrentDownloads,
-    );
-    final saved = ChapterCacheService.saveConcurrentDownloads(_maxConcurrent);
-    notifyListeners();
+  final _preferenceWrites = Lock();
+  bool _disposed = false;
+
+  Future<bool> _savePreference(
+    Map<String, Object> Function(SharedPreferences prefs) entries,
+    VoidCallback publish,
+  ) => _preferenceWrites.synchronized(() async {
     try {
-      await saved;
-    } catch (e) {
-      _setError('保存缓存并发设置失败: $e');
+      final prefs = await SharedPreferences.getInstance();
+      final result = await SettingsService(
+        prefs,
+      ).savePreferences(entries(prefs));
+      if (result != SettingsSaveResult.saved) throw StateError('缓存偏好未保存');
+      publish();
+      _preferenceError = null;
+      if (!_disposed) notifyListeners();
+      return true;
+    } catch (_) {
+      _preferenceError = '缓存设置保存失败，请重试';
+      if (!_disposed) notifyListeners();
+      return false;
     }
+  });
+
+  Future<bool> setMaxConcurrent(int value) =>
+      _preferenceWrites.synchronized(() async {
+        final limit = value.clamp(
+          ChapterCacheService.minConcurrentDownloads,
+          ChapterCacheService.maxConcurrentDownloads,
+        );
+        try {
+          await ChapterCacheService.saveConcurrentDownloads(limit);
+          _maxConcurrent = limit;
+          _preferenceError = null;
+          if (!_disposed) notifyListeners();
+          return true;
+        } catch (_) {
+          _preferenceError = '缓存并发设置保存失败，请重试';
+          if (!_disposed) notifyListeners();
+          return false;
+        }
+      });
+
+  Future<bool> setAutoClearDays(int value) {
+    if (!CacheManagementService.retentionDays.contains(value)) {
+      return Future.value(false);
+    }
+    return _savePreference(
+      (prefs) => {
+        CacheManagementService.autoClearDaysKey: value,
+        if (CacheManagementService.readRetentionDays(prefs) == null)
+          CacheManagementService.autoCleanEnabledKey: false,
+      },
+      () => _autoClearDays = value,
+    );
   }
 
-  /// 设置自动清理天数
-  void setAutoClearDays(int value) {
-    _autoClearDays = value;
-    notifyListeners();
-    _saveSettings();
-  }
+  Future<bool> setAutoCleanEnabled(bool value) => _savePreference(
+    (prefs) => {
+      if (value && CacheManagementService.readRetentionDays(prefs) == null)
+        CacheManagementService.autoClearDaysKey: _autoClearDays,
+      CacheManagementService.autoCleanEnabledKey: value,
+    },
+    () => _autoCleanEnabled = value,
+  );
 
-  /// 设置自动清理开关
-  void setAutoCleanEnabled(bool value) {
-    _autoCleanEnabled = value;
-    notifyListeners();
-    _saveSettings();
-  }
-
-  /// 设置缓存大小限制（MB）
-  void setCacheSizeLimit(int value) {
-    _cacheSizeLimit = value;
-    notifyListeners();
-    _saveSettings();
-  }
-
-  /// 保存设置
-  Future<void> _saveSettings() async {
-    final prefs = await SharedPreferences.getInstance();
-    await Future.wait([
-      prefs.setInt(_autoClearDaysKey, _autoClearDays),
-      prefs.setBool(_autoCleanEnabledKey, _autoCleanEnabled),
-      prefs.setInt(_cacheSizeLimitKey, _cacheSizeLimit),
-    ]);
-  }
+  Future<bool> setCacheSizeLimit(int value) => _savePreference(
+    (_) => {_cacheSizeLimitKey: value},
+    () => _cacheSizeLimit = value,
+  );
 
   Future<void> _loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
     _maxConcurrent = ChapterCacheService.readConcurrentDownloads(prefs);
-    _autoClearDays = prefs.getInt(_autoClearDaysKey) ?? _autoClearDays;
+    final days = CacheManagementService.readRetentionDays(prefs);
+    _autoClearDays = days ?? CacheManagementService.defaultRetentionDays;
     _autoCleanEnabled =
-        prefs.getBool(_autoCleanEnabledKey) ?? _autoCleanEnabled;
+        days != null &&
+        prefs.get(CacheManagementService.autoCleanEnabledKey) == true;
     _cacheSizeLimit = prefs.getInt(_cacheSizeLimitKey) ?? _cacheSizeLimit;
   }
 
@@ -487,6 +524,7 @@ class CacheProvider with ChangeNotifier {
   }
 
   void _setError(String? value) {
+    _preferenceError = null;
     _error = value;
     if (value != null) {
       notifyListeners();
@@ -514,6 +552,7 @@ class CacheProvider with ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _cacheService.dispose();
     super.dispose();
   }

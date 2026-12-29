@@ -160,15 +160,9 @@ class WebServiceProvider extends ChangeNotifier {
 
   /// 更新端口并重启服务器（如果正在运行）
   Future<void> updatePort(int newPort) async {
-    final wasRunning = _isRunning;
-
-    if (wasRunning) {
-      await stopServer();
-    }
-
-    if (wasRunning) {
-      await startServer(port: newPort);
-    }
+    if (!_isRunning || port == newPort) return;
+    await stopServer();
+    if (!_isRunning) await startServer(port: newPort);
   }
 
   /// 设置错误

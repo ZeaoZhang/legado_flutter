@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:legado_ios/widgets/common/app_color_tokens.dart';
+import 'package:legado_ios/widgets/common/ios_style_widgets.dart';
 
-/// Text field setting widget
-class SettingTextField extends StatefulWidget {
+/// 文本值在弹窗中编辑，返回或取消时保留原值。
+class SettingTextField extends StatelessWidget {
   final String title;
   final String? subtitle;
   final Widget? leading;
@@ -29,112 +29,66 @@ class SettingTextField extends StatefulWidget {
   });
 
   @override
-  State<SettingTextField> createState() => _SettingTextFieldState();
-}
-
-class _SettingTextFieldState extends State<SettingTextField> {
-  late TextEditingController _controller;
-  bool _isEditing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: widget.value);
-  }
-
-  @override
-  void didUpdateWidget(SettingTextField oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.value != oldWidget.value && !_isEditing) {
-      _controller.text = widget.value;
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _onEditingComplete() {
-    setState(() {
-      _isEditing = false;
-    });
-    widget.onChanged(_controller.text);
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final tokens = AppColorTokens.of(context);
+    return IOSListTile(
+      leading: leading,
+      title: title,
+      subtitle: subtitle,
+      onTap: enabled ? () => _edit(context) : null,
+    );
+  }
 
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: tokens.separator, width: 0.5)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              if (widget.leading != null) ...[
-                SizedBox(width: 28, child: Center(child: widget.leading)),
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      widget.title,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: widget.enabled
-                            ? null
-                            : colorScheme.onSurface.withValues(alpha: 0.38),
-                      ),
-                    ),
-                    if (widget.subtitle != null)
-                      Text(
-                        widget.subtitle!,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: widget.enabled
-                              ? tokens.subtitleText
-                              : colorScheme.onSurface.withValues(alpha: 0.38),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
+  Future<void> _edit(BuildContext context) async {
+    final field = GlobalKey<FormFieldState<String>>();
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialog) {
+        void save() {
+          final state = field.currentState;
+          if (state != null && state.validate()) {
+            Navigator.of(dialog).pop(state.value);
+          }
+        }
+
+        return AlertDialog(
+          scrollable: true,
+          title: Text(title),
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 12,
           ),
-          const SizedBox(height: 8),
-          Semantics(
-            label: widget.title,
-            child: TextField(
-              controller: _controller,
-              enabled: widget.enabled,
-              keyboardType: widget.keyboardType,
-              maxLines: widget.maxLines,
+          content: SizedBox(
+            width: 420,
+            child: TextFormField(
+              key: field,
+              initialValue: value,
+              autofocus: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: keyboardType,
+              textInputAction: TextInputAction.done,
+              maxLines: maxLines,
+              validator: validator,
               decoration: InputDecoration(
-                hintText: widget.hint,
+                hintText: hint,
+                errorMaxLines: 3,
                 border: const OutlineInputBorder(),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
               ),
-              onChanged: (value) {
-                setState(() {
-                  _isEditing = true;
-                });
-              },
-              onSubmitted: (value) => _onEditingComplete(),
+              onFieldSubmitted: (_) => save(),
             ),
           ),
-        ],
-      ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialog).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(onPressed: save, child: const Text('保存')),
+          ],
+        );
+      },
     );
+    if (context.mounted && result != null && result != value) {
+      onChanged(result);
+    }
   }
 }

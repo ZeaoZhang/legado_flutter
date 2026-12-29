@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:legado_ios/widgets/common/confirm_discard.dart';
 import 'package:provider/provider.dart';
 import 'package:legado_ios/models/http_tts.dart';
+import 'package:legado_ios/services/tts/http_speech_session.dart';
 import 'package:legado_ios/providers/tts_config_provider.dart';
 
 class HttpTTSEditScreen extends StatefulWidget {
@@ -26,6 +27,7 @@ class _HttpTTSEditScreenState extends State<HttpTTSEditScreen> {
   late TextEditingController _loginCheckJsController;
 
   bool _enabledCookieJar = false;
+  bool _enabled = true;
   bool _isLoading = false;
   bool _dirty = false;
 
@@ -66,6 +68,7 @@ class _HttpTTSEditScreenState extends State<HttpTTSEditScreen> {
     );
 
     _enabledCookieJar = tts?.enabledCookieJar ?? false;
+    _enabled = tts?.enabled ?? true;
   }
 
   @override
@@ -112,19 +115,22 @@ class _HttpTTSEditScreenState extends State<HttpTTSEditScreen> {
             : Form(
                 key: _formKey,
                 onChanged: _markChanged,
-                child: ListView(
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.all(16),
-                  children: [
-                    _buildBasicInfoSection(),
-                    const SizedBox(height: 24),
-                    _buildAdvancedSection(),
-                    const SizedBox(height: 24),
-                    _buildLoginSection(),
-                    const SizedBox(height: 24),
-                    _buildJavaScriptSection(),
-                    const SizedBox(height: 24),
-                    _buildHelpSection(),
-                  ],
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildBasicInfoSection(),
+                      const SizedBox(height: 24),
+                      _buildAdvancedSection(),
+                      const SizedBox(height: 24),
+                      _buildLoginSection(),
+                      const SizedBox(height: 24),
+                      _buildJavaScriptSection(),
+                      const SizedBox(height: 24),
+                      _buildHelpSection(),
+                    ],
+                  ),
                 ),
               ),
       ),
@@ -170,7 +176,7 @@ class _HttpTTSEditScreenState extends State<HttpTTSEditScreen> {
                 if (value == null || value.trim().isEmpty) {
                   return '请输入URL';
                 }
-                if (!value.startsWith('http')) {
+                if (speechEndpoint(value) == null) {
                   return '请输入有效的HTTP/HTTPS URL';
                 }
                 return null;
@@ -206,11 +212,18 @@ class _HttpTTSEditScreenState extends State<HttpTTSEditScreen> {
             TextFormField(
               controller: _concurrentRateController,
               decoration: const InputDecoration(
-                labelText: '并发率',
-                hintText: '0表示无限制',
+                labelText: '并发合成段数',
+                helperText: '0 或 1 表示逐段合成，最多同时合成 8 段',
                 border: OutlineInputBorder(),
               ),
               keyboardType: TextInputType.number,
+              validator: (value) {
+                final count = int.tryParse(value?.trim() ?? '');
+                if (count == null || count < 0 || count > 8) {
+                  return '请输入 0 到 8 之间的整数';
+                }
+                return null;
+              },
             ),
             const SizedBox(height: 16),
             TextFormField(
@@ -223,6 +236,14 @@ class _HttpTTSEditScreenState extends State<HttpTTSEditScreen> {
               maxLines: 4,
             ),
             const SizedBox(height: 16),
+            SwitchListTile(
+              title: const Text('启用此服务'),
+              value: _enabled,
+              onChanged: (value) => setState(() {
+                _dirty = true;
+                _enabled = value;
+              }),
+            ),
             SwitchListTile(
               title: const Text('启用Cookie Jar'),
               subtitle: const Text('自动管理Cookie'),
@@ -326,11 +347,11 @@ class _HttpTTSEditScreenState extends State<HttpTTSEditScreen> {
             ),
             const SizedBox(height: 16),
             Text(
-              '• URL中可使用 {text} 占位符代表要朗读的文本\n'
-              '• 请求头可以是JSON格式，或每行一个键值对\n'
-              '• 并发率为0表示无限制，建议设置适当的限制\n'
-              '• 支持POST和GET请求，根据URL和内容类型自动判断\n'
-              '• JavaScript库可用于复杂的数据处理',
+              '• 使用 GET 时在网址中加入 {text} 或 {{content}}，正文会自动编码。\n'
+              '• 使用 POST 时填写不含正文标记的网址，内容类型选择 application/json 或 application/x-www-form-urlencoded，正文字段名为 text。\n'
+              '• 请求头可填写 JSON 对象，或每行一组名称和值。\n'
+              '• 登录检测脚本可调用 JS 库。音频响应的 result 为 true，文本响应的 result 为原文。\n'
+              '• 网络朗读会将文字发送给选定的服务，请仅使用可信服务。',
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
                 fontSize: 14,
@@ -343,63 +364,44 @@ class _HttpTTSEditScreenState extends State<HttpTTSEditScreen> {
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) {
+    final invalid = _formKey.currentState!.validateGranularly();
+    if (invalid.isNotEmpty) {
+      final field = invalid.first;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (field.mounted) {
+          Scrollable.ensureVisible(field.context, alignment: 0.35);
+        }
+      });
       return;
     }
 
     setState(() => _isLoading = true);
 
     try {
-      final httpTTS = _isEditing
-          ? widget.httpTTS!.copyWith(
-              name: _nameController.text.trim(),
-              url: _urlController.text.trim(),
-              contentType: _contentTypeController.text.trim().isEmpty
-                  ? null
-                  : _contentTypeController.text.trim(),
-              concurrentRate: _concurrentRateController.text.trim(),
-              loginUrl: _loginUrlController.text.trim().isEmpty
-                  ? null
-                  : _loginUrlController.text.trim(),
-              loginUi: _loginUiController.text.trim().isEmpty
-                  ? null
-                  : _loginUiController.text.trim(),
-              header: _headerController.text.trim().isEmpty
-                  ? null
-                  : _headerController.text.trim(),
-              jsLib: _jsLibController.text.trim().isEmpty
-                  ? null
-                  : _jsLibController.text.trim(),
-              enabledCookieJar: _enabledCookieJar,
-              loginCheckJs: _loginCheckJsController.text.trim().isEmpty
-                  ? null
-                  : _loginCheckJsController.text.trim(),
-              lastUpdateTime: DateTime.now().millisecondsSinceEpoch,
-            )
-          : HttpTTS.create(
-              name: _nameController.text.trim(),
-              url: _urlController.text.trim(),
-              contentType: _contentTypeController.text.trim().isEmpty
-                  ? null
-                  : _contentTypeController.text.trim(),
-              concurrentRate: _concurrentRateController.text.trim(),
-              loginUrl: _loginUrlController.text.trim().isEmpty
-                  ? null
-                  : _loginUrlController.text.trim(),
-              loginUi: _loginUiController.text.trim().isEmpty
-                  ? null
-                  : _loginUiController.text.trim(),
-              header: _headerController.text.trim().isEmpty
-                  ? null
-                  : _headerController.text.trim(),
-              jsLib: _jsLibController.text.trim().isEmpty
-                  ? null
-                  : _jsLibController.text.trim(),
-              enabledCookieJar: _enabledCookieJar,
-              loginCheckJs: _loginCheckJsController.text.trim().isEmpty
-                  ? null
-                  : _loginCheckJsController.text.trim(),
-            );
+      String? optional(TextEditingController field) {
+        final value = field.text.trim();
+        return value.isEmpty ? null : value;
+      }
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final httpTTS = HttpTTS(
+        id: widget.httpTTS?.id ?? now,
+        name: _nameController.text.trim(),
+        url: _urlController.text.trim(),
+        contentType: optional(_contentTypeController),
+        concurrentRate: _concurrentRateController.text.trim(),
+        loginUrl: optional(_loginUrlController),
+        loginUi: optional(_loginUiController),
+        header: optional(_headerController),
+        jsLib: optional(_jsLibController),
+        enabledCookieJar: _enabledCookieJar,
+        enabled: _enabled,
+        loginCheckJs: optional(_loginCheckJsController),
+        lastUpdateTime: now,
+      );
+      if (httpTTS.header != null && httpTTS.headerMap == null) {
+        throw const FormatException('请求头应为 JSON 对象或每行一组名称和值');
+      }
 
       final provider = context.read<TTSConfigProvider>();
       if (_isEditing) {

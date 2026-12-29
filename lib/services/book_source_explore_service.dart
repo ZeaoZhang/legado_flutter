@@ -10,10 +10,11 @@ import 'package:legado_ios/models/explore_result.dart';
 import 'package:legado_ios/apis/source/book_source_rule_engine.dart';
 import 'package:legado_ios/apis/network/network_str_response.dart';
 import 'package:legado_ios/apis/network/http_client.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
 import 'package:legado_ios/utils/debug_logger.dart';
 import 'package:legado_ios/utils/lenient_json_decoder.dart';
 import 'package:legado_ios/services/cookie/cookie_warmup_service.dart';
-import 'package:legado_ios/services/book_source_fetch_service.dart';
+import 'package:legado_ios/services/enhanced_book_source_fetch_service.dart';
 import 'package:legado_ios/exceptions/needs_login_exception.dart';
 import 'package:legado_ios/services/javascript/js_engine.dart';
 import 'package:legado_ios/services/javascript/js_lib_cache.dart';
@@ -29,7 +30,7 @@ class BookSourceExploreService {
   static const String _exploreKindsPrefsKeyPrefix = 'explore_kinds_';
 
   final BookSourceRuleEngine _ruleEngine;
-  final BookSourceFetchService _fetchService;
+  final EnhancedBookSourceFetchService _fetchService;
 
   /// ExploreKinds 缓存，避免重复解析
   final Map<String, List<ExploreKind>> _exploreKindsCache = {};
@@ -47,9 +48,9 @@ class BookSourceExploreService {
 
   BookSourceExploreService({
     BookSourceRuleEngine? ruleEngine,
-    BookSourceFetchService? fetchService,
+    EnhancedBookSourceFetchService? fetchService,
   }) : _ruleEngine = ruleEngine ?? BookSourceRuleEngine.instance,
-       _fetchService = fetchService ?? BookSourceFetchService.instance;
+       _fetchService = fetchService ?? EnhancedBookSourceFetchService.instance;
 
   Future<SharedPreferences> _getPrefs() async {
     _prefs ??= await SharedPreferences.getInstance();
@@ -789,8 +790,12 @@ class BookSourceExploreService {
     final finalUrl = rule.buildPageUrl(page);
     DebugLogger.logDetail('请求URL', finalUrl, sourceUrl: sourceUrl);
 
+    final network = await SettingsService.currentNetwork();
     // 提取并检测 User-Agent
-    final userAgent = _extractUserAgent(source.header);
+    final userAgent = UserAgentRotator.forSource(
+      source.header,
+      network.effectiveUserAgent,
+    );
     DebugLogger.logDetail('User-Agent', userAgent, sourceUrl: sourceUrl);
 
     // 检测移动端 User-Agent 并发出警告
@@ -804,7 +809,7 @@ class BookSourceExploreService {
 
     // 使用统一抓取服务（带反爬能力）
     DebugLogger.logStatus('开始网络请求', sourceUrl: sourceUrl);
-    final networkResponse = await _fetchService.fetchPageWithAntiBot(
+    final networkResponse = await _fetchService.fetchPageWithFullEnhancement(
       source: source,
       originalUrl: rule.url,
       baseUrl: source.bookSourceUrl,
@@ -925,29 +930,6 @@ class BookSourceExploreService {
       nextPageUrl: nextPageUrl,
       currentPage: page,
     );
-  }
-
-  /// 从 header 字符串中提取 User-Agent
-  ///
-  /// 参考 legado Android HttpHelper.kt
-  String _extractUserAgent(String? header) {
-    if (header == null || header.isEmpty) {
-      return UserAgentRotator.userAgent;
-    }
-
-    // 解析 header 字符串（格式: "key1: value1\nkey2: value2"）
-    final lines = header.split('\n');
-    for (final line in lines) {
-      final parts = line.split(':');
-      if (parts.length >= 2) {
-        final key = parts[0].trim();
-        if (key.toLowerCase() == 'user-agent') {
-          return parts.sublist(1).join(':').trim();
-        }
-      }
-    }
-
-    return UserAgentRotator.userAgent;
   }
 
   /// 截断字符串用于日志输出，避免日志膨胀

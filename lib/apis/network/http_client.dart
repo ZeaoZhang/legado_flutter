@@ -13,7 +13,9 @@ import 'package:legado_ios/apis/network/rate_limit_manager.dart';
 import 'package:legado_ios/apis/network/request_cancellation.dart';
 import 'package:legado_ios/apis/network/proxy_manager.dart';
 import 'package:legado_ios/apis/network/proxy_config.dart';
+import 'package:legado_ios/apis/network/proxy_transport.dart';
 import 'package:legado_ios/apis/network/cookie_manager.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
 import 'package:legado_ios/utils/logger.dart';
 import 'package:legado_ios/apis/network/optimized_log_interceptor.dart';
 import 'package:legado_ios/services/cache/http_response_cache.dart';
@@ -28,15 +30,6 @@ import 'package:legado_ios/services/cache/http_response_cache.dart';
 /// 参考：legado Android AppConfig.kt 第548-554行
 class UserAgentRotator {
   static final math.Random _random = math.Random();
-
-  /// 默认 User-Agent (Chrome 桌面版)
-  /// 这是全局默认值，确保所有请求都使用桌面端 UA 避免移动端重定向问题
-  /// 更新至 Chrome 131（2024年12月最新稳定版）
-  static const String defaultUserAgent =
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-  /// 用户自定义 User-Agent (可通过设置修改)
-  static String? customUserAgent;
 
   /// UA 池 (用于反爬虫场景的随机轮换)
   /// 更新至 2024 年主流浏览器版本
@@ -53,12 +46,16 @@ class UserAgentRotator {
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
   ];
 
-  /// 获取当前生效的全局 User-Agent
-  /// 优先使用用户自定义，否则使用默认值
-  ///
-  /// 与 legado Android 的 AppConfig.userAgent 对应
-  static String get userAgent {
-    return customUserAgent ?? defaultUserAgent;
+  /// 导入预览和发现诊断使用同一套书源标识优先级。
+  static String forSource(String? header, String fallback) {
+    for (final line in (header ?? '').split('\n')) {
+      final colon = line.indexOf(':');
+      if (colon > 0 &&
+          line.substring(0, colon).trim().toLowerCase() == 'user-agent') {
+        return line.substring(colon + 1).trim();
+      }
+    }
+    return fallback;
   }
 
   /// 获取随机 User-Agent (用于反爬虫场景)
@@ -111,15 +108,15 @@ class HttpClient {
   /// 代理管理器
   ///
   /// 对外暴露为字段，避免不必要的 getter。
-  final ProxyManager proxyManager = ProxyManager();
+  final ProxyManager proxyManager;
+  final Future<List<io.InternetAddress>> Function(String)? _lookupProxyHost;
 
-  /// 反爬虫头部构建器 (静态工具类,无需实例化)
-  // AntiCrawlerHeaderBuilder 是静态工具类
-
-  /// 当前使用的代理配置(缓存)
-  ProxyConfig? _currentProxy;
-
-  HttpClient._internal({Dio? dio}) {
+  HttpClient._internal({
+    Dio? dio,
+    ProxyManager? proxyManager,
+    Future<List<io.InternetAddress>> Function(String)? lookupProxyHost,
+  }) : proxyManager = proxyManager ?? ProxyManager(),
+       _lookupProxyHost = lookupProxyHost {
     if (dio != null) {
       _dio = dio;
     } else {
@@ -127,10 +124,18 @@ class HttpClient {
     }
   }
 
-  factory HttpClient({Dio? dio}) {
-    if (dio != null) {
-      // For testing: create a new instance with the provided Dio
-      return HttpClient._internal(dio: dio);
+  factory HttpClient({
+    Dio? dio,
+    @visibleForTesting ProxyManager? proxyManager,
+    @visibleForTesting
+    Future<List<io.InternetAddress>> Function(String)? lookupProxyHost,
+  }) {
+    if (dio != null || proxyManager != null || lookupProxyHost != null) {
+      return HttpClient._internal(
+        dio: dio,
+        proxyManager: proxyManager,
+        lookupProxyHost: lookupProxyHost,
+      );
     }
     _instance ??= HttpClient._internal();
     return _instance!;
@@ -147,9 +152,6 @@ class HttpClient {
       receiveTimeout: const Duration(seconds: 60), // 与原版一致: 60秒
       sendTimeout: const Duration(seconds: 15), // 与原版一致: 15秒
       headers: {
-        // User-Agent: 与原版默认值一致 (Windows Chrome)
-        'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         // 与原版一致: 只发送以下3个头部
         'Keep-Alive': '300',
         'Connection': 'Keep-Alive',
@@ -202,79 +204,6 @@ class HttpClient {
     }
   }
 
-  /// 配置代理
-  ///
-  /// 根据enableProxy参数和ProxyManager状态配置HttpClient的代理设置。
-  /// 支持代理失败后自动切换和降级到直连。
-  void _configureProxy({required bool enableProxy}) {
-    if (!kIsWeb && _dio.httpClientAdapter is IOHttpClientAdapter) {
-      final adapter = _dio.httpClientAdapter as IOHttpClientAdapter;
-
-      if (enableProxy) {
-        // 尝试获取可用代理
-        final proxy = proxyManager.getNextProxy();
-
-        if (proxy != null && proxy != _currentProxy) {
-          // 代理配置变更,更新HttpClient
-          _currentProxy = proxy;
-
-          adapter.createHttpClient = () {
-            final client = io.HttpClient();
-
-            // 配置代理
-            client.findProxy = (uri) => proxy.toProxyString();
-
-            // 配置代理认证
-            if (proxy.username != null && proxy.password != null) {
-              client.addProxyCredentials(
-                proxy.host,
-                proxy.port,
-                'realm',
-                io.HttpClientBasicCredentials(proxy.username!, proxy.password!),
-              );
-            }
-
-            // 保持其他配置
-            client.badCertificateCallback = (cert, host, port) => true;
-            client.connectionTimeout = const Duration(seconds: 10);
-            client.idleTimeout = const Duration(seconds: 30);
-
-            return client;
-          };
-
-          AppLogger.instance.debug(
-            '[HttpClient] 代理已配置: ${proxy.toProxyString()}',
-          );
-        } else if (proxy == null && _currentProxy != null) {
-          // 所有代理不可用,降级到直连
-          _currentProxy = null;
-          _resetHttpClientAdapter();
-          AppLogger.instance.debug('[HttpClient] 所有代理不可用,降级到直连');
-        }
-      } else if (_currentProxy != null) {
-        // 禁用代理,重置为直连
-        _currentProxy = null;
-        _resetHttpClientAdapter();
-        AppLogger.instance.debug('[HttpClient] 代理已禁用,使用直连');
-      }
-    }
-  }
-
-  /// 重置HttpClient适配器为直连模式
-  void _resetHttpClientAdapter() {
-    if (!kIsWeb && _dio.httpClientAdapter is IOHttpClientAdapter) {
-      final adapter = _dio.httpClientAdapter as IOHttpClientAdapter;
-
-      adapter.createHttpClient = () {
-        final client = io.HttpClient();
-        client.badCertificateCallback = (cert, host, port) => true;
-        client.connectionTimeout = const Duration(seconds: 10);
-        client.idleTimeout = const Duration(seconds: 30);
-        return client;
-      };
-    }
-  }
-
   static String _decodeTextResponse(
     List<int> bytes,
     RequestOptions _,
@@ -303,8 +232,6 @@ class HttpClient {
     // 与 legado Android 原版保持一致的默认请求头
     // 参考: HttpHelper.kt:70-81
     final defaultHeaders = <String, dynamic>{
-      'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       'Keep-Alive': '300',
       'Connection': 'Keep-Alive',
       'Cache-Control': 'no-cache',
@@ -349,10 +276,6 @@ class HttpClient {
       );
     }
 
-    if (_dio.httpClientAdapter is! IOHttpClientAdapter) {
-      freshDio.httpClientAdapter = _dio.httpClientAdapter;
-    }
-
     return freshDio;
   }
 
@@ -375,7 +298,7 @@ class HttpClient {
         false, // 启用User-Agent轮换(反爬虫) - 已废弃,使用enableAntiCrawler
     bool enableAntiCrawler = false, // 启用完整的反爬虫增强(P0功能)
     bool enableEnhancedHeaders = false, // 启用增强请求头(Sec-Ch-Ua等)
-    bool enableProxy = false, // 启用代理支持(P1功能)
+    bool enableProxy = false,
     bool retainRawResponseBytes = false, // 显式保留响应字节，供 AnalyzeUrl.type 转 hex
     CancelToken? cancelToken,
   }) async {
@@ -412,10 +335,7 @@ class HttpClient {
     final normalizedUrl = _normalizeUrl(url);
 
     try {
-      // ========== 代理支持: 配置代理 ==========
-      if (enableProxy) {
-        _configureProxy(enableProxy: true);
-      }
+      if (enableProxy) await proxyManager.loadProxies();
 
       // ========== 反爬虫增强: 频率控制 ==========
       if (enableAntiCrawler) {
@@ -493,25 +413,7 @@ class HttpClient {
           );
         }
       } else {
-        // ========== 向后兼容: 旧的UA处理逻辑 ==========
-        const uaKey = 'User-Agent';
-        final existingUA = outgoingHeaders[uaKey]?.toString();
-
-        if (existingUA == null || existingUA.isEmpty) {
-          // 层级2: 请求中无 UA → 使用全局默认 (自动注入)
-          if (rotateUserAgent) {
-            outgoingHeaders[uaKey] = UserAgentRotator.getRandomUserAgent();
-            AppLogger.instance.debug('[HttpClient] 注入随机 User-Agent (反爬虫)');
-          } else {
-            outgoingHeaders[uaKey] = UserAgentRotator.userAgent;
-            AppLogger.instance.debug('[HttpClient] 注入全局默认 User-Agent');
-          }
-        } else if (UserAgentRotator.shouldRemoveUserAgent(existingUA)) {
-          // 层级3: 显式 "null" → 移除 UA 头
-          outgoingHeaders.remove(uaKey);
-          AppLogger.instance.debug('[HttpClient] 移除 User-Agent (显式 null)');
-        }
-        // 层级1: 请求中已有 UA → 保持不变 (书源自定义)
+        await _applyUserAgent(outgoingHeaders, rotate: rotateUserAgent);
       }
 
       // 按需对请求体进行编码和设置 Content-Type
@@ -569,57 +471,156 @@ class HttpClient {
       final baseHeaders = Map<String, dynamic>.from(outgoingHeaders);
       _removeHeaderIgnoreCase(baseHeaders, 'Cookie');
 
-      // 使用全新的 Dio 实例发送请求（解决单例连接池/状态污染问题）
-      final freshDio = _createFreshDio(
-        headers: baseHeaders,
-        connectTimeout: timeout ?? const Duration(seconds: 20),
-        receiveTimeout: const Duration(seconds: 60),
-        sendTimeout: const Duration(seconds: 30),
-        // Handle redirects one hop at a time so intermediate Set-Cookie
-        // headers can be persisted and destination-scoped cookies attached.
-        followRedirects: false,
-      );
-
-      Response<dynamic> response;
-      var attempt = 0;
-      while (true) {
-        response = await _requestFollowingRedirects(
-          dio: freshDio,
-          url: normalizedUrl,
-          data: outgoingData,
-          queryParameters: queryParameters,
-          options: options,
-          cancelToken: cancelToken,
-          requestHeaders: outgoingHeaders,
-          explicitCookie: explicitCookieHeader,
-          sendStoredCookies: sendStoredCookies,
-          persistCookies: enableCookieJar,
-        );
-        final statusCode = response.statusCode ?? 0;
-        final shouldRetryStatus =
-            (statusCode < 200 || statusCode >= 300) &&
-            attempt < statusRetries &&
-            !(response.headers['cf-mitigated']?.any(
-                  (value) => value.trim().toLowerCase() == 'challenge',
-                ) ??
-                false);
-        if (!shouldRetryStatus) {
-          break;
+      final verb = method.toUpperCase();
+      final canReplayBody =
+          outgoingData is! Stream && outgoingData is! FormData;
+      final canFailOver = canReplayBody && (verb == 'GET' || verb == 'HEAD');
+      final attempted = enableProxy ? <String>{} : null;
+      ProxyConfig? proxy;
+      if (attempted != null) {
+        final cancellation = cancelToken?.cancelError;
+        if (cancellation != null) throw cancellation;
+        proxy = proxyManager.getNextProxy(attempted: attempted);
+        if (proxy == null) {
+          throw StateError('书源已启用代理，请在代理设置中添加或启用可用的代理');
         }
-        if (cancelToken?.isCancelled == true) {
-          throw DioException.requestCancelled(
-            requestOptions: response.requestOptions,
-            reason: 'Request cancelled before status retry',
-          );
-        }
-
-        // A retry is a new HTTP exchange. Persist cookies from the failed
-        // response and refresh the next request's Cookie header first.
-        if (enableCookieJar) {
-          await _saveCookies(normalizedUrl, response);
-        }
-        attempt++;
       }
+
+      ProxyConfig? nextProxy() {
+        final cancellation = cancelToken?.cancelError;
+        if (cancellation != null) throw cancellation;
+        if (!canFailOver || attempted!.length > maxRetries) {
+          return null;
+        }
+        return proxyManager.getNextProxy(attempted: attempted);
+      }
+
+      final baseAdapter = _dio.httpClientAdapter;
+      final borrowedAdapter =
+          !enableProxy && baseAdapter is! IOHttpClientAdapter
+          ? baseAdapter
+          : null;
+      late Response<dynamic> response;
+      var statusAttempt = 0;
+      proxyAttempts:
+      while (true) {
+        final activeProxy = proxy;
+        final stopwatch = Stopwatch()..start();
+        final freshDio = _createFreshDio(
+          headers: baseHeaders,
+          connectTimeout: timeout ?? const Duration(seconds: 20),
+          receiveTimeout: const Duration(seconds: 60),
+          sendTimeout: const Duration(seconds: 30),
+          // Handle redirects one hop at a time to preserve cookie scope.
+          followRedirects: false,
+        );
+        if (borrowedAdapter != null) {
+          freshDio.httpClientAdapter.close(force: true);
+          freshDio.httpClientAdapter = borrowedAdapter;
+        }
+        try {
+          if (activeProxy != null) {
+            try {
+              await configureProxyTransport(
+                freshDio,
+                activeProxy,
+                lookupHost: _lookupProxyHost,
+                cancelToken: cancelToken,
+              );
+            } catch (error) {
+              if (error is! io.SocketException && error is! TimeoutException) {
+                rethrow;
+              }
+              throw DioException(
+                requestOptions: RequestOptions(
+                  path: normalizedUrl,
+                  method: method,
+                ),
+                type: error is TimeoutException
+                    ? DioExceptionType.connectionTimeout
+                    : DioExceptionType.connectionError,
+                error: error,
+                message: '代理主机解析失败',
+              );
+            }
+          }
+
+          while (true) {
+            response = await _requestFollowingRedirects(
+              dio: freshDio,
+              url: normalizedUrl,
+              data: outgoingData,
+              queryParameters: queryParameters,
+              options: options,
+              cancelToken: cancelToken,
+              requestHeaders: outgoingHeaders,
+              explicitCookie: explicitCookieHeader,
+              sendStoredCookies: sendStoredCookies,
+              persistCookies: enableCookieJar,
+            );
+            final statusCode = response.statusCode ?? 0;
+            if (activeProxy != null &&
+                statusCode == io.HttpStatus.proxyAuthenticationRequired) {
+              final cancellation = cancelToken?.cancelError;
+              if (cancellation != null) throw cancellation;
+              if (proxyManager.isCurrent(activeProxy)) {
+                proxyManager.markProxyFailure(activeProxy.id, '代理认证失败');
+              }
+              final replacement = nextProxy();
+              if (replacement == null) break proxyAttempts;
+              proxy = replacement;
+              continue proxyAttempts;
+            }
+
+            final shouldRetryStatus =
+                canReplayBody &&
+                statusCode != io.HttpStatus.proxyAuthenticationRequired &&
+                (statusCode < 200 || statusCode >= 300) &&
+                statusAttempt < statusRetries &&
+                !(response.headers['cf-mitigated']?.any(
+                      (value) => value.trim().toLowerCase() == 'challenge',
+                    ) ??
+                    false);
+            if (!shouldRetryStatus) {
+              if (activeProxy != null && proxyManager.isCurrent(activeProxy)) {
+                proxyManager.markProxySuccess(
+                  activeProxy.id,
+                  responseTime: stopwatch.elapsedMilliseconds,
+                );
+              }
+              break proxyAttempts;
+            }
+
+            final cancellation = cancelToken?.cancelError;
+            if (cancellation != null) throw cancellation;
+            // A retry is a new HTTP exchange; attach current cookies again.
+            if (enableCookieJar) await _saveCookies(normalizedUrl, response);
+            statusAttempt++;
+          }
+        } on DioException catch (error) {
+          if (activeProxy == null || CancelToken.isCancel(error)) rethrow;
+          final cancellation = cancelToken?.cancelError;
+          if (cancellation != null) throw cancellation;
+          if (!_isProxyRelatedError(error)) rethrow;
+          if (proxyManager.isCurrent(activeProxy)) {
+            proxyManager.markProxyFailure(activeProxy.id, '代理连接失败');
+          }
+          final replacement = nextProxy();
+          if (replacement == null) rethrow;
+          proxy = replacement;
+        } finally {
+          if (activeProxy != null) {
+            proxyManager.releaseProxyAttempt(activeProxy, attempted!);
+          }
+          if (borrowedAdapter == null) freshDio.close(force: true);
+        }
+      }
+
+      if (proxy != null) response.extra['usedProxy'] = true;
+      final persistResponseCookies =
+          enableCookieJar &&
+          (proxy == null ||
+              response.statusCode != io.HttpStatus.proxyAuthenticationRequired);
 
       // ========== 响应日志 ==========
       final elapsedMs = DateTime.now().difference(startTime).inMilliseconds;
@@ -647,11 +648,6 @@ class HttpClient {
         );
       }
 
-      // ========== 代理支持: 标记代理成功 ==========
-      if (enableProxy && _currentProxy != null) {
-        proxyManager.markProxySuccess(_currentProxy!.id);
-      }
-
       // 如需按指定编码解码响应体
       if (!retainRawResponseBytes &&
           responseCharset != null &&
@@ -672,7 +668,10 @@ class HttpClient {
           String decoded;
           final charsetUpper = responseCharset.toUpperCase();
           if (charsetUpper == 'GBK' || charsetUpper == 'GB2312') {
-            decoded = gbk.decode(Uint8List.fromList(bytes), allowMalformed: true);
+            decoded = gbk.decode(
+              Uint8List.fromList(bytes),
+              allowMalformed: true,
+            );
             AppLogger.instance.debug(
               '[HttpClient] GBK 解码完成，结果长度: ${decoded.length} 字符',
             );
@@ -685,7 +684,7 @@ class HttpClient {
           }
 
           // 覆盖 data 为解码后的字符串
-          if (enableCookieJar) {
+          if (persistResponseCookies) {
             await _saveCookies(normalizedUrl, response);
           }
           return Response<String>(
@@ -704,7 +703,7 @@ class HttpClient {
           );
         }
       }
-      if (enableCookieJar) {
+      if (persistResponseCookies) {
         await _saveCookies(normalizedUrl, response);
       }
       return response;
@@ -738,46 +737,6 @@ class HttpClient {
           success: false,
           statusCode: e.response?.statusCode,
         );
-      }
-
-      // ========== 代理支持: 标记代理失败并尝试切换 ==========
-      if (enableProxy && _currentProxy != null) {
-        final isProxyError = _isProxyRelatedError(e);
-        if (isProxyError) {
-          proxyManager.markProxyFailure(
-            _currentProxy!.id,
-            e.message ?? '代理连接失败',
-          );
-          AppLogger.instance.error('[HttpClient] 代理失败,尝试切换到下一个代理...');
-
-          // 尝试切换代理并重试
-          final nextProxy = proxyManager.getNextProxy();
-          if (nextProxy != null && nextProxy.id != _currentProxy!.id) {
-            AppLogger.instance.debug('[HttpClient] 切换到下一个代理');
-            // 递归重试(使用新代理)
-            return await request(
-              url: url,
-              method: method,
-              headers: headers,
-              data: data,
-              queryParameters: queryParameters,
-              maxRetries: maxRetries > 0 ? maxRetries - 1 : 0,
-              statusRetries: statusRetries,
-              timeout: timeout,
-              requestCharset: requestCharset,
-              responseCharset: responseCharset,
-              enableCookieJar: enableCookieJar,
-              sendStoredCookies: sendStoredCookies,
-              enableRandomDelay: enableRandomDelay,
-              rotateUserAgent: rotateUserAgent,
-              enableAntiCrawler: enableAntiCrawler,
-              enableEnhancedHeaders: enableEnhancedHeaders,
-              enableProxy: enableProxy,
-              retainRawResponseBytes: retainRawResponseBytes,
-              cancelToken: cancelToken,
-            );
-          }
-        }
       }
 
       // DNS解析失败或其他错误，直接抛出
@@ -1229,6 +1188,21 @@ class HttpClient {
     );
   }
 
+  Future<void> _applyUserAgent(
+    Map<String, dynamic> headers, {
+    bool rotate = false,
+  }) async {
+    const key = 'User-Agent';
+    final existing = headers[key]?.toString();
+    if (UserAgentRotator.shouldRemoveUserAgent(existing)) {
+      headers.remove(key);
+    } else if (existing == null || existing.isEmpty) {
+      headers[key] = rotate
+          ? UserAgentRotator.getRandomUserAgent()
+          : (await SettingsService.currentNetwork()).effectiveUserAgent;
+    }
+  }
+
   /// 下载文件
   Future<Response<dynamic>> download(
     String url,
@@ -1236,10 +1210,12 @@ class HttpClient {
     Map<String, dynamic>? headers,
     ProgressCallback? onReceiveProgress,
   }) async {
+    final outgoing = _normalizeHeaderKeys({...?headers});
+    await _applyUserAgent(outgoing);
     return await _dio.download(
       url,
       savePath,
-      options: Options(headers: headers),
+      options: Options(headers: outgoing),
       onReceiveProgress: onReceiveProgress,
     );
   }
@@ -1247,9 +1223,12 @@ class HttpClient {
   /// 检查URL可达性
   Future<bool> isUrlReachable(String url, {Duration? timeout}) async {
     try {
+      final headers = <String, dynamic>{};
+      await _applyUserAgent(headers);
       final response = await _dio.head(
         url,
         options: Options(
+          headers: headers,
           sendTimeout: timeout ?? const Duration(seconds: 5),
           receiveTimeout: timeout ?? const Duration(seconds: 5),
         ),
@@ -1318,10 +1297,16 @@ class HttpClient {
       return true;
     }
 
+    final cause = error.error;
+    if (cause is ProxyConnectionException ||
+        (cause is io.HttpException &&
+            cause.message.startsWith('Proxy failed to establish tunnel'))) {
+      return true;
+    }
+
     // 检查Socket异常
-    if (error.error is io.SocketException) {
-      final socketError = error.error as io.SocketException;
-      final message = socketError.message.toLowerCase();
+    if (cause is io.SocketException) {
+      final message = cause.message.toLowerCase();
 
       // 检查是否包含代理相关的错误消息
       if (message.contains('proxy') ||

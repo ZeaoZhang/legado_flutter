@@ -59,13 +59,15 @@ class _BookmarkEditPageState extends State<BookmarkEditPage> {
             _buildInfoRow(
               Icons.book,
               '章节',
-              '第${widget.bookmark.chapterIndex + 1}章：${widget.bookmark.chapterName}',
+              widget.bookmark.chapterName.trim().isEmpty
+                  ? '第 ${widget.bookmark.chapterIndex + 1} 章'
+                  : widget.bookmark.chapterName,
             ),
             const SizedBox(height: 8),
             _buildInfoRow(
               Icons.location_on,
               '位置',
-              '第 ${widget.bookmark.chapterPos} 字符',
+              widget.bookmark.chapterPos == 0 ? '章节开头' : '第 ${widget.bookmark.chapterPos + 1} 个字符',
             ),
             const SizedBox(height: 8),
             _buildInfoRow(

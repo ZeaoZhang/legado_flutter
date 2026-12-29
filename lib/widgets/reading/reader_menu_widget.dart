@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:legado_ios/models/bookmark.dart';
 import 'package:legado_ios/models/book_source.dart';
@@ -9,7 +10,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
 import 'package:legado_ios/models/book.dart';
-import 'package:legado_ios/models/book_type.dart';
 import 'package:legado_ios/widgets/reading/reader_download_sheet.dart';
 import 'package:legado_ios/models/reading/reader_typography_preset.dart';
 import 'package:legado_ios/pages/book/changesource/widgets/change_source_panel.dart';
@@ -121,14 +121,10 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
     });
   }
 
-  // The menu is unmounted when dismissed. Remember papers for the reader's
-  // lifetime so reopening the menu still restores a customized palette.
-  static final _dayPaper = Expando<ReadConfig>();
-  static final _nightPaper = Expando<ReadConfig>();
   ({ReadConfig config, ReadConfig? dayPaper, ReadConfig? nightPaper})?
   _settingsUndo;
   bool? _settingsUndoDark;
-  ({bool isCustom, double value})? _settingsUndoBrightness;
+  Future<void> Function()? _settingsUndoBrightness;
 
   @override
   void initState() {
@@ -174,6 +170,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
   }
 
   Future<void> _dismiss(VoidCallback onDismissed) async {
+    if (_animationController.status == AnimationStatus.reverse) return;
     if (!MediaQuery.disableAnimationsOf(context)) {
       await _animationController.reverse();
     }
@@ -206,8 +203,8 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
       final isDark = ReaderChromePalette.fromConfig(current).isDark;
       _settingsUndo = (
         config: current,
-        dayPaper: isDark ? _dayPaper[provider] : current,
-        nightPaper: isDark ? current : _nightPaper[provider],
+        dayPaper: isDark ? provider.papers.day : current,
+        nightPaper: isDark ? current : provider.papers.night,
       );
     }
     widget.onConfigChanged(next);
@@ -226,8 +223,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
       _settingsUndoBrightness = null;
     });
     if (undo != null) {
-      _dayPaper[provider] = undo.dayPaper;
-      _nightPaper[provider] = undo.nightPaper;
+      provider.papers = (day: undo.dayPaper, night: undo.nightPaper);
       final paper = switch (dark) {
         true => undo.nightPaper ?? ReadConfig.darkConfig,
         false => undo.dayPaper ?? ReadConfig.defaultConfig,
@@ -239,20 +235,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
             : _withPaper(undo.config, paper),
       );
     }
-    if (brightness != null) {
-      if (brightness.isCustom) {
-        provider.updateReaderBrightness(brightness.value);
-      } else {
-        provider.resetReaderBrightness();
-      }
-    }
-  }
-
-  void _rememberBrightness(ReadBookProvider provider) {
-    _settingsUndoBrightness ??= (
-      isCustom: provider.hasReaderBrightness,
-      value: provider.readerBrightness,
-    );
+    if (brightness != null) unawaited(brightness());
   }
 
   ReadConfig _withPaper(ReadConfig config, ReadConfig paper) => config.copyWith(
@@ -260,37 +243,27 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
     bgColorHex: paper.bgColorHex ?? '#FFFFFFFF',
     textColorHex: paper.textColorHex ?? '#FF000000',
     backgroundImage: paper.backgroundImage,
+    backgroundImageBlur: paper.backgroundImageBlur,
+    backgroundImageOpacity: paper.backgroundImageOpacity,
   );
 
   void _rememberPaper(ReadBookProvider provider, bool isDark) {
-    if (isDark) {
-      _nightPaper[provider] = provider.readConfig;
-    } else {
-      _dayPaper[provider] = provider.readConfig;
-    }
+    provider.papers = (
+      day: isDark ? provider.papers.day : provider.readConfig,
+      night: isDark ? provider.readConfig : provider.papers.night,
+    );
   }
 
   void _toggleDayNight(ReadBookProvider provider, bool isDark) {
     final current = provider.readConfig;
     _rememberPaper(provider, isDark);
     final paper = isDark
-        ? _dayPaper[provider] ?? ReadConfig.defaultConfig
-        : _nightPaper[provider] ?? ReadConfig.darkConfig;
+        ? provider.papers.day ?? ReadConfig.defaultConfig
+        : provider.papers.night ?? ReadConfig.darkConfig;
     // Undo restores both papers but keeps the last quick-switch destination.
     if (_settingsUndo != null) _settingsUndoDark = !isDark;
     widget.onConfigChanged(_withPaper(current, paper));
     if (mounted) setState(() {});
-  }
-
-  bool _canChangeSource(Book? book) {
-    if (book == null) return false;
-    final url = book.bookUrl.trim().toLowerCase();
-    if (url.startsWith('http://') || url.startsWith('https://')) return true;
-    return book.origin != 'local' &&
-        !url.startsWith('file://') &&
-        !url.endsWith('.txt') &&
-        !url.endsWith('.epub') &&
-        !url.endsWith('.pdf');
   }
 
   void _toggleBottomPanel(_ReaderBottomPanel panel) {
@@ -308,8 +281,34 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
     }
   }
 
+  void _backOneLevel() {
+    if (_settingsPage != _SettingsPage.home) {
+      final previous = _settingsPage;
+      setState(() => _settingsPage = previous.parent);
+      _returnFocus(_settingsFocus[previous]);
+    } else if (_showAloudOptions) {
+      setState(() => _showAloudOptions = false);
+      _returnFocus(_aloudOptionsFocus);
+    } else if (_showMaintenance) {
+      setState(() => _showMaintenance = false);
+      _returnFocus(_maintenanceFocus);
+    } else if (_activePanel != _ReaderBottomPanel.none) {
+      _toggleBottomPanel(_ReaderBottomPanel.none);
+    } else {
+      _handleClose();
+    }
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<Object?>(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _backOneLevel();
+    },
+    child: _buildMenu(context),
+  );
+
+  Widget _buildMenu(BuildContext context) {
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final provider = context.watch<ReadBookProvider>();
     final config = provider.readConfig;
@@ -378,8 +377,9 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
                                 _buildQuickActions(
                                   provider,
                                   progress: isMainMenu
-                                      ? _buildProgressBar(
-                                          provider,
+                                      ? _ReaderProgress(
+                                          key: ObjectKey(provider.currentPages),
+                                          provider: provider,
                                           showChapterTitle:
                                               viewport.maxHeight >= 420,
                                         )
@@ -608,7 +608,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
         isActive: _activePanel == _ReaderBottomPanel.settings,
         onTap: () => _toggleBottomPanel(_ReaderBottomPanel.settings),
       ),
-      if (_canChangeSource(provider.currentBook))
+      if (provider.currentBook?.isLocalBook == false)
         _QuickActionButton(
           key: const ValueKey('reader-menu-action-change-source'),
           icon: CupertinoIcons.arrow_2_squarepath,
@@ -618,22 +618,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
           onTap: () => _toggleBottomPanel(_ReaderBottomPanel.changeSource),
         ),
     ];
-    final book = provider.currentBook;
     final secondary = [
-      if (book != null &&
-          book.origin.isNotEmpty &&
-          book.origin != BookType.localTag &&
-          BookType.isText(book.type) &&
-          _canChangeSource(book))
-        _QuickActionButton(
-          key: const ValueKey('reader-menu-action-download'),
-          icon: CupertinoIcons.arrow_down_circle,
-          label: '下载',
-          hint: '选择离线章节',
-          palette: palette,
-          secondary: true,
-          onTap: () => showReaderDownloads(context, provider),
-        ),
       _QuickActionButton(
         key: const ValueKey('reader-menu-action-read-aloud'),
         icon: CupertinoIcons.speaker_2,
@@ -736,146 +721,16 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
     );
   }
 
-  Future<void> _handleReaderSourceChanged(
-    ReadBookProvider provider,
-    Book newBook,
-  ) async {
-    await provider.activatePreparedSource(newBook);
+  Future<void> _openBookInfo(ReadBookProvider reader, Book book) async {
+    await context.goToBookInfo(book, reader: reader);
     if (!mounted) return;
-    widget.onReaderSourceChanged?.call(newBook);
-    _showToast('换源成功 · 已定位到 ${newBook.durChapterTitle}');
-    _handleClose();
-  }
-
-  Widget _buildProgressBar(
-    ReadBookProvider provider, {
-    required bool showChapterTitle,
-  }) {
-    final palette = ReaderChromePalette.fromConfig(provider.readConfig);
-    final chapterCount = provider.readableChapterCount;
-    final pageCount = provider.currentPages.length;
-    final pageIndex = provider.currentPageIndex;
-    final chapterTitle = provider.currentChapter?.getDisplayTitle();
-    final location = <String>[
-      if (chapterCount > 0) '${provider.currentChapterNumber}/$chapterCount 章',
-      if (pageCount > 0) '${pageIndex + 1}/$pageCount 页',
-    ];
-    return Padding(
-      key: const ValueKey('reader-progress-chrome'),
-      padding: EdgeInsets.fromLTRB(10, showChapterTitle ? 10 : 4, 10, 3),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (showChapterTitle &&
-              chapterTitle != null &&
-              chapterTitle.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 3),
-              child: Text(
-                chapterTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: palette.textColor,
-                ),
-              ),
-            ),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              _ProgressEdgeButton(
-                key: const ValueKey('reader-progress-previous-chapter'),
-                icon: CupertinoIcons.chevron_left,
-                label: '上一章',
-                palette: palette,
-                enabled: provider.hasPreviousChapter,
-                onTap: () => provider.previousChapter(
-                  pageSize: provider.currentPageSize,
-                ),
-              ),
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (location.isNotEmpty)
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        spacing: 7,
-                        children: [
-                          for (final part in location)
-                            Text(
-                              part,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: palette.secondaryTextColor,
-                              ),
-                            ),
-                        ],
-                      ),
-                    if (pageCount > 1) _buildEnhancedSlider(provider),
-                  ],
-                ),
-              ),
-              _ProgressEdgeButton(
-                key: const ValueKey('reader-progress-next-chapter'),
-                icon: CupertinoIcons.chevron_right,
-                label: '下一章',
-                palette: palette,
-                enabled: provider.hasNextChapter,
-                onTap: () =>
-                    provider.nextChapter(pageSize: provider.currentPageSize),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 增强版滑块
-  Widget _buildEnhancedSlider(ReadBookProvider provider) {
-    final palette = ReaderChromePalette.fromConfig(provider.readConfig);
-
-    return SliderTheme(
-      data: SliderThemeData(
-        trackHeight: 3,
-        activeTrackColor: palette.accentColor,
-        inactiveTrackColor: palette.mutedFillColor,
-        thumbColor: palette.accentColor,
-        overlayColor: palette.accentSoftColor,
-        thumbShape: const RoundSliderThumbShape(
-          enabledThumbRadius: 6,
-          elevation: 0,
-          pressedElevation: 0,
-        ),
-        overlayShape: const RoundSliderOverlayShape(overlayRadius: 20),
-        trackShape: const RoundedRectSliderTrackShape(),
-        showValueIndicator: ShowValueIndicator.onlyForDiscrete,
-        valueIndicatorColor: palette.accentColor,
-        valueIndicatorTextStyle: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-          color: palette.onAccentColor,
-        ),
-      ),
-      child: Slider(
-        value: provider.currentPageIndex.toDouble().clamp(
-          0,
-          (provider.currentPages.length - 1).toDouble(),
-        ),
-        min: 0,
-        max: (provider.currentPages.length - 1).toDouble(),
-        divisions: provider.currentPages.length > 1
-            ? provider.currentPages.length - 1
-            : null,
-        label: '${provider.currentPageIndex + 1}',
-        onChanged: (value) {
-          provider.jumpToPage(value.toInt());
-        },
-      ),
-    );
+    final current = reader.currentBook;
+    if (current == null ||
+        (current.origin == book.origin && current.bookUrl == book.bookUrl)) {
+      return;
+    }
+    widget.onReaderSourceChanged?.call(current);
+    widget.onClose();
   }
 
   /// 朗读控制面板
@@ -905,14 +760,12 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
     };
 
     if (_showAloudOptions) {
+      final networkVoice = provider.usesNetworkVoice;
       return _buildBottomPanelShell(
         palette: palette,
         title: '语音与速度',
         contentScrollKey: const PageStorageKey('aloud-options'),
-        onBack: () {
-          setState(() => _showAloudOptions = false);
-          _returnFocus(_aloudOptionsFocus);
-        },
+        onBack: _backOneLevel,
         child: Column(
           children: [
             _SliderRow(
@@ -926,15 +779,19 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
               onChanged: provider.setSpeechRate,
             ),
             _SliderRow(
-              label: '音调',
-              value: provider.pitch,
-              min: 0.5,
-              max: 2,
+              label: networkVoice ? '音量' : '音调',
+              value: networkVoice ? provider.speechVolume : provider.pitch,
+              min: networkVoice ? 0 : 0.5,
+              max: networkVoice ? 1 : 2,
               accentColor: palette.accentColor,
               textColor: palette.textColor,
               secondaryTextColor: palette.secondaryTextColor,
-              onChanged: provider.setPitch,
+              onChanged: networkVoice
+                  ? provider.setSpeechVolume
+                  : provider.setPitch,
             ),
+            if (provider.tuningSaveError case final error?)
+              Text(error, style: TextStyle(color: palette.textColor)),
             const SizedBox(height: 4),
             _ReaderPanelList(
               palette: palette,
@@ -1114,7 +971,18 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
     final provider = context.read<ReadBookProvider>();
     final palette = ReaderChromePalette.fromConfig(config);
     final canUndo = _settingsUndo != null || _settingsUndoBrightness != null;
-    void show(_SettingsPage page) => setState(() => _settingsPage = page);
+    Future<void> show(_SettingsPage page) async {
+      if (page == _SettingsPage.brightness) {
+        await provider.loadReaderBrightness();
+        if (!mounted ||
+            _activePanel != _ReaderBottomPanel.settings ||
+            _settingsPage != _SettingsPage.home) {
+          return;
+        }
+      }
+      setState(() => _settingsPage = page);
+    }
+
     final quickLabelSize = MediaQuery.textScalerOf(context).scale(13);
     final buttonWidth = (quickLabelSize * 2 + 12).clamp(48.0, double.infinity);
     Widget link(_SettingsPage page) => _TinyActionButton(
@@ -1227,6 +1095,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
                   context,
                   config,
                   scroll: provider.animationType == PageFlipAnimation.scroll,
+                  review: true,
                 ),
                 child: Text(
                   '回看手势',
@@ -1432,13 +1301,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
     return _buildBottomPanelShell(
       palette: palette,
       title: _settingsPage.label,
-      onBack: isHome
-          ? null
-          : () {
-              final previous = _settingsPage;
-              show(previous.parent);
-              _returnFocus(_settingsFocus[previous]);
-            },
+      onBack: isHome ? null : _backOneLevel,
       contentScrollKey: PageStorageKey(_settingsPage),
       headerAction: canUndo
           ? CupertinoButton(
@@ -1740,18 +1603,15 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
 
   Widget _buildMoreOptionsPanel(ReadBookProvider provider) {
     final palette = ReaderChromePalette.fromConfig(provider.readConfig);
+    final book = provider.currentBook;
+    final canDownload = book?.canCacheChapters == true;
     return _buildBottomPanelShell(
       palette: palette,
       title: _showMaintenance ? '书源与缓存' : '更多操作',
       contentScrollKey: PageStorageKey(
         _showMaintenance ? 'maintenance' : 'more',
       ),
-      onBack: _showMaintenance
-          ? () {
-              setState(() => _showMaintenance = false);
-              _returnFocus(_maintenanceFocus);
-            }
-          : null,
+      onBack: _showMaintenance ? _backOneLevel : null,
       child: _showMaintenance
           ? _buildMaintenancePanel(provider, palette)
           : Column(
@@ -1788,10 +1648,20 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
                       label: '书籍详情',
                       palette: palette,
                       navigates: true,
-                      onPressed: provider.currentBook == null
+                      onPressed: book == null
                           ? null
-                          : () => context.goToBookInfo(provider.currentBook!),
+                          : () => _openBookInfo(provider, book),
                     ),
+                    if (canDownload)
+                      _ReaderPanelRow(
+                        key: const ValueKey('reader-more-download'),
+                        icon: CupertinoIcons.arrow_down_circle,
+                        label: '下载书籍',
+                        detail: '选择章节或下载全书',
+                        palette: palette,
+                        navigates: true,
+                        onPressed: () => showReaderDownloads(context, provider),
+                      ),
                     _ReaderPanelRow(
                       key: const ValueKey('reader-more-maintenance'),
                       focusNode: _maintenanceFocus,
@@ -1918,19 +1788,16 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
       fill: true,
       child: ReaderPanelTheme(
         palette: palette,
-        child: ChangeSourcePanel(
+        child: ChangeSourcePanel.forReader(
           book: book,
+          reader: provider,
           compact: true,
-          hideCurrentSourceResult: true,
-          reverseToc: provider.readConfig.reverseToc,
-          beforeSourceChange: () async {
-            await provider.beforeSourceChange();
-            return provider.currentBook;
+          onSourceChanged: (newBook) async {
+            if (!mounted) return;
+            widget.onReaderSourceChanged?.call(newBook);
+            _showToast('换源成功 · 已定位到 ${newBook.durChapterTitle}');
+            _handleClose();
           },
-          onPrepareReader: provider.prepareSource,
-          onSourceChangeAborted: provider.cancelSourceChange,
-          onSourceChanged: (newBook) =>
-              _handleReaderSourceChanged(provider, newBook),
         ),
       ),
     );
@@ -2012,11 +1879,13 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
                   minimumSize: const Size(48, 48),
                   borderRadius: BorderRadius.circular(12),
                   color: palette.accentSoftColor,
-                  onPressed: () {
-                    _rememberBrightness(provider);
-                    provider.resetReaderBrightness();
-                    _showToast('已恢复系统亮度');
-                  },
+                  onPressed: provider.hasReaderBrightness
+                      ? () {
+                          _settingsUndoBrightness ??= provider.captureBrightnessUndo();
+                          provider.resetReaderBrightness();
+                          _showToast('已恢复系统亮度');
+                        }
+                      : null,
                   child: Text(
                     provider.hasReaderBrightness ? '跟随系统' : '系统亮度',
                     style: TextStyle(
@@ -2045,7 +1914,7 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
               textColor: palette.textColor,
               secondaryTextColor: palette.secondaryTextColor,
               onChanged: (value) {
-                _rememberBrightness(provider);
+                _settingsUndoBrightness ??= provider.captureBrightnessUndo();
                 provider.updateReaderBrightness(value);
               },
             ),
@@ -2141,17 +2010,10 @@ class _ReaderMenuWidgetState extends State<ReaderMenuWidget>
 
   Widget _buildAnimationSelector(ReadBookProvider provider) {
     final palette = ReaderChromePalette.fromConfig(provider.readConfig);
-    const animations = {
-      PageFlipAnimation.none: '无',
-      PageFlipAnimation.slide: '滑动',
-      PageFlipAnimation.cover: '覆盖',
-      PageFlipAnimation.simulation: '仿真',
-      PageFlipAnimation.scroll: '滚动',
-    };
     return _ReaderControlGrid(
       minWidth: 82,
       children: [
-        for (final entry in animations.entries)
+        for (final entry in readerAnimationLabels.entries)
           _TinyActionButton(
             key: ValueKey('reader-animation-${entry.key.name}'),
             label: entry.value,
@@ -2325,6 +2187,159 @@ class _QuickActionButton extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// 重新分页/换章后重建进度条，旧手势不能跳到新章节的同一页码。
+class _ReaderProgress extends StatefulWidget {
+  const _ReaderProgress({
+    super.key,
+    required this.provider,
+    required this.showChapterTitle,
+  });
+
+  final ReadBookProvider provider;
+  final bool showChapterTitle;
+
+  @override
+  State<_ReaderProgress> createState() => _ReaderProgressState();
+}
+
+class _ReaderProgressState extends State<_ReaderProgress> {
+  int? _previewPage;
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = widget.provider;
+    final showChapterTitle = widget.showChapterTitle;
+    final palette = ReaderChromePalette.fromConfig(provider.readConfig);
+    final chapterCount = provider.readableChapterCount;
+    final pageCount = provider.currentPages.length;
+    final pageIndex = _previewPage ?? provider.currentPageIndex;
+    final chapterTitle = provider.currentChapter?.getDisplayTitle();
+    final location = <String>[
+      if (chapterCount > 0) '${provider.currentChapterNumber}/$chapterCount 章',
+      if (pageCount > 0) '${pageIndex + 1}/$pageCount 页',
+    ];
+    return Padding(
+      key: const ValueKey('reader-progress-chrome'),
+      padding: EdgeInsets.fromLTRB(10, showChapterTitle ? 10 : 4, 10, 3),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (showChapterTitle &&
+              chapterTitle != null &&
+              chapterTitle.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 3),
+              child: Text(
+                chapterTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: palette.textColor,
+                ),
+              ),
+            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              _ProgressEdgeButton(
+                key: const ValueKey('reader-progress-previous-chapter'),
+                icon: CupertinoIcons.chevron_left,
+                label: '上一章',
+                palette: palette,
+                enabled: !provider.isLoading && provider.hasPreviousChapter,
+                onTap: () => provider.previousChapter(
+                  pageSize: provider.currentPageSize,
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (location.isNotEmpty)
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 7,
+                        children: [
+                          for (final part in location)
+                            Text(
+                              part,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: palette.secondaryTextColor,
+                              ),
+                            ),
+                        ],
+                      ),
+                    if (pageCount > 1)
+                      _buildSlider(provider, pageIndex, pageCount),
+                  ],
+                ),
+              ),
+              _ProgressEdgeButton(
+                key: const ValueKey('reader-progress-next-chapter'),
+                icon: CupertinoIcons.chevron_right,
+                label: '下一章',
+                palette: palette,
+                enabled: !provider.isLoading && provider.hasNextChapter,
+                onTap: () =>
+                    provider.nextChapter(pageSize: provider.currentPageSize),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSlider(ReadBookProvider provider, int pageIndex, int pageCount) {
+    final palette = ReaderChromePalette.fromConfig(provider.readConfig);
+
+    return SliderTheme(
+      data: SliderThemeData(
+        trackHeight: 3,
+        activeTrackColor: palette.accentColor,
+        inactiveTrackColor: palette.mutedFillColor,
+        thumbColor: palette.accentColor,
+        overlayColor: palette.accentSoftColor,
+        thumbShape: const RoundSliderThumbShape(
+          enabledThumbRadius: 6,
+          elevation: 0,
+          pressedElevation: 0,
+        ),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 20),
+        trackShape: const RoundedRectSliderTrackShape(),
+        showValueIndicator: ShowValueIndicator.onlyForDiscrete,
+        valueIndicatorColor: palette.accentColor,
+        valueIndicatorTextStyle: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: palette.onAccentColor,
+        ),
+      ),
+      child: Slider(
+        value: pageIndex.clamp(0, pageCount - 1).toDouble(),
+        max: (pageCount - 1).toDouble(),
+        divisions: pageCount - 1,
+        label: '第 ${pageIndex + 1} 页',
+        semanticFormatterCallback: (value) =>
+            '本章第 ${value.round() + 1} 页，共 $pageCount 页',
+        onChanged: provider.isLoading
+            ? null
+            : (value) => setState(() => _previewPage = value.round()),
+        onChangeEnd: (value) {
+          setState(() => _previewPage = null);
+          final target = value.round();
+          if (!provider.isLoading && target != provider.currentPageIndex) {
+            provider.jumpToPage(target);
+          }
+        },
       ),
     );
   }
@@ -2565,7 +2580,9 @@ class _SliderRow extends StatelessWidget {
                 maxWidth: valueWidth,
               ),
               child: Text(
-                value.toStringAsFixed(1),
+                max == 1
+                    ? '${(value * 100).round()}%'
+                    : value.toStringAsFixed(1),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -2630,25 +2647,15 @@ class _ReaderFloatingAction extends StatelessWidget {
             borderRadius: BorderRadius.circular(8),
             focusColor: palette.accentColor,
             onPressed: enabled ? activate : null,
-            child: Icon(
-              icon,
-              size: 22,
-              color: ink,
-              shadows: [
-                // A thin halo separates the glyph from overlapping body text
-                // without painting any part of the tap target.
-                for (final offset in const [
-                  Offset(1.25, 0),
-                  Offset(-1.25, 0),
-                  Offset(0, 1.25),
-                  Offset(0, -1.25),
-                ])
-                  Shadow(
-                    color: palette.surfaceColor,
-                    offset: offset,
-                    blurRadius: 1,
-                  ),
-              ],
+            // 仅柔化图标背后的正文，避免笔画重叠，保留透明的触控区域。
+            child: ClipOval(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
+                child: SizedBox.square(
+                  dimension: 36,
+                  child: Icon(icon, size: 22, color: ink),
+                ),
+              ),
             ),
           ),
         ),
@@ -2881,16 +2888,19 @@ class _ReaderPanelRow extends StatelessWidget {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                if (detail != null)
+                if (detail != null) ...[
+                  const SizedBox(height: 3),
                   Text(
                     detail!,
                     style: TextStyle(
                       color: palette.secondaryTextColor,
-                      fontSize: 11.5,
+                      fontSize: 12,
+                      height: 1.25,
                     ),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
+                ],
               ],
             ),
           ),

@@ -1,6 +1,5 @@
 import 'package:flutter/cupertino.dart';
 import 'package:legado_ios/widgets/common/ios_style_widgets.dart';
-import 'package:legado_ios/widgets/common/app_color_tokens.dart';
 
 /// iOS 风格操作设置项
 /// 用于导航到子页面或触发操作
@@ -28,22 +27,12 @@ class SettingActionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = AppColorTokens.of(context);
-
     return IOSListTile(
       leading: leading,
       title: title,
       subtitle: subtitle,
-      showChevron: false, // 由本组件自行管理箭头
-      trailing:
-          trailing ??
-          (showChevron && enabled && onTap != null
-              ? Icon(
-                  CupertinoIcons.chevron_right,
-                  size: 16,
-                  color: tokens.chevron,
-                )
-              : null),
+      showChevron: showChevron && trailing == null,
+      trailing: trailing,
       onTap: enabled ? onTap : null,
     );
   }

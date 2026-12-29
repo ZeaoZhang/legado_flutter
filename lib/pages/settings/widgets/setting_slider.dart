@@ -40,11 +40,8 @@ class SettingSlider extends StatelessWidget {
         ? labelBuilder!(value)
         : valueLabel ?? value.toStringAsFixed(divisions != null ? 0 : 1);
 
-    return Container(
+    return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: tokens.separator, width: 0.5)),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -115,7 +112,12 @@ class SettingSlider extends StatelessWidget {
                   ],
                   Expanded(child: labelSection),
                   const SizedBox(width: 12),
-                  Flexible(child: valueText),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: constraints.maxWidth * 0.4,
+                    ),
+                    child: valueText,
+                  ),
                 ],
               );
             },
@@ -123,12 +125,15 @@ class SettingSlider extends StatelessWidget {
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
-            child: CupertinoSlider(
-              value: value,
-              min: min,
-              max: max,
-              divisions: divisions,
-              onChanged: enabled ? onChanged : null,
+            child: Semantics(
+              label: title,
+              child: CupertinoSlider(
+                value: value.clamp(min, max),
+                min: min,
+                max: max,
+                divisions: divisions,
+                onChanged: enabled ? onChanged : null,
+              ),
             ),
           ),
         ],

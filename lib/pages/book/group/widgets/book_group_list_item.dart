@@ -24,8 +24,7 @@ class BookGroupListItem extends StatelessWidget {
   /// 删除按钮点击回调
   final VoidCallback? onDelete;
 
-  /// 是否显示拖拽手柄
-  final bool showDragHandle;
+  final int dragIndex;
 
   const BookGroupListItem({
     super.key,
@@ -34,7 +33,7 @@ class BookGroupListItem extends StatelessWidget {
     this.onShowChanged,
     this.onEdit,
     this.onDelete,
-    this.showDragHandle = true,
+    required this.dragIndex,
   });
 
   @override
@@ -42,74 +41,51 @@ class BookGroupListItem extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    return Container(
+    final name = group.getManageName();
+    return Card(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      decoration: BoxDecoration(
-        color: theme.cardColor,
-        borderRadius: BorderRadius.circular(8),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 4,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
+      elevation: 0,
+      clipBehavior: Clip.antiAlias,
       child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        // 左侧：拖拽手柄
-        leading: showDragHandle
-            ? Icon(
-                Icons.drag_handle,
-                color: colorScheme.onSurface.withValues(alpha: 0.5),
-              )
-            : null,
-        // 中间：分组名称和书籍数量
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              group.getManageName(),
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w500,
-              ),
+        contentPadding: const EdgeInsetsDirectional.only(start: 4, end: 4),
+        horizontalTitleGap: 4,
+        leading: ReorderableDragStartListener(
+          index: dragIndex,
+          child: SizedBox.square(
+            dimension: 44,
+            child: Icon(
+              Icons.drag_handle,
+              semanticLabel: '拖动排序 $name',
+              color: colorScheme.onSurfaceVariant,
             ),
-            // 书籍数量徽章
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                '$bookCount',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onPrimaryContainer,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
-        // 右侧：显示开关和操作按钮
+        title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
+        subtitle: Text('$bookCount 本书'),
+        onTap: onEdit,
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 显示状态开关
             Semantics(
-              label: '显示分组 ${group.getManageName()}',
-              child: Switch(
-                value: group.show,
-                onChanged: onShowChanged,
-                activeThumbColor: colorScheme.primary,
-              ),
+              label: '显示分组 $name',
+              child: Switch(value: group.show, onChanged: onShowChanged),
             ),
-            const SizedBox(width: 8),
-            // 编辑按钮
-            IconButton(
-              icon: Icon(Icons.edit_outlined, color: colorScheme.primary),
-              onPressed: onEdit,
-              tooltip: '编辑分组 ${group.getManageName()}',
+            PopupMenuButton<String>(
+              tooltip: '分组操作 $name',
+              onSelected: (action) {
+                if (action == 'edit') onEdit?.call();
+                if (action == 'delete') onDelete?.call();
+              },
+              itemBuilder: (context) => [
+                const PopupMenuItem(value: 'edit', child: Text('编辑分组')),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: Text(
+                    '删除分组',
+                    style: TextStyle(color: colorScheme.error),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

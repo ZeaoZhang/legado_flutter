@@ -34,6 +34,11 @@ void main() {
     await tester.tap(find.text(config.availableVoices.last).hitTestable().last);
     await tester.pumpAndSettle();
     expect(config.voice, config.availableVoices.last);
+    await tester.tap(voiceField);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('系统默认').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(config.voice, isNull);
     expect(tester.takeException(), isNull);
   });
 }

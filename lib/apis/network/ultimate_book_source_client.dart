@@ -143,7 +143,8 @@ class UltimateBookSourceClient {
   }) async {
     // 1. 检查书源是否被禁用
     final health = _healthMonitor.getHealth(sourceId);
-    if (health != null && health.isDisabled) {
+    final probe = health?.tryBeginRecovery();
+    if (health != null && health.isDisabled && probe == null) {
       throw Exception('书源已被禁用: ${health.disabledReason}');
     }
 
@@ -171,7 +172,7 @@ class UltimateBookSourceClient {
       final response = await _autoWebView.smartFetch(
         url,
         headers: headers,
-        enableCache: true,
+        enableCache: probe == null,
       );
 
       statusCode = response.statusCode;
@@ -182,14 +183,18 @@ class UltimateBookSourceClient {
         Uri.parse(url).host,
       );
 
-      // 4. 记录成功
+      final success = response.isSuccess && response.errorMessage == null;
+      errorType = success ? null : 'HTTP $statusCode';
       final responseTime = DateTime.now().difference(startTime).inMilliseconds;
 
       _healthMonitor.recordResult(
         sourceId: sourceId,
         sourceName: sourceName,
-        success: true,
+        success: success,
+        errorType: errorType,
         responseTime: responseTime,
+        allowAutoDisable: enableAutoDisable,
+        recoveryProbe: probe,
       );
 
       if (enableAnalytics) {
@@ -197,7 +202,8 @@ class UltimateBookSourceClient {
           sourceId: sourceId,
           sourceName: sourceName,
           url: url,
-          success: true,
+          success: success,
+          errorType: errorType,
           statusCode: statusCode,
           responseTime: responseTime,
           usedWebView: usedWebView,
@@ -228,6 +234,8 @@ class UltimateBookSourceClient {
         sourceName: sourceName,
         success: false,
         errorType: errorType,
+        allowAutoDisable: enableAutoDisable,
+        recoveryProbe: probe,
       );
 
       if (enableAnalytics) {
@@ -251,14 +259,6 @@ class UltimateBookSourceClient {
       // 7. 代理失败统计（注意：ProxyPoolManager的内部状态管理）
       // 代理失败率已在 AutoWebViewClient 内部处理
 
-      // 8. 自动禁用检查
-      if (enableAutoDisable) {
-        final updatedHealth = _healthMonitor.getHealth(sourceId);
-        if (updatedHealth != null && updatedHealth.shouldAutoDisable) {
-          _healthMonitor.disableSource(sourceId, reason: '连续失败过多或成功率过低');
-        }
-      }
-
       if (kDebugMode) {
         AppLogger.instance.error(
           '[UltimateClient] 请求失败: $sourceName ($errorType)',
@@ -267,6 +267,8 @@ class UltimateBookSourceClient {
       }
 
       rethrow;
+    } finally {
+      if (probe != null) health!.endRecovery(probe);
     }
   }
 
@@ -365,7 +367,7 @@ class UltimateBookSourceClient {
 
   /// 重置所有统计
   Future<void> resetAll() async {
-    _healthMonitor.resetAll();
+    await _healthMonitor.clear();
     _proxyPool.resetAllStats();
     await _analytics.clear();
     _autoWebView.resetAll();

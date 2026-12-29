@@ -2,6 +2,7 @@ import 'package:legado_ios/utils/logger.dart';
 import 'package:legado_ios/utils/cache_key_utils.dart';
 import 'package:legado_ios/utils/chapter_body_issue.dart';
 import 'package:legado_ios/utils/html_formatter.dart';
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
@@ -18,6 +19,41 @@ import 'package:legado_ios/repositories/chapter_repository.dart';
 /// 扩展章节仓储，增加缓存管理功能
 class ChapterCacheRepository extends BaseRepository {
   final ChapterRepository _chapterRepository;
+
+  // Serialize only operations on the same file, including across repository
+  // instances. Keep entries only while an operation is queued or running.
+  static final _fileOperations = <String, Future<void>>{};
+
+  static Future<T> _withFileOperation<T>(
+    File file,
+    Future<T> Function() action,
+  ) async {
+    final path = file.path;
+    final previous = _fileOperations[path];
+    final done = Completer<void>();
+    final tail = done.future;
+    _fileOperations[path] = tail;
+    try {
+      if (previous != null) await previous;
+      return await action();
+    } finally {
+      if (identical(_fileOperations[path], tail)) _fileOperations.remove(path);
+      done.complete();
+    }
+  }
+
+  static Future<String> _readCachedBody(File file) =>
+      _withFileOperation(file, file.readAsString);
+
+  Future<T> withIndexedChapter<T>(
+    String bookUrl,
+    int index,
+    Future<T> Function(File file) operation,
+  ) async {
+    final file = File(await getChapterCacheFilePath(bookUrl, index));
+    return _withFileOperation(file, () => operation(file));
+  }
+
   static final _cacheRevision =
       ValueNotifier<({String? bookUrl, int revision})>((
         bookUrl: null,
@@ -236,7 +272,7 @@ class ChapterCacheRepository extends BaseRepository {
     final stamp = (book.type, stat.size, stat.modified, stat.changed);
     if (_verifiedFiles[file.path] == stamp) return true;
     try {
-      final body = await file.readAsString();
+      final body = await _readCachedBody(file);
       if (isCurrent?.call() == false ||
           onlineBodyIssue(book.type, chapter, body) != null) {
         return false;
@@ -313,7 +349,8 @@ class ChapterCacheRepository extends BaseRepository {
     final staging = await file.parent.createTemp('.chapter-');
     try {
       final pending = await File('${staging.path}/body').writeAsString(body);
-      await pending.rename(file.path);
+      final size = await pending.length();
+      await _withFileOperation(file, () => pending.rename(file.path));
       _verifiedFiles.remove(file.path);
       _notifyCacheChanged(book.bookUrl);
       final db = await database;
@@ -324,7 +361,7 @@ class ChapterCacheRepository extends BaseRepository {
           AND EXISTS (SELECT 1 FROM books b WHERE b.book_url = ? AND b.origin = ?)
         ''',
         [
-          await file.length(),
+          size,
           book.bookUrl,
           chapter.url,
           chapter.baseUrl,
@@ -391,8 +428,12 @@ class ChapterCacheRepository extends BaseRepository {
     if (file == null) return null;
     // Ignore poisoned legacy and source-keyed files. Never delete by index:
     // a concurrent replacement or a reversed TOC may own the good copy.
-    final body = await file.readAsString();
-    return onlineBodyIssue(book.type, chapter, body) == null ? body : null;
+    try {
+      final body = await _readCachedBody(file);
+      return onlineBodyIssue(book.type, chapter, body) == null ? body : null;
+    } on PathNotFoundException {
+      return null;
+    }
   }
 
   /// 获取所有缓存目录
@@ -733,7 +774,7 @@ class ChapterCacheRepository extends BaseRepository {
           corruptedIndexes.add(cacheInfo.chapterIndex);
         } else {
           // 尝试读取文件内容验证
-          await file.readAsString();
+          await _readCachedBody(file);
         }
       } catch (e) {
         corruptedIndexes.add(cacheInfo.chapterIndex);
@@ -769,9 +810,9 @@ class ChapterCacheRepository extends BaseRepository {
       return oldCaches;
     }
 
-    await for (final bookDir in cacheDir.list()) {
+    await for (final bookDir in cacheDir.list(followLinks: false)) {
       if (bookDir is Directory) {
-        await for (final entity in bookDir.list()) {
+        await for (final entity in bookDir.list(followLinks: false)) {
           if (entity is File && entity.path.endsWith('.txt')) {
             final stat = await entity.stat();
             final lastAccess = stat.accessed;
@@ -812,10 +853,20 @@ class ChapterCacheRepository extends BaseRepository {
     for (final cache in oldCaches) {
       try {
         final file = File(cache.path);
-        if (await file.exists()) {
+        // Do not expire a file actively being read or published. Reserve the
+        // path before rechecking its age, and hold it through unlink.
+        if (_fileOperations.containsKey(file.path)) continue;
+        final deleted = await _withFileOperation(file, () async {
+          final stat = await file.stat();
+          if (stat.type != FileSystemEntityType.file ||
+              stat.changed != cache.createTime ||
+              stat.accessed != cache.lastAccessTime) {
+            return false;
+          }
           await file.delete();
-          cleanedCount++;
-        }
+          return true;
+        });
+        if (deleted) cleanedCount++;
       } catch (e) {
         AppLogger.instance.debug('清理旧缓存失败: ${cache.path}, $e');
       }
@@ -836,7 +887,7 @@ class ChapterCacheRepository extends BaseRepository {
         return null;
       }
 
-      final content = await file.readAsString();
+      final content = await _readCachedBody(file);
       return ChapterCache(content: content);
     } catch (e) {
       AppLogger.instance.debug('获取章节缓存内容失败: $e');

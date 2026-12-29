@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:path_provider/path_provider.dart';
@@ -84,6 +85,13 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
     }
   }
 
+  void _reportSaveFailure() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('备份设置保存失败，请重试')));
+  }
+
   Future<void> _saveAutoBackupEnabled(bool enabled) async {
     try {
       await _configRepo.setAutoBackup(enabled);
@@ -93,6 +101,7 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
       });
     } catch (e) {
       AppLogger.instance.error('保存自动备份设置失败', e);
+      _reportSaveFailure();
     }
   }
 
@@ -105,6 +114,7 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
       });
     } catch (e) {
       AppLogger.instance.error('保存备份间隔设置失败', e);
+      _reportSaveFailure();
     }
   }
 
@@ -117,6 +127,7 @@ class _BackupSettingsPageState extends State<BackupSettingsPage> {
       });
     } catch (e) {
       AppLogger.instance.error('保存备份数量设置失败', e);
+      _reportSaveFailure();
     }
   }
 
@@ -616,22 +627,17 @@ class BackupSettingsView extends StatelessWidget {
       backgroundColor: backgroundColor,
       body: CustomScrollView(
         slivers: [
-          CupertinoSliverNavigationBar(
-            largeTitle: const Text('备份与恢复'),
-            backgroundColor: backgroundColor,
-            border: null,
-            leading: CupertinoButton(
-              padding: EdgeInsets.zero,
-              onPressed: onBack,
-              child: const Icon(CupertinoIcons.back, semanticLabel: '返回'),
-            ),
+          settingsNavigationBar(
+            context,
+            '备份与恢复',
+            onBack: onBack,
             trailing: CupertinoButton(
               padding: EdgeInsets.zero,
               onPressed: onRefresh,
               child: const Icon(CupertinoIcons.refresh, semanticLabel: '刷新备份'),
             ),
           ),
-          SliverToBoxAdapter(
+          SettingsContentSliver(
             child: Column(
               children: [
                 const SizedBox(height: 16),
@@ -680,7 +686,7 @@ class BackupSettingsView extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
                 SettingSection(
                   title: '自动备份',
                   children: [
@@ -694,7 +700,6 @@ class BackupSettingsView extends StatelessWidget {
                     if (autoBackupEnabled) ...[
                       SettingDropdown<int>(
                         title: '备份间隔',
-                        subtitle: '每 $autoBackupInterval 小时',
                         leading: const SettingRowIcon(CupertinoIcons.timer),
                         value: autoBackupInterval,
                         items: const [
@@ -712,7 +717,6 @@ class BackupSettingsView extends StatelessWidget {
                       ),
                       SettingDropdown<int>(
                         title: '保留备份数量',
-                        subtitle: '最多保留 $maxBackupCount 个备份',
                         leading: const SettingRowIcon(CupertinoIcons.tray_2),
                         value: maxBackupCount,
                         items: const [
@@ -730,7 +734,7 @@ class BackupSettingsView extends StatelessWidget {
                     ],
                   ],
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
                 SettingSection(
                   title: '本地备份 (${backupFiles.length})',
                   children: [

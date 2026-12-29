@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/foundation.dart';
+import 'package:legado_ios/pages/settings/widgets/setting_save_feedback.dart';
+import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -100,6 +101,9 @@ class _WebServiceSettingsPageState extends State<WebServiceSettingsPage> {
   Widget build(BuildContext context) {
     final backgroundColor = Theme.of(context).scaffoldBackgroundColor;
     final tokens = AppColorTokens.of(context);
+    final configuredPort = context.select<SettingsProvider, int>(
+      (provider) => provider.webService.webPort,
+    );
 
     return Scaffold(
       backgroundColor: backgroundColor,
@@ -110,17 +114,8 @@ class _WebServiceSettingsPageState extends State<WebServiceSettingsPage> {
           final requiresPairing = browserUri.path == '/pair';
           return CustomScrollView(
             slivers: [
-              CupertinoSliverNavigationBar(
-                largeTitle: const Text('Web服务'),
-                backgroundColor: backgroundColor,
-                border: null,
-                leading: CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  onPressed: () => Navigator.of(context).maybePop(),
-                  child: const Icon(CupertinoIcons.back, semanticLabel: '返回'),
-                ),
-              ),
-              SliverToBoxAdapter(
+              settingsNavigationBar(context, 'Web 服务设置'),
+              SettingsContentSliver(
                 child: Column(
                   children: [
                     const SizedBox(height: 16),
@@ -140,7 +135,7 @@ class _WebServiceSettingsPageState extends State<WebServiceSettingsPage> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 16),
                     ],
                     SettingSection(
                       title: '服务状态',
@@ -178,7 +173,7 @@ class _WebServiceSettingsPageState extends State<WebServiceSettingsPage> {
                           ),
                       ],
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 16),
                     SettingSection(
                       title: '服务配置',
                       children: [
@@ -197,7 +192,11 @@ class _WebServiceSettingsPageState extends State<WebServiceSettingsPage> {
                         SettingActionTile(
                           key: const ValueKey('web-service-port-tile'),
                           title: '服务端口',
-                          subtitle: '当前: ${webService.port}',
+                          subtitle: webService.isRunning
+                              ? webService.port == configuredPort
+                                    ? '当前使用 ${webService.port}'
+                                    : '当前使用 ${webService.port}，下次启动使用 $configuredPort'
+                              : '下次启动使用 $configuredPort',
                           leading: const SettingRowIcon(CupertinoIcons.number),
                           onTap: canChange
                               ? () => _showPortDialog(context)
@@ -206,7 +205,7 @@ class _WebServiceSettingsPageState extends State<WebServiceSettingsPage> {
                       ],
                     ),
                     if (webService.isRunning) ...[
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 16),
                       SettingSection(
                         title: '访问地址',
                         children: [
@@ -276,34 +275,13 @@ class _WebServiceSettingsPageState extends State<WebServiceSettingsPage> {
                         ],
                       ),
                     ],
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 16),
                     Consumer<SettingsProvider>(
                       builder: (context, settingsProvider, _) {
                         final settings = settingsProvider.webService;
                         return SettingSection(
                           title: '高级选项',
                           children: [
-                            SettingSwitch(
-                              key: const ValueKey(
-                                'web-service-keep-screen-on-switch',
-                              ),
-                              title: '保持屏幕常亮',
-                              subtitle: 'Web 服务运行时防止屏幕关闭',
-                              leading: SettingRowIcon(
-                                CupertinoIcons.lightbulb,
-                                color: tokens.warning,
-                              ),
-                              value: settings.keepScreenOn,
-                              onChanged: (value) async {
-                                await settingsProvider.updateWebService(
-                                  (latest) =>
-                                      latest.copyWith(keepScreenOn: value),
-                                );
-                                if (webService.isRunning) {
-                                  _applyKeepScreenOn(value);
-                                }
-                              },
-                            ),
                             SettingSwitch(
                               key: const ValueKey(
                                 'web-service-auto-start-switch',
@@ -315,8 +293,13 @@ class _WebServiceSettingsPageState extends State<WebServiceSettingsPage> {
                               ),
                               value: settings.autoStart,
                               onChanged: (value) async {
-                                await settingsProvider.updateWebService(
-                                  (latest) => latest.copyWith(autoStart: value),
+                                await saveSettingResult(
+                                  context,
+                                  settingsProvider.updateWebServiceResult(
+                                    (latest) =>
+                                        latest.copyWith(autoStart: value),
+                                  ),
+                                  label: '自动启动设置',
                                 );
                               },
                             ),
@@ -324,7 +307,7 @@ class _WebServiceSettingsPageState extends State<WebServiceSettingsPage> {
                         );
                       },
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 16),
                     SettingSection(
                       title: '说明',
                       children: [
@@ -515,75 +498,92 @@ class _WebServiceSettingsPageState extends State<WebServiceSettingsPage> {
     );
   }
 
-  /// 显示端口配置对话框
-  void _showPortDialog(BuildContext context) {
-    final webService = context.read<WebServiceProvider>();
-    final settingsProvider = context.read<SettingsProvider>();
-    final controller = TextEditingController(
-      text: settingsProvider.webService.webPort.toString(),
-    );
-
-    showDialog(
+  Future<void> _showPortDialog(BuildContext context) async {
+    final service = context.read<WebServiceProvider>();
+    final settings = context.read<SettingsProvider>();
+    final initial = settings.webService.webPort;
+    var input = initial.toString();
+    var saving = false;
+    String? error;
+    await showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('设置端口'),
-        content: TextField(
-          controller: controller,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: '端口号',
-            hintText: '1024-65535',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () async {
-              final port = int.tryParse(controller.text);
-              if (port == null || port < 1024 || port > 65535) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('端口号必须在 1024-65535 之间')),
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, refresh) {
+          Future<void> save() async {
+            if (saving) return;
+            final port = int.tryParse(input.trim());
+            if (port == null || port < 1024 || port > 65535) {
+              refresh(() => error = '端口号必须在 1024-65535 之间');
+              return;
+            }
+
+            refresh(() {
+              saving = true;
+              error = null;
+            });
+            final saved =
+                port == initial ||
+                await settings.updateWebService(
+                  (latest) => latest.copyWith(webPort: port),
                 );
-                return;
-              }
+            if (!context.mounted) return;
+            if (!saved) {
+              refresh(() {
+                saving = false;
+                error = settings.lastSaveMayHaveChanged
+                    ? '端口保存状态未确认，请重试'
+                    : '端口未保存，请重试';
+              });
+              return;
+            }
+            final restart = service.isRunning && service.port != port;
+            if (restart) await service.updatePort(port);
+            if (!context.mounted) return;
+            Navigator.pop(dialogContext);
+            if (!mounted) return;
+            final failed =
+                restart && (!service.isRunning || service.port != port);
+            final message = failed
+                ? '配置已保存，Web 服务未能切换端口，请检查端口占用'
+                : restart
+                ? 'Web 服务已切换到端口 $port'
+                : '已保存端口 $port';
+            ScaffoldMessenger.of(
+              this.context,
+            ).showSnackBar(SnackBar(content: Text(message)));
+          }
 
-              // 更新设置
-              await settingsProvider.updateWebService(
-                (latest) => latest.copyWith(webPort: port),
-              );
-
-              // 如果服务器正在运行，重启服务器
-              if (webService.isRunning) {
-                await webService.updatePort(port);
-              }
-
-              if (context.mounted) {
-                Navigator.pop(context);
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(SnackBar(content: Text('端口已更新为 $port')));
-              }
-            },
-            child: const Text('确定'),
-          ),
-        ],
+          return PopScope(
+            canPop: !saving,
+            child: AlertDialog(
+              title: const Text('设置端口'),
+              content: TextFormField(
+                initialValue: initial.toString(),
+                enabled: !saving,
+                onChanged: (value) => input = value,
+                onFieldSubmitted: (_) => save(),
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: '端口号',
+                  hintText: '1024-65535',
+                  errorText: error,
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.pop(context),
+                  child: const Text('取消'),
+                ),
+                TextButton(
+                  onPressed: saving ? null : save,
+                  child: const Text('确定'),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
-  }
-
-  /// 应用屏幕常亮设置
-  ///
-  /// 使用 SystemChrome 的方式在 iOS/macOS 上不直接支持 wakelock，
-  /// 这里通过设置一个标志，在 Provider 中处理实际的屏幕控制逻辑
-  void _applyKeepScreenOn(bool keepOn) {
-    // 在 debug 模式下打印日志
-    if (kDebugMode) {
-      debugPrint('[WebServiceSettings] Keep screen on: $keepOn');
-    }
-    // 实际的屏幕常亮控制已在 WebServiceProvider 中实现
-    // 这里只是触发设置更新
   }
 }

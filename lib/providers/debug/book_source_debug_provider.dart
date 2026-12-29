@@ -5,6 +5,7 @@ import 'package:legado_ios/models/book_source.dart';
 import 'package:legado_ios/models/debug/debug_models.dart';
 import 'package:legado_ios/apis/source/book_source_debug_service.dart';
 import 'package:legado_ios/apis/network/http_client.dart';
+import 'package:legado_ios/models/settings/network_settings.dart';
 
 /// Debug mode for controlling execution flow
 enum DebugMode {
@@ -433,15 +434,15 @@ class BookSourceDebugProvider extends ChangeNotifier {
       buffer.writeln('\nUser-Agent: $userAgent');
 
       // 判断 UA 来源
-      if (userAgent == UserAgentRotator.userAgent) {
-        buffer.writeln('  └ 来源: 全局默认桌面 UA');
+      if (userAgent == const NetworkSettings().userAgent) {
+        buffer.writeln('  └ 来源: 默认浏览器标识');
       } else if (UserAgentRotator.isMobileUserAgent(userAgent)) {
         buffer.writeln('  └ ⚠️ 警告: 移动端 UA,可能导致重定向到移动站点');
         buffer.writeln('  └ 建议: 移除自定义 UA 或使用桌面端 UA');
       } else if (userAgent == 'null') {
         buffer.writeln('  └ 来源: 已显式移除 UA');
       } else {
-        buffer.writeln('  └ 来源: 书源自定义');
+        buffer.writeln('  └ 来源: 自定义浏览器标识');
       }
     } else {
       buffer.writeln('\nUser-Agent: (未设置)');

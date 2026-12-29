@@ -21,6 +21,9 @@ class CustomTheme {
   /// Color configuration
   final ThemeColors colors;
 
+  /// Optional edits for the opposite brightness while this theme is selected.
+  final ThemeColors? alternateColors;
+
   /// Typography configuration
   final ThemeTypography typography;
 
@@ -52,6 +55,7 @@ class CustomTheme {
     required this.isDark,
     required this.category,
     required this.colors,
+    this.alternateColors,
     required this.typography,
     required this.spacing,
     required this.effects,
@@ -70,6 +74,7 @@ class CustomTheme {
     bool? isDark,
     ThemeCategory? category,
     ThemeColors? colors,
+    ThemeColors? alternateColors,
     ThemeTypography? typography,
     ThemeSpacing? spacing,
     ThemeEffects? effects,
@@ -86,6 +91,7 @@ class CustomTheme {
       isDark: isDark ?? this.isDark,
       category: category ?? this.category,
       colors: colors ?? this.colors,
+      alternateColors: alternateColors ?? this.alternateColors,
       typography: typography ?? this.typography,
       spacing: spacing ?? this.spacing,
       effects: effects ?? this.effects,
@@ -106,6 +112,7 @@ class CustomTheme {
       'isDark': isDark,
       'category': category.name,
       'colors': colors.toJson(),
+      if (alternateColors != null) 'alternateColors': alternateColors!.toJson(),
       'typography': typography.toJson(),
       'spacing': spacing.toJson(),
       'effects': effects.toJson(),
@@ -129,6 +136,11 @@ class CustomTheme {
         orElse: () => ThemeCategory.custom,
       ),
       colors: ThemeColors.fromJson(json['colors'] as Map<String, dynamic>),
+      alternateColors: json['alternateColors'] == null
+          ? null
+          : ThemeColors.fromJson(
+              json['alternateColors'] as Map<String, dynamic>,
+            ),
       typography: ThemeTypography.fromJson(
         json['typography'] as Map<String, dynamic>,
       ),

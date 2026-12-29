@@ -1,8 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'dart:async';
-import 'dart:io';
 import 'package:dio/dio.dart';
-import 'package:dio/io.dart'; // IOHttpClientAdapter
+import 'package:legado_ios/apis/network/proxy_transport.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:synchronized/synchronized.dart';
 import 'package:legado_ios/apis/network/proxy_config.dart';
 import 'package:legado_ios/apis/network/proxy_storage_service.dart';
 import 'package:legado_ios/utils/logger.dart';
@@ -15,8 +16,12 @@ import 'package:legado_ios/utils/logger.dart';
 /// - 代理池管理(添加/删除/获取)
 /// - 健康检查(定时检查和手动触发)
 /// - 失败标记和自动恢复
-/// - 降级逻辑(所有代理不可用时返回null)
-class ProxyManager {
+/// - 标记不可用的代理，避免误用直连
+class ProxyManager extends ChangeNotifier {
+  final _changes = Lock();
+  bool _loaded = false;
+  bool _disposed = false;
+
   /// 代理配置列表
   final List<ProxyConfig> _proxies = [];
 
@@ -38,81 +43,82 @@ class ProxyManager {
   /// 健康检查URL(默认使用百度)
   String healthCheckUrl = 'https://www.baidu.com';
 
-  ProxyManager();
+  ProxyManager({this.recoveryCooldown = const Duration(minutes: 5)});
 
-  /// 添加代理
-  ///
-  /// [config] 代理配置
-  /// [checkHealth] 是否立即进行健康检查(默认true)
-  /// [persist] 是否持久化保存(默认true)
+  final Duration recoveryCooldown;
+  final _healthChecks = Map<ProxyConfig, Object>.identity();
+
   Future<void> addProxy(
     ProxyConfig config, {
-    bool checkHealth = true,
+    bool checkHealth = false,
     bool persist = true,
   }) async {
-    if (_proxies.any((p) => p.id == config.id)) {
-      AppLogger.instance.debug('[ProxyManager] 代理已存在: ${config.id}');
-      return;
-    }
-
-    _proxies.add(config);
-    _healthStatus[config.id] = ProxyHealth.initial(config.id);
-
-    AppLogger.instance.debug('[ProxyManager] 添加代理: ${config.toProxyString()}');
-
-    if (persist) {
-      await _saveProxies();
-    }
-
-    if (checkHealth && config.enabled) {
-      await _checkProxyHealth(config);
-    }
+    await _changes.synchronized(() async {
+      if (persist) await _loadOnce();
+      if (_proxies.any((p) => p.id == config.id)) {
+        throw StateError('代理已存在');
+      }
+      if (persist) await _save([..._proxies, config]);
+      _proxies.add(config);
+      _healthStatus[config.id] = ProxyHealth.initial(config.id);
+      _notify();
+    });
+    if (checkHealth && config.enabled) await _checkProxyHealth(config);
   }
 
-  /// 删除代理
-  ///
-  /// [persist] 是否持久化保存(默认true)
-  Future<void> removeProxy(String proxyId, {bool persist = true}) async {
-    _proxies.removeWhere((p) => p.id == proxyId);
-    _healthStatus.remove(proxyId);
-    AppLogger.instance.debug('[ProxyManager] 删除代理: $proxyId');
+  Future<void> removeProxy(String proxyId, {bool persist = true}) =>
+      _changes.synchronized(() async {
+        if (persist) await _loadOnce();
+        if (persist) {
+          await _save(_proxies.where((p) => p.id != proxyId).toList());
+        }
+        _proxies.removeWhere((p) => p.id == proxyId);
+        _healthStatus.remove(proxyId);
+        _notify();
+      });
 
-    if (persist) {
-      await _saveProxies();
-    }
-  }
+  Future<void> updateProxy(ProxyConfig config) =>
+      _changes.synchronized(() async {
+        await _loadOnce();
+        final index = _proxies.indexWhere((p) => p.id == config.id);
+        if (index < 0) throw StateError('未找到代理');
+        final updated = [..._proxies]..[index] = config;
+        await _save(updated);
+        _proxies[index] = config;
+        _healthStatus[config.id] = ProxyHealth.initial(config.id);
+        _notify();
+      });
+
+  bool isCurrent(ProxyConfig proxy) => !_disposed && _proxies.contains(proxy);
 
   /// 获取下一个可用代理
   ///
-  /// 使用轮询策略选择代理,跳过不健康的代理。
-  /// 如果所有代理都不健康,返回null触发降级逻辑。
-  ProxyConfig? getNextProxy() {
-    final enabledProxies = _proxies.where((p) => p.enabled).toList();
+  /// 使用轮询策略选择代理，跳过仍在冷却中的代理。
+  /// 请求传入已尝试的节点，可用正常流量验证冷却结束的代理。
+  /// 调用方必须在每次尝试后调用 [releaseProxyAttempt]。
+  ProxyConfig? getNextProxy({Set<String>? attempted}) {
+    for (var i = 0; i < _proxies.length; i++) {
+      _currentIndex = (_currentIndex + 1) % _proxies.length;
+      final proxy = _proxies[_currentIndex];
+      if (!proxy.enabled || (attempted?.contains(proxy.id) ?? false)) continue;
 
-    if (enabledProxies.isEmpty) {
-      AppLogger.instance.debug('[ProxyManager] 无可用代理');
-      return null;
-    }
-
-    // 尝试最多遍历所有代理一次
-    for (var i = 0; i < enabledProxies.length; i++) {
-      _currentIndex = (_currentIndex + 1) % enabledProxies.length;
-      final proxy = enabledProxies[_currentIndex];
       final health = _healthStatus[proxy.id];
-
-      if (health?.isHealthy ?? true) {
-        AppLogger.instance.debug(
-          '[ProxyManager] 选择代理: ${proxy.toProxyString()} (索引: $_currentIndex)',
-        );
-        return proxy;
+      if (health != null && !health.isHealthy) {
+        if (attempted == null ||
+            !health.shouldRetryRecovery(cooldown: recoveryCooldown) ||
+            _healthChecks.containsKey(proxy)) {
+          continue;
+        }
+        _healthChecks[proxy] = attempted;
       }
+      attempted?.add(proxy.id);
+      return proxy;
     }
-
-    // 所有代理都不健康,尝试恢复检查
-    _tryRecoveryCheck();
-
-    AppLogger.instance.debug('[ProxyManager] 所有代理都不健康,降级到直连');
     return null;
+  }
+
+  void releaseProxyAttempt(ProxyConfig proxy, Set<String> attempted) {
+    if (identical(_healthChecks[proxy], attempted)) _healthChecks.remove(proxy);
   }
 
   /// 根据书源ID获取专用代理
@@ -135,6 +141,7 @@ class ProxyManager {
 
     final newHealth = health.recordFailure(errorMessage);
     _healthStatus[proxyId] = newHealth;
+    _notify();
 
     AppLogger.instance.error(
       '[ProxyManager] 代理失败: $proxyId (连续失败: ${newHealth.failureCount}次, '
@@ -158,6 +165,7 @@ class ProxyManager {
 
     final newHealth = health.recordSuccess(responseTime: responseTime);
     _healthStatus[proxyId] = newHealth;
+    _notify();
 
     if (responseTime != null) {
       AppLogger.instance.debug(
@@ -211,78 +219,32 @@ class ProxyManager {
 
   /// 检查单个代理的健康状态
   Future<void> _checkProxyHealth(ProxyConfig proxy) async {
+    if (_healthChecks.containsKey(proxy)) return;
+    _healthChecks[proxy] = this;
     final stopwatch = Stopwatch()..start();
-
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: healthCheckTimeout,
+        receiveTimeout: healthCheckTimeout,
+        sendTimeout: healthCheckTimeout,
+      ),
+    );
     try {
-      // 创建临时Dio实例用于健康检查
-      final dio = Dio(
-        BaseOptions(
-          connectTimeout: healthCheckTimeout,
-          receiveTimeout: healthCheckTimeout,
-          sendTimeout: healthCheckTimeout,
-        ),
-      );
-
-      // 配置代理
-      if (!kIsWeb) {
-        (dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
-          final client = HttpClient();
-          client.findProxy = (uri) => proxy.toProxyString();
-
-          // 配置代理认证
-          if (proxy.username != null && proxy.password != null) {
-            client.addProxyCredentials(
-              proxy.host,
-              proxy.port,
-              'realm',
-              HttpClientBasicCredentials(proxy.username!, proxy.password!),
-            );
-          }
-
-          return client;
-        };
-      }
-
-      // 发送健康检查请求
+      await configureProxyTransport(dio, proxy);
       final response = await dio.get(healthCheckUrl);
-
-      stopwatch.stop();
-      final responseTime = stopwatch.elapsedMilliseconds;
-
+      if (!isCurrent(proxy)) return;
       if (response.statusCode == 200) {
-        markProxySuccess(proxy.id, responseTime: responseTime);
-        AppLogger.instance.debug(
-          '[ProxyManager] 代理健康检查成功: ${proxy.id} (${responseTime}ms)',
-        );
+        markProxySuccess(proxy.id, responseTime: stopwatch.elapsedMilliseconds);
       } else {
         markProxyFailure(proxy.id, 'HTTP ${response.statusCode}');
       }
-
-      dio.close();
-    } catch (e) {
-      stopwatch.stop();
-      markProxyFailure(proxy.id, e.toString());
-      AppLogger.instance.error('[ProxyManager] 代理健康检查失败: ${proxy.id} - $e');
-    }
-  }
-
-  /// 尝试恢复检查
-  ///
-  /// 对不健康且满足恢复条件的代理进行重新检查。
-  void _tryRecoveryCheck() {
-    final unhealthyProxies = _proxies.where((p) {
-      final health = _healthStatus[p.id];
-      return health != null && health.shouldRetryRecovery();
-    }).toList();
-
-    if (unhealthyProxies.isEmpty) return;
-
-    AppLogger.instance.debug(
-      '[ProxyManager] 尝试恢复 ${unhealthyProxies.length} 个不健康代理',
-    );
-
-    for (final proxy in unhealthyProxies) {
-      _checkProxyHealth(proxy);
+    } catch (error) {
+      if (isCurrent(proxy)) {
+        markProxyFailure(proxy.id, '连接失败：${error.runtimeType}');
+      }
+    } finally {
+      _healthChecks.remove(proxy);
+      dio.close(force: true);
     }
   }
 
@@ -314,14 +276,21 @@ class ProxyManager {
   /// 获取代理统计信息
   Map<String, dynamic> getStatistics() {
     final enabled = _proxies.where((p) => p.enabled).toList();
-    final healthy = _healthStatus.values.where((h) => h.isHealthy).length;
+    final checked = enabled
+        .map((proxy) => _healthStatus[proxy.id])
+        .whereType<ProxyHealth>()
+        .where((health) => health.successCount + health.totalFailureCount > 0)
+        .toList();
+    final healthy = checked
+        .where((health) => health.isHealthy && health.successCount > 0)
+        .length;
 
     var totalSuccess = 0;
     var totalFailure = 0;
     var totalResponseTime = 0;
     var responseTimeCount = 0;
 
-    for (final health in _healthStatus.values) {
+    for (final health in checked) {
       totalSuccess += health.successCount;
       totalFailure += health.totalFailureCount;
 
@@ -339,7 +308,8 @@ class ProxyManager {
       'total': _proxies.length,
       'enabled': enabled.length,
       'healthy': healthy,
-      'unhealthy': enabled.length - healthy,
+      'unhealthy': checked.length - healthy,
+      'unchecked': enabled.length - checked.length,
       'totalSuccess': totalSuccess,
       'totalFailure': totalFailure,
       'averageResponseTime': avgResponseTime.round(),
@@ -354,95 +324,59 @@ class ProxyManager {
     AppLogger.instance.debug('[ProxyManager] 所有代理健康状态已重置');
   }
 
-  /// 清空所有代理
-  ///
-  /// [persist] 是否清空持久化存储(默认true)
-  Future<void> clearAll({bool persist = true}) async {
-    stopHealthCheck();
-    _proxies.clear();
-    _healthStatus.clear();
-    _currentIndex = 0;
-    AppLogger.instance.debug('[ProxyManager] 所有代理已清空');
+  Future<void> clearAll({bool persist = true}) =>
+      _changes.synchronized(() async {
+        if (persist) await _save([]);
+        stopHealthCheck();
+        _proxies.clear();
+        _healthStatus.clear();
+        _currentIndex = 0;
+        _loaded = true;
+        _notify();
+      });
 
-    if (persist) {
-      await ProxyStorageService.clearProxies();
+  Future<void> loadProxies({bool autoHealthCheck = false}) =>
+      _changes.synchronized(() async {
+        await _loadOnce();
+        if (autoHealthCheck && _proxies.isNotEmpty && !_disposed) {
+          startHealthCheck();
+        }
+      });
+
+  Future<void> _loadOnce() async {
+    if (_loaded) return;
+    await ProxyStorageService.migrateIfNeeded();
+    final saved = await ProxyStorageService.loadProxies();
+    if (_disposed) return;
+    for (final config in saved) {
+      if (_proxies.any((p) => p.id == config.id)) continue;
+      _proxies.add(config);
+      _healthStatus[config.id] = ProxyHealth.initial(config.id);
+    }
+    _loaded = true;
+    _notify();
+  }
+
+  Future<void> _save(List<ProxyConfig> next) async {
+    final saved = next.isEmpty
+        ? await ProxyStorageService.clearProxies()
+        : await ProxyStorageService.saveProxies(next);
+    if (!saved) {
+      await (await SharedPreferences.getInstance()).reload();
+      throw StateError('代理配置未保存');
     }
   }
 
-  /// 释放资源
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
     stopHealthCheck();
     _proxies.clear();
     _healthStatus.clear();
-    AppLogger.instance.debug('[ProxyManager] ProxyManager已释放');
-  }
-
-  /// 从持久化存储加载代理配置
-  ///
-  /// 在应用启动时调用,自动恢复上次保存的代理配置。
-  /// [autoHealthCheck] 是否自动启动健康检查(默认true)
-  Future<void> loadProxies({bool autoHealthCheck = true}) async {
-    try {
-      // 先尝试数据迁移
-      await ProxyStorageService.migrateIfNeeded();
-
-      // 加载代理配置
-      final proxies = await ProxyStorageService.loadProxies();
-
-      if (proxies.isEmpty) {
-        AppLogger.instance.debug('[ProxyManager] 没有保存的代理配置');
-        return;
-      }
-
-      // 批量添加代理(不触发单个保存)
-      for (final proxy in proxies) {
-        await addProxy(proxy, checkHealth: false, persist: false);
-      }
-
-      AppLogger.instance.debug('[ProxyManager] 成功加载 ${proxies.length} 个代理');
-
-      // 启动后台健康检查
-      if (autoHealthCheck && proxies.isNotEmpty) {
-        startHealthCheck();
-      }
-    } catch (e) {
-      AppLogger.instance.error('[ProxyManager] 加载代理配置失败: $e');
-    }
-  }
-
-  /// 保存代理配置到持久化存储
-  ///
-  /// 内部方法,在添加/删除/修改代理时自动调用。
-  Future<void> _saveProxies() async {
-    try {
-      await ProxyStorageService.saveProxies(_proxies);
-    } catch (e) {
-      AppLogger.instance.error('[ProxyManager] 保存代理配置失败: $e');
-    }
-  }
-
-  /// 更新代理配置
-  ///
-  /// 修改现有代理的配置(如启用/禁用、修改地址等)
-  Future<void> updateProxy(ProxyConfig updatedProxy) async {
-    final index = _proxies.indexWhere((p) => p.id == updatedProxy.id);
-
-    if (index == -1) {
-      AppLogger.instance.debug('[ProxyManager] 代理不存在: ${updatedProxy.id}');
-      return;
-    }
-
-    _proxies[index] = updatedProxy;
-    AppLogger.instance.debug(
-      '[ProxyManager] 更新代理: ${updatedProxy.toProxyString()}',
-    );
-
-    // 如果启用状态改变,重置健康状态
-    if (updatedProxy.enabled) {
-      _healthStatus[updatedProxy.id] = ProxyHealth.initial(updatedProxy.id);
-      await _checkProxyHealth(updatedProxy);
-    }
-
-    await _saveProxies();
+    super.dispose();
   }
 }

@@ -39,18 +39,18 @@ class CoverSourceSelector extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-
-            // 第二行：恢复默认封面
-            _buildSourceButton(
-              context: context,
-              icon: Icons.restore,
-              label: '恢复默认封面',
-              source: CoverSource.useDefault,
-              currentSource: provider.currentSource,
-              fullWidth: true,
-              onTap: () => _handleRestoreDefault(context, provider),
-            ),
+            if (provider.book.customCoverUrl?.trim().isNotEmpty == true) ...[
+              const SizedBox(height: 12),
+              _buildSourceButton(
+                context: context,
+                icon: Icons.restore,
+                label: '恢复默认封面',
+                source: CoverSource.useDefault,
+                currentSource: provider.currentSource,
+                fullWidth: true,
+                onTap: () => _handleRestoreDefault(context, provider),
+              ),
+            ],
           ],
         );
       },
@@ -74,48 +74,48 @@ class CoverSourceSelector extends StatelessWidget {
       selected: isSelected,
       button: true,
       child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        width: fullWidth ? double.infinity : null,
-        constraints: const BoxConstraints(minHeight: 80),
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? colorScheme.primaryContainer
-              : colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: isSelected ? colorScheme.primary : Colors.transparent,
-            width: 2,
-          ),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              icon,
-              size: 32,
-              color: isSelected
-                  ? colorScheme.onPrimaryContainer
-                  : colorScheme.onSurfaceVariant,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          width: fullWidth ? double.infinity : null,
+          constraints: const BoxConstraints(minHeight: 80),
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? colorScheme.primaryContainer
+                : colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isSelected ? colorScheme.primary : Colors.transparent,
+              width: 2,
             ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 32,
                 color: isSelected
                     ? colorScheme.onPrimaryContainer
                     : colorScheme.onSurfaceVariant,
               ),
-            ),
-          ],
+              const SizedBox(height: 4),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                  color: isSelected
+                      ? colorScheme.onPrimaryContainer
+                      : colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }

@@ -102,6 +102,7 @@ class DatabaseService {
   // INSERT so the destination supplies its own default (or NULL).
   static const _legacySnapshotColumns = {
     'books': {'toc_rule'},
+    'book_sources': {'web_view_delay_time', 'anti_crawler_config'},
     'bookmarks': {'book_url'},
     'replace_rules': {
       'scope_title',
@@ -385,6 +386,20 @@ class DatabaseService {
 
   Future<void> _ensureRuntimeSchema(Database db) async {
     await _ensureBooksSchema(db);
+    if (await _hasTable(db, 'book_sources')) {
+      await _addColumnIfMissing(
+        db,
+        'book_sources',
+        'web_view_delay_time',
+        'web_view_delay_time INTEGER',
+      );
+      await _addColumnIfMissing(
+        db,
+        'book_sources',
+        'anti_crawler_config',
+        'anti_crawler_config TEXT',
+      );
+    }
     await db.execute('''
       CREATE TABLE IF NOT EXISTS chapter_cache_source_changes (
         book_url TEXT PRIMARY KEY
@@ -797,6 +812,8 @@ class DatabaseService {
         js_lib TEXT,
         enabled_cookie_jar INTEGER NOT NULL DEFAULT 1,
         concurrent_rate TEXT,
+        web_view_delay_time INTEGER,
+        anti_crawler_config TEXT,
         weight INTEGER NOT NULL DEFAULT 0,
         respond_time INTEGER NOT NULL DEFAULT 5000,
         book_source_comment TEXT,
@@ -2116,6 +2133,8 @@ class DatabaseService {
       'jsLib': dbMap['js_lib'],
       'enabledCookieJar': dbMap['enabled_cookie_jar'],
       'concurrentRate': dbMap['concurrent_rate'],
+      'webViewDelayTime': dbMap['web_view_delay_time'],
+      'antiCrawlerConfig': dbMap['anti_crawler_config'],
       'weight': dbMap['weight'],
       'respondTime': dbMap['respond_time'],
       'bookSourceComment': dbMap['book_source_comment'],
@@ -2187,6 +2206,8 @@ class DatabaseService {
       'js_lib': sourceMap['jsLib'],
       'enabled_cookie_jar': sourceMap['enabledCookieJar'],
       'concurrent_rate': sourceMap['concurrentRate'],
+      'web_view_delay_time': sourceMap['webViewDelayTime'],
+      'anti_crawler_config': sourceMap['antiCrawlerConfig'],
       'weight': sourceMap['weight'],
       'respond_time': sourceMap['respondTime'],
       'book_source_comment': sourceMap['bookSourceComment'],

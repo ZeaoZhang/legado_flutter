@@ -363,12 +363,3 @@ class ThemeService extends ChangeNotifier {
     return null;
   }
 }
-
-/// 导航服务，用于获取当前上下文
-class NavigationService {
-  static late BuildContext context;
-
-  static void setContext(BuildContext ctx) {
-    context = ctx;
-  }
-}

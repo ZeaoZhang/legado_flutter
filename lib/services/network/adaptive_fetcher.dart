@@ -730,6 +730,7 @@ class AdaptiveFetcher {
           body: source,
           url: url,
           statusCode: 200,
+          usedWebView: true,
         );
       } on MissingPluginException catch (e) {
         // 分类为 WebView 不可用

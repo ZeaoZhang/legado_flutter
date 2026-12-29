@@ -45,6 +45,7 @@ dependencies:
 
   # Network
   dio: ^5.7.0
+  socks5_proxy: ^2.1.2
 
   # HTTP server
   shelf: ^1.4.1

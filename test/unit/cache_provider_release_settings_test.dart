@@ -41,12 +41,10 @@ void main() {
     expect(provider.maxConcurrent, 3);
 
     await provider.setMaxConcurrent(6);
-    provider.setAutoCleanEnabled(true);
-    provider.setAutoClearDays(14);
-    provider.setCacheSizeLimit(1000);
-
-    // Settings are saved asynchronously through SharedPreferences.
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await provider.setAutoCleanEnabled(true);
+    await provider.setAutoClearDays(14);
+    await provider.setCacheSizeLimit(1000);
+    SharedPreferences.resetStatic();
 
     final reloaded = CacheProvider(databaseService: dbService);
     addTearDown(reloaded.dispose);

@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsAction;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -145,6 +147,52 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('网格书籍为独立的可点击、可长按读屏按钮', (tester) async {
+    await _showShelf(tester, [
+      Book(bookUrl: 'local.txt', name: '月亮船', author: '林间'),
+      Book(bookUrl: 'another.txt', name: '渡口'),
+    ]);
+    final card = find.byType(BookCoverCard).first;
+    final node = tester.getSemantics(card);
+    expect(node.flagsCollection.isButton, isTrue);
+    expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    expect(
+      node.getSemanticsData().hasAction(SemanticsAction.longPress),
+      isTrue,
+    );
+    expect(node.label, contains('月亮船'));
+    expect(node.label, contains('林间'));
+    expect(node.label, isNot(contains('渡口')));
+    expect(node.rect.size, tester.getSize(card));
+  });
+
+  testWidgets('长按本地书隐藏在线操作，在线文本书可进入对应的缓存详情', (tester) async {
+    final online = Book(
+      bookUrl: 'https://example.invalid/a',
+      origin: 'https://example.invalid',
+      name: '在线书',
+    );
+    await _showShelf(tester, [
+      Book(bookUrl: 'books/local.txt', name: '本地书'),
+      online,
+    ]);
+
+    await tester.longPress(find.text('本地书'));
+    await tester.pumpAndSettle();
+    expect(find.text('换源'), findsNothing);
+    expect(find.text('缓存'), findsNothing);
+    expect(find.text('分组'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('在线书'));
+    await tester.pumpAndSettle();
+    expect(find.text('换源'), findsOneWidget);
+    await tester.tap(find.text('缓存'));
+    await tester.pumpAndSettle();
+    expect(find.text('缓存详情 ${online.bookUrl}'), findsOneWidget);
+  });
+
   testWidgets('关闭分组菜单后不会重新加载阅读进度', (tester) async {
     final (shelf, _) = await _showShelf(tester, [
       Book(bookUrl: 'test-book', name: '书架书籍'),
@@ -171,6 +219,11 @@ Future<(_Shelf, GoRouter)> _showShelf(
       GoRoute(
         path: AppRouter.home,
         builder: (_, _) => const BookshelfMainPage(),
+      ),
+      GoRoute(
+        path: AppRouter.cacheDetail,
+        builder: (_, state) =>
+            Scaffold(body: Text('缓存详情 ${(state.extra as Book).bookUrl}')),
       ),
       GoRoute(
         path: AppRouter.mediaReader,

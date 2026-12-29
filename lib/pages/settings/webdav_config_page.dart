@@ -33,8 +33,14 @@ class _WebDavConfigPageState extends State<WebDavConfigPage> {
         title: const Text('放弃未保存的设置？'),
         content: const Text('本次编辑不会保存。'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('继续编辑')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('放弃')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('继续编辑'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('放弃'),
+          ),
         ],
       ),
     );
@@ -47,7 +53,8 @@ class _WebDavConfigPageState extends State<WebDavConfigPage> {
     final webDavService = context.read<SyncProvider>().webDavService;
     webDavService.init().then((_) {
       final config = webDavService.config;
-      if (!mounted) return;
+      // A slow reconnect must never fill old credentials into a new server.
+      if (!mounted || _dirty || _isLoading) return;
       _urlController.text = config?.url ?? '';
       _userController.text = config?.username ?? '';
       _passController.text = config?.password ?? '';
@@ -110,6 +117,7 @@ class _WebDavConfigPageState extends State<WebDavConfigPage> {
             password: _passController.text,
           ),
         );
+        provider.clearError();
         if (mounted) {
           setState(() => _dirty = false);
           ScaffoldMessenger.of(
@@ -136,7 +144,7 @@ class _WebDavConfigPageState extends State<WebDavConfigPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('WebDAV 设置'),
+        title: const Text('WebDAV 服务器'),
         actions: [
           IconButton(
             icon: const Icon(Icons.save),
@@ -156,6 +164,7 @@ class _WebDavConfigPageState extends State<WebDavConfigPage> {
           children: [
             TextFormField(
               controller: _urlController,
+              enabled: !_isLoading,
               onChanged: _markEdited,
               decoration: const InputDecoration(
                 labelText: '服务器地址',
@@ -180,13 +189,14 @@ class _WebDavConfigPageState extends State<WebDavConfigPage> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _userController,
+              enabled: !_isLoading,
               onChanged: _markEdited,
               decoration: const InputDecoration(
                 labelText: '用户名',
                 border: OutlineInputBorder(),
               ),
               validator: (value) {
-                if (value == null || value.isEmpty) {
+                if (value == null || value.trim().isEmpty) {
                   return '请输入用户名';
                 }
                 return null;
@@ -195,6 +205,7 @@ class _WebDavConfigPageState extends State<WebDavConfigPage> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _passController,
+              enabled: !_isLoading,
               onChanged: _markEdited,
               decoration: const InputDecoration(
                 labelText: '密码',
@@ -230,18 +241,28 @@ class _WebDavConfigPageState extends State<WebDavConfigPage> {
                           title: const Text('清除本机登录信息？'),
                           content: const Text('将删除本机保存的 WebDAV 地址、用户名和密码。'),
                           actions: [
-                            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-                            TextButton(onPressed: () => Navigator.pop(context, true), style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error), child: const Text('清除')),
+                            TextButton(
+                              onPressed: () => Navigator.pop(context, false),
+                              child: const Text('取消'),
+                            ),
+                            TextButton(
+                              onPressed: () => Navigator.pop(context, true),
+                              style: TextButton.styleFrom(
+                                foregroundColor: Theme.of(
+                                  context,
+                                ).colorScheme.error,
+                              ),
+                              child: const Text('清除'),
+                            ),
                           ],
                         ),
                       );
                       if (confirmed != true || !context.mounted) return;
-                      final service = context
-                          .read<SyncProvider>()
-                          .webDavService;
+                      final provider = context.read<SyncProvider>();
                       setState(() => _isLoading = true);
                       try {
-                        await service.clearConfiguration();
+                        await provider.webDavService.clearConfiguration();
+                        provider.clearError();
                         if (!context.mounted) return;
                         _urlController.clear();
                         _userController.clear();

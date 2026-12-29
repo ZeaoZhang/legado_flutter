@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:legado_ios/widgets/cover_image_view.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/cache_info.dart';
 
@@ -41,22 +41,15 @@ class BookCacheItem extends StatelessWidget {
           child: Row(
             children: [
               // 封面
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: CachedNetworkImage(
-                  imageUrl: book.coverUrl ?? '',
-                  width: 60,
-                  height: 80,
-                  fit: BoxFit.cover,
-                  placeholder: (context, url) => Container(
-                    color: scheme.surfaceContainerHighest,
-                    child: Icon(Icons.book, color: scheme.onSurfaceVariant),
-                  ),
-                  errorWidget: (context, url, error) => Container(
-                    color: scheme.surfaceContainerHighest,
-                    child: Icon(Icons.book, color: scheme.onSurfaceVariant),
-                  ),
-                ),
+              CoverImageView(
+                coverUrl: book.customCoverUrl?.trim().isNotEmpty == true
+                    ? book.customCoverUrl
+                    : book.coverUrl,
+                bookName: book.name,
+                width: 60,
+                height: 80,
+                borderRadius: 8,
+                decodeToConstraints: true,
               ),
               const SizedBox(width: 12),
 
@@ -71,11 +64,7 @@ class BookCacheItem extends StatelessWidget {
                       softWrap: true,
                     ),
                     const SizedBox(height: 4),
-                    Text(
-                      book.author,
-                      style: metadataStyle,
-                      softWrap: true,
-                    ),
+                    Text(book.author, style: metadataStyle, softWrap: true),
                     const SizedBox(height: 8),
 
                     // 进度条
@@ -88,10 +77,7 @@ class BookCacheItem extends StatelessWidget {
                     const SizedBox(height: 4),
 
                     // 大小信息
-                    Text(
-                      cacheInfo.formattedCacheSize,
-                      style: metadataStyle,
-                    ),
+                    Text(cacheInfo.formattedCacheSize, style: metadataStyle),
                   ],
                 ),
               ),

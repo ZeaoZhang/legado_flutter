@@ -210,13 +210,15 @@ class DictProvider extends ChangeNotifier {
 
   /// Load query history
   Future<void> loadQueryHistory({int? limit}) async {
+    _setLoading(true);
     try {
       _queryHistory = await _dictService.getQueryHistory(limit: limit);
-      notifyListeners();
+      _error = null;
     } catch (e) {
       _error = e.toString();
       AppLogger.instance.debug('加载查询历史失败: $e');
-      notifyListeners();
+    } finally {
+      _setLoading(false);
     }
   }
 

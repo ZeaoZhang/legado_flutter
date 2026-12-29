@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -10,12 +12,14 @@ import 'package:legado_ios/models/book_type.dart';
 import 'package:legado_ios/models/search_book.dart';
 import 'package:legado_ios/providers/book_info_provider.dart';
 import 'package:legado_ios/providers/bookshelf_provider.dart';
+import 'package:legado_ios/providers/reader_provider.dart';
 import 'package:legado_ios/repositories/book_repository.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
 import 'package:legado_ios/repositories/chapter_repository.dart';
 import 'package:legado_ios/services/book_source_service.dart';
 import 'package:legado_ios/services/file/web_file_download_service.dart';
 import 'package:legado_ios/utils/share_helper.dart';
+import 'package:legado_ios/utils/trial_book_url.dart';
 import 'package:legado_ios/utils/app_router.dart';
 import 'package:legado_ios/utils/book_reading_label.dart';
 import 'package:legado_ios/utils/navigation_utils.dart';
@@ -31,15 +35,18 @@ import 'package:legado_ios/pages/book/info/widgets/book_source_info.dart';
 import 'package:legado_ios/pages/login/login_button_widget.dart';
 import 'package:legado_ios/services/login/source_credential_store.dart';
 import 'package:legado_ios/widgets/common/app_color_tokens.dart';
+import 'package:legado_ios/widgets/cover_image_view.dart';
 
 /// 书籍详情页
 class BookInfoPage extends StatefulWidget {
   final Book? book;
   final SearchBook? searchResult;
+  final ReadBookProvider? reader;
   final bool startReading;
 
   const BookInfoPage({super.key, this.book, this.searchResult})
-    : startReading = false,
+    : reader = null,
+      startReading = false,
       assert(
         book != null || searchResult != null,
         'Either book or searchResult must be provided',
@@ -49,6 +56,7 @@ class BookInfoPage extends StatefulWidget {
   const BookInfoPage.fromBook(
     Book this.book, {
     super.key,
+    this.reader,
     this.startReading = false,
   }) : searchResult = null;
 
@@ -57,7 +65,8 @@ class BookInfoPage extends StatefulWidget {
     SearchBook this.searchResult, {
     super.key,
     this.startReading = false,
-  }) : book = null;
+  }) : book = null,
+       reader = null;
 
   @override
   State<BookInfoPage> createState() => _BookInfoPageState();
@@ -71,6 +80,8 @@ class _BookInfoPageState extends State<BookInfoPage> {
   bool _isSavingWebFile = false;
   bool _loadingReadIntent = false;
   bool _openingReader = false;
+  bool _readerSourceChanged = false;
+  bool _changingSource = false;
   CancelToken? _webFileDownloadCancelToken;
 
   @override
@@ -676,12 +687,18 @@ class _BookInfoPageState extends State<BookInfoPage> {
 
   /// 处理阅读
   Future<void> _handleRead(BuildContext context, Book book) async {
+    if (_changingSource) return;
     if (BookType.isWebFile(book.type, book.origin)) {
       await _handleWebFileDownload(context, book);
       return;
     }
 
     if (_openingReader || _provider.isValidatingChapters) return;
+    // The reader below this route already owns the confirmed chapter.
+    if (_readerSourceChanged) {
+      Navigator.of(context).pop();
+      return;
+    }
     setState(() => _openingReader = true);
     try {
       await _openReader(context, book);
@@ -759,7 +776,35 @@ class _BookInfoPageState extends State<BookInfoPage> {
       return;
     }
 
-    context.goToMediaReader(ready);
+    context.goToMediaReader(
+      ready,
+      onSourceChanged: ready.isLocalBook || BookType.isAudio(ready.type)
+          ? null
+          : _onReaderSourceChanged,
+    );
+  }
+
+  void _onReaderSourceChanged(Book book) {
+    if (!mounted) return;
+    final detail = _provider.book;
+    if (detail != null &&
+        !_provider.isInBookshelf &&
+        detail.origin == book.origin &&
+        detail.bookUrl == TrialBookUrl.sourceUrl(book.bookUrl)) {
+      // Keep progress in this detail route, without creating a shelf entry.
+      unawaited(
+        _provider.updateBook(
+          detail.copyWith(
+            durChapterIndex: book.durChapterIndex,
+            durChapterTitle: book.durChapterTitle,
+            durChapterPos: book.durChapterPos,
+            durChapterTime: book.durChapterTime,
+          ),
+        ),
+      );
+      return;
+    }
+    unawaited(_provider.applyChangedBook(book));
   }
 
   Future<void> _handleAddToBookshelf(BookInfoProvider provider) async {
@@ -805,12 +850,19 @@ class _BookInfoPageState extends State<BookInfoPage> {
   }
 
   /// 处理更换书源
-  void _handleChangeSource(BuildContext context, Book book) {
-    context.pushToChangeSource(book).then((newBook) async {
+  Future<void> _handleChangeSource(BuildContext context, Book book) async {
+    if (_changingSource) return;
+    _changingSource = true;
+    try {
+      final newBook = await context.pushToChangeSource(
+        book,
+        reader: widget.reader,
+      );
       if (newBook == null || !mounted || !context.mounted) {
         return;
       }
 
+      _readerSourceChanged = widget.reader != null;
       await _provider.applyChangedBook(newBook);
       if (!mounted || !context.mounted) return;
 
@@ -827,7 +879,9 @@ class _BookInfoPageState extends State<BookInfoPage> {
           ),
         );
       }
-    });
+    } finally {
+      _changingSource = false;
+    }
   }
 
   /// 处理更换封面
@@ -880,7 +934,15 @@ class _BookInfoPageState extends State<BookInfoPage> {
               child: GestureDetector(
                 onTap: () => Navigator.pop(context),
                 child: InteractiveViewer(
-                  child: Image.network(coverUrl, fit: BoxFit.contain),
+                  child: CoverImageView(
+                    coverUrl: coverUrl,
+                    bookName: book.name,
+                    width: double.infinity,
+                    height: double.infinity,
+                    fit: BoxFit.contain,
+                    backgroundColor: Colors.transparent,
+                    decodeToConstraints: true,
+                  ),
                 ),
               ),
             ),

@@ -177,7 +177,7 @@ class _ExplorePageState extends State<ExplorePage>
                 IconButton(
                   tooltip: '搜书',
                   onPressed: context.goToSearch,
-                  icon: const Icon(CupertinoIcons.search),
+                  icon: const Icon(CupertinoIcons.search, size: 22),
                 ),
                 if (!_findSources)
                   IconButton(
@@ -188,9 +188,10 @@ class _ExplorePageState extends State<ExplorePage>
                       if (!_showFilters) _categoryScroll.jumpTo(0);
                       setState(() => _showFilters = !_showFilters);
                     },
-                    icon: const Icon(CupertinoIcons.slider_horizontal_3),
+                    icon: const Icon(CupertinoIcons.slider_horizontal_3, size: 22),
                     selectedIcon: const Icon(
                       CupertinoIcons.slider_horizontal_3,
+                      size: 22,
                       semanticLabel: '筛选已展开',
                     ),
                   ),
@@ -393,9 +394,10 @@ class _ExplorePageState extends State<ExplorePage>
           _categoryType == null)
         SliverToBoxAdapter(
           child: _emptyState(
-            '暂无可逛分类。请导入并启用支持发现的书源。',
+            '暂无可逛分类',
             '找书源',
             () => _switchMode(true),
+            message: '请导入并启用支持发现的书源。',
           ),
         )
       else
@@ -547,9 +549,10 @@ class _ExplorePageState extends State<ExplorePage>
                   setState(_sourceQuery.clear);
                 })
               : _emptyState(
-                  '暂无书源。导入规则后可在这里查找。',
+                  '暂无书源',
                   '管理书源',
                   context.goToSourceList,
+                  message: '导入书源规则后，可在这里按名称或分组查找。',
                 ),
         )
       else
@@ -577,10 +580,11 @@ class _ExplorePageState extends State<ExplorePage>
   String _domain(BookSource source) =>
       Uri.tryParse(source.bookSourceUrl)?.host ?? '';
 
-  Widget _emptyState(String title, String button, VoidCallback action) {
+  Widget _emptyState(String title, String button, VoidCallback action, {String? message}) {
     return IOSEmptyState(
       icon: CupertinoIcons.compass,
       title: title,
+      subtitle: message,
       buttonText: button,
       onButtonPressed: action,
     );

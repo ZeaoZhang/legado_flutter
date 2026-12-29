@@ -54,7 +54,7 @@ class _ReadingPresetsPageState extends State<ReadingPresetsPage> {
   );
 
   Future<ReadConfig> _currentConfig() async =>
-      widget.current ?? await (await _manager()).loadReadConfig();
+      widget.current ?? (await _manager()).loadReadConfig();
 
   void _notice(String text) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -132,7 +132,7 @@ class _ReadingPresetsPageState extends State<ReadingPresetsPage> {
       return;
     }
     final manager = await _manager();
-    final updated = preset.applyTo(await manager.loadReadConfig());
+    final updated = preset.applyTo(manager.loadReadConfig());
     if (!await manager.saveReadConfig(updated)) throw StateError('Save failed');
     if (mounted) _notice('已切换排版，重新打开阅读器后生效。');
   });

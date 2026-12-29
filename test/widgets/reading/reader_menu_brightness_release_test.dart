@@ -42,11 +42,7 @@ void main() {
     provider.toggleMenu();
   });
 
-  tearDown(() {
-    provider.dispose();
-  });
-
-  testWidgets('阅读器显示设置提供亮度滑块并可调整亮度', (tester) async {
+  Future<void> openBrightness(WidgetTester tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 720));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -77,7 +73,11 @@ void main() {
       find.byKey(const ValueKey('reader-settings-open-brightness')),
     );
     await tester.pumpAndSettle();
+  }
 
+  testWidgets('阅读器显示设置提供亮度滑块并可调整亮度', (tester) async {
+    addTearDown(provider.dispose);
+    await openBrightness(tester);
     final brightnessControls = find.byKey(
       const ValueKey('reader-brightness-controls'),
     );
@@ -91,6 +91,8 @@ void main() {
     expect(brightnessSlider, findsOneWidget);
 
     final initial = provider.readerBrightness;
+    expect(initial, 0.42);
+    expect(brightnessService.setCalls, isEmpty);
     await tester.tap(find.byTooltip('增大屏幕'));
     await tester.pumpAndSettle();
     expect(provider.readerBrightness, closeTo(initial + 0.05, 0.001));
@@ -114,38 +116,57 @@ void main() {
     );
   });
 
+  test('手动调整后退出，保留进入前已有的应用亮度', () async {
+    brightnessService.hasApplicationBrightnessValue = true;
+    try {
+      await provider.loadReaderBrightness();
+      await provider.updateReaderBrightness(0.8);
+      await provider.updateReaderBrightness(0.6);
+      expect(brightnessService.currentBrightness, 0.6);
+    } finally {
+      provider.dispose();
+    }
+    expect(brightnessService.currentBrightness, 0.42);
+    expect(brightnessService.hasApplicationBrightnessValue, isTrue);
+  });
+
+  test('迟到的亮度查询不能覆盖刚手调的值，恢复系统后退出不再改动亮度', () async {
+    try {
+      final loading = provider.loadReaderBrightness();
+      await provider.updateReaderBrightness(0.7);
+      await loading;
+      expect(provider.readerBrightness, 0.7);
+      expect(provider.hasReaderBrightness, isTrue);
+      await provider.resetReaderBrightness();
+      brightnessService.currentBrightness = 0.28;
+    } finally {
+      provider.dispose();
+    }
+    expect(brightnessService.currentBrightness, 0.28);
+  });
+
+  testWidgets('撤销跟随系统后退出仍保留原应用亮度', (tester) async {
+    brightnessService.hasApplicationBrightnessValue = true;
+    try {
+      await openBrightness(tester);
+      await tester.tap(find.byKey(const ValueKey('reader-brightness-reset')));
+      await tester.pumpAndSettle();
+      expect(brightnessService.hasApplicationBrightnessValue, isFalse);
+      await tester.tap(find.byKey(const ValueKey('reader-settings-undo')));
+      await tester.pumpAndSettle();
+      expect(provider.readerBrightness, 0.42);
+      expect(provider.hasReaderBrightness, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    } finally {
+      provider.dispose();
+    }
+    expect(brightnessService.currentBrightness, 0.42);
+    expect(brightnessService.hasApplicationBrightnessValue, isTrue);
+  });
+
   testWidgets('亮度重置按钮达到48pt触控区域', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(390, 720));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<ReadBookProvider>.value(value: provider),
-          Provider<FontLoaderService>(create: (_) => FontLoaderService()),
-        ],
-        child: MaterialApp(
-          home: Scaffold(
-            body: ReaderMenuWidget(
-              onClose: () {},
-              onShowChapterList: () {},
-              onConfigChanged: (_) {},
-              onAddBookmark: () {},
-              onSourceLogin: () async {},
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('排版'));
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.byKey(const ValueKey('reader-settings-open-brightness')),
-    );
-    await tester.pumpAndSettle();
-
+    addTearDown(provider.dispose);
+    await openBrightness(tester);
     final resetBtn = find.byKey(const ValueKey('reader-brightness-reset'));
     expect(resetBtn, findsOneWidget);
     final resetSize = tester.getSize(resetBtn);

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:legado_ios/services/export/validation_report_writer.dart';
 import 'package:legado_ios/utils/share_helper.dart';
 import 'package:provider/provider.dart';
-import 'package:go_router/go_router.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
 import 'package:legado_ios/models/book_source.dart';
 import 'package:legado_ios/providers/book_source_validation_provider.dart';
 import 'package:legado_ios/providers/book_source_provider.dart';
@@ -11,7 +11,6 @@ import 'package:legado_ios/pages/source/validation/widgets/validation_config_dia
 import 'package:legado_ios/pages/source/validation/widgets/validation_result_card.dart';
 import 'package:legado_ios/pages/source/validation/widgets/validation_statistics_panel.dart';
 import 'package:legado_ios/services/export/validation_report_exporter.dart';
-import 'package:legado_ios/widgets/common/app_color_tokens.dart';
 
 class BookSourceValidationPage extends StatefulWidget {
   final List<BookSource>? sources;
@@ -53,6 +52,7 @@ class _BookSourceValidationPageState extends State<BookSourceValidationPage> {
 
     // Initialize validation provider
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       context.read<BookSourceValidationProvider>().initialize(
         sources: _sourcesToValidate,
       );
@@ -64,15 +64,6 @@ class _BookSourceValidationPageState extends State<BookSourceValidationPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('书源验证'),
-        leading: IconButton(
-          tooltip: '返回',
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () {
-            if (context.canPop()) {
-              context.pop();
-            }
-          },
-        ),
         actions: [
           IconButton(
             tooltip: '验证设置',
@@ -122,316 +113,150 @@ class _BookSourceValidationPageState extends State<BookSourceValidationPage> {
           ),
         ],
       ),
-      body: Consumer<BookSourceValidationProvider>(
-        builder: (context, provider, child) {
-          return Column(
-            children: [
-              // Mock data warning banner
-              Builder(
-                builder: (context) {
-                  final colorTokens = AppColorTokens.of(context);
-                  return Container(
-                    width: double.infinity,
-                    color: colorTokens.warning.withValues(alpha: 0.15),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
+      body: SafeArea(
+        bottom: false,
+        child: Consumer<BookSourceValidationProvider>(
+          builder: (context, provider, child) {
+            if (provider.totalCount == 0) {
+              return const AppStatusPanel(
+                icon: Icons.source_outlined,
+                title: '没有要验证的书源',
+                message: '请先在书源管理中选择要验证的书源。',
+              );
+            }
+            if (provider.completedCount == 0) {
+              return AppStatusPanel(
+                icon: Icons.fact_check_outlined,
+                title: provider.isValidating
+                    ? '正在验证书源…'
+                    : '准备验证 ${provider.totalCount} 个书源',
+                message: '将按验证设置访问所选书源，结果可能受网络和登录状态影响。',
+              );
+            }
+            final results = provider.results;
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: CustomScrollView(
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: ValidationStatisticsPanel(
+                        totalCount: provider.totalCount,
+                        completedCount: provider.completedCount,
+                        successCount: provider.successCount,
+                        failedCount: provider.failedCount,
+                        disabledCount: provider.disabledCount,
+                        progress: provider.progress,
+                        isValidating: provider.isValidating,
+                      ),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.info_outline,
-                          color: colorTokens.warning,
-                          size: 20,
+                    SliverToBoxAdapter(child: _buildFilterTabs(provider)),
+                    if (results.isEmpty)
+                      const SliverToBoxAdapter(
+                        child: AppStatusPanel(
+                          icon: Icons.filter_alt_outlined,
+                          title: '没有符合筛选条件的结果',
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            '验证工具：搜索结果为模拟数据，仅验证网络连接性，不代表书源实际解析能力',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: colorTokens.warning,
-                            ),
-                          ),
+                      )
+                    else
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                        sliver: SliverList.builder(
+                          itemCount: results.length,
+                          itemBuilder: (context, index) {
+                            final result = results[index];
+                            return ValidationResultCard(
+                              result: result,
+                              onTap: () => _showResultDetails(result),
+                              onRetry: () => _retrySource(result.sourceUrl),
+                            );
+                          },
                         ),
-                      ],
-                    ),
-                  );
-                },
+                      ),
+                  ],
+                ),
               ),
-
-              // Statistics panel
-              ValidationStatisticsPanel(
-                totalCount: provider.totalCount,
-                completedCount: provider.completedCount,
-                successCount: provider.successCount,
-                failedCount: provider.failedCount,
-                disabledCount: provider.disabledCount,
-                progress: provider.progress,
-                isValidating: provider.isValidating,
-              ),
-
-              // Filter tabs
-              _buildFilterTabs(provider),
-
-              // Results list
-              Expanded(child: _buildResultsList(provider)),
-            ],
-          );
-        },
+            );
+          },
+        ),
       ),
       bottomNavigationBar: _buildBottomBar(),
     );
   }
 
   Widget _buildFilterTabs(BookSourceValidationProvider provider) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 4,
-            offset: const Offset(0, 2),
-          ),
+    final labels = {
+      ValidationFilter.all: '全部 (${provider.allResults.length})',
+      ValidationFilter.success: '成功 (${provider.successCount})',
+      ValidationFilter.failed: '失败 (${provider.failedCount})',
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Wrap(
+        spacing: 8,
+        children: [
+          for (final entry in labels.entries)
+            ChoiceChip(
+              label: Text(entry.value),
+              selected: provider.filter == entry.key,
+              onSelected: (_) => provider.setFilter(entry.key),
+            ),
         ],
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        child: Row(
-          children: [
-            _buildFilterChip(
-              label: '全部 (${provider.allResults.length})',
-              isSelected: provider.filter == ValidationFilter.all,
-              onTap: () => provider.setFilter(ValidationFilter.all),
-            ),
-            const SizedBox(width: 8),
-            _buildFilterChip(
-              label: '成功 (${provider.successCount})',
-              isSelected: provider.filter == ValidationFilter.success,
-              onTap: () => provider.setFilter(ValidationFilter.success),
-              color: AppColorTokens.of(context).success,
-            ),
-            const SizedBox(width: 8),
-            _buildFilterChip(
-              label: '失败 (${provider.failedCount})',
-              isSelected: provider.filter == ValidationFilter.failed,
-              onTap: () => provider.setFilter(ValidationFilter.failed),
-              color: AppColorTokens.of(context).error,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFilterChip({
-    required String label,
-    required bool isSelected,
-    required VoidCallback onTap,
-    Color? color,
-  }) {
-    final effectiveColor = color ?? Theme.of(context).primaryColor;
-
-    return Semantics(
-      selected: isSelected,
-      button: true,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 44),
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? effectiveColor.withValues(alpha: 0.15)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: isSelected
-                  ? effectiveColor
-                  : effectiveColor.withValues(alpha: 0.3),
-              width: isSelected ? 2 : 1,
-            ),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: effectiveColor,
-              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-              fontSize: 12,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildResultsList(BookSourceValidationProvider provider) {
-    final results = provider.results;
-
-    if (provider.totalCount == 0) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.verified_user,
-              size: 64,
-              color: Theme.of(context).colorScheme.outline,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              '没有要验证的书源',
-              style: TextStyle(
-                fontSize: 16,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '请从书源列表中选择要验证的书源',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (results.isEmpty && !provider.isValidating) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.play_circle_outline,
-              size: 64,
-              color: Theme.of(context).colorScheme.outline,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              '准备验证 ${provider.totalCount} 个书源',
-              style: TextStyle(
-                fontSize: 16,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '点击下方"开始验证"按钮开始',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (results.isEmpty && provider.isValidating) {
-      return const Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(),
-            SizedBox(height: 16),
-            Text('正在初始化验证...'),
-          ],
-        ),
-      );
-    }
-
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: results.length,
-      itemBuilder: (context, index) {
-        final result = results[index];
-        return ValidationResultCard(
-          result: result,
-          onTap: () => _showResultDetails(result),
-          onRetry: () => _retrySource(result.sourceUrl),
-        );
-      },
     );
   }
 
   Widget _buildBottomBar() {
     return Consumer<BookSourceValidationProvider>(
       builder: (context, provider, child) {
-        if (provider.isValidating) {
-          return Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardColor,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.1),
-                  blurRadius: 4,
-                  offset: const Offset(0, -2),
-                ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                LinearProgressIndicator(
-                  value: provider.progress,
-                  backgroundColor: Theme.of(
-                    context,
-                  ).colorScheme.surfaceContainerHighest,
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      '${provider.completedCount}/${provider.totalCount}',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
+        if (provider.totalCount == 0) return const SizedBox.shrink();
+        final scheme = Theme.of(context).colorScheme;
+        return SafeArea(
+          top: false,
+          minimum: const EdgeInsets.all(16),
+          child: Align(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 728),
+              child: provider.isValidating
+                  ? Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('${provider.completedCount} / ${provider.totalCount}'),
+                              const SizedBox(height: 8),
+                              LinearProgressIndicator(
+                                semanticsLabel: '验证进度',
+                                value: provider.progress,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        FilledButton.icon(
+                          key: const ValueKey('book-source-validation-stop-button'),
+                          onPressed: provider.cancelValidation,
+                          icon: const Icon(Icons.stop),
+                          label: const Text('停止'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: scheme.error,
+                            foregroundColor: scheme.onError,
+                          ),
+                        ),
+                      ],
+                    )
+                  : FilledButton.icon(
+                      key: const ValueKey('book-source-validation-start-button'),
+                      onPressed: provider.canStart ? _startValidation : null,
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('开始验证'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 48),
                       ),
                     ),
-                    ElevatedButton.icon(
-                      key: const ValueKey('book-source-validation-stop-button'),
-                      onPressed: () => provider.cancelValidation(),
-                      icon: const Icon(Icons.stop),
-                      label: const Text('停止'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Theme.of(context).colorScheme.error,
-                        foregroundColor: Theme.of(context).colorScheme.onError,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          );
-        }
-
-        return Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.1),
-                blurRadius: 4,
-                offset: const Offset(0, -2),
-              ),
-            ],
-          ),
-          child: SafeArea(
-            child: ElevatedButton.icon(
-              key: const ValueKey('book-source-validation-start-button'),
-              onPressed: provider.canStart ? _startValidation : null,
-              icon: const Icon(Icons.play_arrow),
-              label: const Text('开始验证'),
-              style: ElevatedButton.styleFrom(
-                minimumSize: const Size(double.infinity, 48),
-                backgroundColor: Theme.of(context).colorScheme.primary,
-                foregroundColor: Theme.of(context).colorScheme.onPrimary,
-              ),
             ),
           ),
         );

@@ -84,9 +84,7 @@ void main() {
       getSourceSettings: () => const SourceSettings(changeSourceTimeout: 15),
     );
 
-    when(
-      mockBookRepository.getBookByUrl(currentBook.bookUrl),
-    ).thenAnswer((_) async => null);
+    when(mockBookRepository.getBookByUrl(any)).thenAnswer((_) async => null);
 
     when(
       mockBookSourceService.getEnabledSources(),
@@ -774,8 +772,38 @@ void main() {
     }
   });
 
-  testWidgets('同 URL 换源等待阅读位置快照，并按新目录映射章节', (tester) async {
+  testWidgets('等待读取进度时筛选结果清空，仍能确认已选择的书源', (tester) async {
     final snapshot = Completer<Book>();
+    Book? selected;
+    await pumpMaterialShell(
+      tester,
+      child: ChangeNotifierProvider.value(
+        value: provider,
+        child: ChangeSourcePanel(
+          book: currentBook,
+          beforeSourceChange: () => snapshot.future,
+          onSourceChanged: (book) async => selected = book,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('目标书源'));
+    await tester.pump();
+    await tester.enterText(find.byType(EditableText), '无匹配');
+    await tester.pumpAndSettle();
+    expect(find.text('目标书源'), findsNothing);
+
+    snapshot.complete(currentBook);
+    await tester.pumpAndSettle();
+    expect(find.text('确认切换'), findsOneWidget);
+    await tester.tap(find.text('确认切换'));
+    await tester.pumpAndSettle();
+    expect(selected?.origin, targetSource.bookSourceUrl);
+  });
+
+  testWidgets('同 URL 换源采用书架刷新后的阅读进度，并按新目录映射章节', (tester) async {
+    final snapshot = Completer<Book>();
+    var shelfBook = currentBook;
     Book? changedBook;
     var finished = false;
     final body = Completer<String?>();
@@ -792,7 +820,7 @@ void main() {
     );
     when(
       mockBookRepository.getBookByUrl(currentBook.bookUrl),
-    ).thenAnswer((_) async => currentBook);
+    ).thenAnswer((_) async => shelfBook);
     when(mockBookRepository.insertOrUpdateBook(any)).thenAnswer((_) async {});
     when(
       mockBookSourceService.searchBook(
@@ -856,13 +884,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('确认换源'), findsNothing);
       expect(changedBook, isNull);
-      snapshot.complete(
-        currentBook.copyWith(
-          durChapterIndex: 1,
-          durChapterPos: 83,
-          durChapterTitle: '第2章 相遇',
-        ),
+      shelfBook = currentBook.copyWith(
+        durChapterIndex: 1,
+        durChapterPos: 83,
+        durChapterTitle: '第2章 相遇',
       );
+      snapshot.complete(currentBook);
       await tester.pumpAndSettle();
       expect(find.text('目录第 3 项 · 第2章 相遇'), findsOneWidget);
       await tester.tap(find.text('确认切换'));

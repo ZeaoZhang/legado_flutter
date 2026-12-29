@@ -91,9 +91,7 @@ class BookInfoProvider extends ChangeNotifier {
       case _LoginBlockedRequest.metadata:
         final previous = _book!;
         final repaired = await ensureMetadataReady(previous);
-        if (repaired != null &&
-            _book?.bookUrl == previous.bookUrl &&
-            _book?.origin == sourceUrl) {
+        if (repaired != null && identical(_book, previous)) {
           _book = repaired;
           notifyListeners();
         }
@@ -121,6 +119,8 @@ class BookInfoProvider extends ChangeNotifier {
 
   /// 加载书籍详情，试读书籍尚未入库时使用阅读器提供的书籍信息。
   Future<void> loadBookInfo(String bookUrl, {Book? snapshot}) async {
+    _cancelEditionRequests();
+    final token = _cancellation.createToken('loadBookInfo');
     _isLoading = true;
     _errorMessage = null;
     _needsLoginException = null;
@@ -131,6 +131,7 @@ class BookInfoProvider extends ChangeNotifier {
       // 试读使用独立的缓存键，详情和书架使用原始书籍链接。
       final sourceUrl = TrialBookUrl.sourceUrl(bookUrl);
       final stored = await _bookRepository.getBookByUrl(sourceUrl);
+      if (token.isCancelled) return;
       final original = snapshot == null || snapshot.bookUrl == sourceUrl
           ? snapshot
           : snapshot.copyWith(bookUrl: sourceUrl);
@@ -147,16 +148,20 @@ class BookInfoProvider extends ChangeNotifier {
       }
 
       if (book.origin != 'local') {
-        _bookSource = await _bookSourceRepository.getBookSourceByUrl(
+        final source = await _bookSourceRepository.getBookSourceByUrl(
           book.origin,
         );
+        if (!token.isCancelled) _bookSource = source;
       }
     } catch (e) {
+      if (token.isCancelled) return;
       _errorMessage = '加载失败: $e';
       AppLogger.instance.debug('Error loading book info: $e');
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (!token.isCancelled) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -173,6 +178,7 @@ class BookInfoProvider extends ChangeNotifier {
     SearchBook searchBook, {
     bool canReName = true,
   }) async {
+    _cancelEditionRequests();
     final cancelToken = _cancellation.createToken(
       'loadBookInfo_${searchBook.bookUrl}',
       scope: 'bookInfo',
@@ -437,33 +443,59 @@ class BookInfoProvider extends ChangeNotifier {
     );
   }
 
+  static const _applyChangedBookKey = 'applyChangedBook';
+
+  void _cancelEditionRequests({bool cancelApply = true}) {
+    if (cancelApply) _cancellation.cancel(_applyChangedBookKey);
+    _cancellation.cancel('loadBookInfo');
+    _cancellation.cancelScope('bookInfo');
+    _cancellation.cancel(_chapterValidationKey);
+    _cancellation.cancel('prepareBookForRead');
+    _pendingDetails = null;
+    _isRefreshing = false;
+    _isValidatingChapters = false;
+    _isFixingMetadata = false;
+  }
+
   /// 应用外部更新后的书籍对象（如：换源成功后返回的新 Book）
   ///
   /// - 若新书籍已存在于数据库，则视为“已在书架”
   /// - 若不存在，则仅更新当前详情页展示，不会自动加入书架
   Future<void> applyChangedBook(Book book) async {
+    final token = _cancellation.createToken(_applyChangedBookKey);
+    _cancelEditionRequests(cancelApply: false);
+    final sourceUrl = TrialBookUrl.sourceUrl(book.bookUrl);
+    if (sourceUrl != book.bookUrl) book = book.copyWith(bookUrl: sourceUrl);
+
+    Book? existing;
+    try {
+      existing = await _bookRepository.getBookByUrl(sourceUrl);
+    } catch (e) {
+      AppLogger.instance.debug('Changed book shelf lookup failed: $e');
+    }
+    if (token.isCancelled) return;
+
+    BookSource? source;
+    if (book.origin != 'local') {
+      try {
+        source = await _bookSourceRepository.getBookSourceByUrl(book.origin);
+      } catch (e) {
+        AppLogger.instance.debug('Changed book source lookup failed: $e');
+      }
+    }
+    if (token.isCancelled) return;
+
+    // Keep the previous edition intact until the replacement can be published.
+    // A failed lookup must not carry the old edition's shelf or source state.
+    _cancelEditionRequests(cancelApply: false);
     _clearLoginBlockedRequest();
     _needsLoginException = null;
     _errorMessage = null;
-    _book = book;
-
-    try {
-      final existing = await _bookRepository.getBookByUrl(book.bookUrl);
-      _isInBookshelf = existing?.origin == book.origin;
-      if (_isInBookshelf) _book = existing;
-
-      if (book.origin != 'local') {
-        _bookSource = await _bookSourceRepository.getBookSourceByUrl(
-          book.origin,
-        );
-      } else {
-        _bookSource = null;
-      }
-    } catch (e) {
-      AppLogger.instance.debug('applyChangedBook failed: $e');
-    } finally {
-      notifyListeners();
-    }
+    _isLoading = false;
+    _isInBookshelf = _sameBookIdentity(existing, book);
+    _book = _isInBookshelf ? existing : book;
+    _bookSource = source;
+    notifyListeners();
   }
 
   /// 从搜索结果创建临时 Book 对象
@@ -598,8 +630,9 @@ class BookInfoProvider extends ChangeNotifier {
 
   /// 刷新书籍信息（从书源重新获取）
   Future<bool> refreshBookInfo() async {
-    if (_book == null) return false;
-    if (_book!.origin == 'local') {
+    final book = _book;
+    if (book == null) return false;
+    if (book.origin == 'local') {
       _errorMessage = '本地书籍无法刷新';
       notifyListeners();
       return false;
@@ -607,7 +640,7 @@ class BookInfoProvider extends ChangeNotifier {
 
     // 创建取消令牌
     final cancelToken = _cancellation.createToken(
-      'refreshBookInfo_${_book!.bookUrl}',
+      'refreshBookInfo_${book.bookUrl}',
       scope: 'bookInfo',
     );
 
@@ -620,8 +653,9 @@ class BookInfoProvider extends ChangeNotifier {
     try {
       // 获取书源
       final bookSource = await _bookSourceRepository.getBookSourceByUrl(
-        _book!.origin,
+        book.origin,
       );
+      if (cancelToken.isCancelled) return false;
       if (bookSource == null) {
         _errorMessage = '书源不存在';
         return false;
@@ -630,10 +664,11 @@ class BookInfoProvider extends ChangeNotifier {
       // 从书源获取最新信息
       final refreshedBook = await _bookSourceService.getBookInfo(
         bookSource,
-        _book!.bookUrl,
+        book.bookUrl,
         cancelToken: cancelToken,
       );
 
+      if (cancelToken.isCancelled) return false;
       if (refreshedBook == null) {
         _errorMessage = '刷新失败，无法获取书籍信息';
         return false;
@@ -654,17 +689,19 @@ class BookInfoProvider extends ChangeNotifier {
 
       // Trial metadata belongs to the selected edition only.
       if (_isInBookshelf) await _bookRepository.updateBook(updatedBook);
+      if (cancelToken.isCancelled) return false;
       _book = updatedBook;
 
       return true;
     } on NeedsLoginException catch (e) {
+      if (cancelToken.isCancelled) return false;
       _needsLoginException = e;
       _loginBlockedRequest = _LoginBlockedRequest.bookInfo;
       _loginBlockedSource = e.bookSourceUrl;
       _errorMessage = e.userFriendlyMessage;
       return false;
     } on DioException catch (e) {
-      if (e.type == DioExceptionType.cancel) {
+      if (cancelToken.isCancelled || e.type == DioExceptionType.cancel) {
         AppLogger.instance.debug('Refresh book info cancelled');
         return false;
       }
@@ -672,12 +709,15 @@ class BookInfoProvider extends ChangeNotifier {
       AppLogger.instance.debug('Dio error refreshing book info: $e');
       return false;
     } catch (e) {
+      if (cancelToken.isCancelled) return false;
       _errorMessage = '刷新失败: $e';
       AppLogger.instance.debug('Error refreshing book info: $e');
       return false;
     } finally {
-      _isRefreshing = false;
-      notifyListeners();
+      if (!cancelToken.isCancelled) {
+        _isRefreshing = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -866,6 +906,8 @@ class BookInfoProvider extends ChangeNotifier {
       prepareBookForShelf(_createBookFromSearchBook(searchBook));
 
   void prepareBookForShelf(Book book) {
+    _cancelEditionRequests();
+    _isLoading = false;
     _book = book;
     _bookSource = null;
     _isInBookshelf = false;

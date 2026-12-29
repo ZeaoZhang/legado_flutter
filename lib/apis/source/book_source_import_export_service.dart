@@ -10,6 +10,7 @@ import 'package:legado_ios/models/import_preview_item.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
 import 'package:legado_ios/apis/network/http_client.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
 import 'package:legado_ios/utils/book_source_rule_validator.dart';
 import 'package:legado_ios/utils/logger.dart';
 
@@ -755,11 +756,15 @@ class BookSourceImportExportService {
         );
       }
 
+      final network = await SettingsService.currentNetwork();
       // Check for mobile User-Agent warnings
       for (final source in sources) {
         // Only check sources with explore function enabled
         if (source.exploreUrl != null && source.exploreUrl!.isNotEmpty) {
-          final userAgent = _extractUserAgent(source.header);
+          final userAgent = UserAgentRotator.forSource(
+            source.header,
+            network.effectiveUserAgent,
+          );
           if (UserAgentRotator.isMobileUserAgent(userAgent)) {
             warnings.add(
               '${source.bookSourceName}: 检测到移动端 User-Agent,可能导致发现功能异常。\n'
@@ -961,6 +966,7 @@ class BookSourceImportExportService {
       final List<String> errors = [];
       final List<String> warnings = [];
 
+      final network = await SettingsService.currentNetwork();
       Map<String, BookSource>? existingSourcesMap;
 
       for (int i = 0; i < sourceData.length; i++) {
@@ -1028,7 +1034,10 @@ class BookSourceImportExportService {
           // 检查移动端 User-Agent 警告
           if (validatedSource.exploreUrl != null &&
               validatedSource.exploreUrl!.isNotEmpty) {
-            final userAgent = _extractUserAgent(validatedSource.header);
+            final userAgent = UserAgentRotator.forSource(
+              validatedSource.header,
+              network.effectiveUserAgent,
+            );
             if (UserAgentRotator.isMobileUserAgent(userAgent)) {
               warnings.add(
                 '${validatedSource.bookSourceName}: 检测到移动端 User-Agent，可能导致发现功能异常',
@@ -1490,29 +1499,6 @@ class BookSourceImportExportService {
     } else {
       return jsonEncode(sources.map((s) => s.toJson()).toList());
     }
-  }
-
-  /// Extract User-Agent from header string
-  ///
-  /// Parses header string format: "key1: value1\nkey2: value2"
-  String _extractUserAgent(String? header) {
-    if (header == null || header.isEmpty) {
-      return UserAgentRotator.userAgent;
-    }
-
-    // Parse header string
-    final lines = header.split('\n');
-    for (final line in lines) {
-      final parts = line.split(':');
-      if (parts.length >= 2) {
-        final key = parts[0].trim();
-        if (key.toLowerCase() == 'user-agent') {
-          return parts.sublist(1).join(':').trim();
-        }
-      }
-    }
-
-    return UserAgentRotator.userAgent;
   }
 
   /// Dispose service

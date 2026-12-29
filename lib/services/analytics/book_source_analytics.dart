@@ -16,6 +16,7 @@ class RequestEvent {
   final bool usedWebView;
   final bool usedProxy;
   final bool usedCache;
+  final bool isCacheLookup;
   final DateTime timestamp;
 
   RequestEvent({
@@ -29,6 +30,7 @@ class RequestEvent {
     this.usedWebView = false,
     this.usedProxy = false,
     this.usedCache = false,
+    this.isCacheLookup = false,
     required this.timestamp,
   });
 
@@ -44,6 +46,7 @@ class RequestEvent {
       'usedWebView': usedWebView,
       'usedProxy': usedProxy,
       'usedCache': usedCache,
+      if (isCacheLookup) 'isCacheLookup': true,
       'timestamp': timestamp.toIso8601String(),
     };
   }
@@ -60,6 +63,7 @@ class RequestEvent {
       usedWebView: json['usedWebView'] ?? false,
       usedProxy: json['usedProxy'] ?? false,
       usedCache: json['usedCache'] ?? false,
+      isCacheLookup: json['isCacheLookup'] ?? false,
       timestamp: DateTime.parse(json['timestamp']),
     );
   }
@@ -74,6 +78,7 @@ class AnalyticsReport {
   final double webViewUsageRate;
   final double proxyUsageRate;
   final double cacheHitRate;
+  final int cacheLookups;
   final List<String> topFailingSources;
   final Map<String, int> errorTypeDistribution;
   final DateTime generatedAt;
@@ -86,6 +91,7 @@ class AnalyticsReport {
     required this.webViewUsageRate,
     required this.proxyUsageRate,
     required this.cacheHitRate,
+    this.cacheLookups = 0,
     required this.topFailingSources,
     required this.errorTypeDistribution,
     required this.generatedAt,
@@ -106,7 +112,7 @@ class AnalyticsReport {
 - Cloudflare 触发率: ${(cloudflareRate * 100).toStringAsFixed(1)}%
 - WebView 使用率: ${(webViewUsageRate * 100).toStringAsFixed(1)}%
 - 代理使用率: ${(proxyUsageRate * 100).toStringAsFixed(1)}%
-- 缓存命中率: ${(cacheHitRate * 100).toStringAsFixed(1)}%
+- 章节缓存命中率 ${cacheLookups == 0 ? '暂无数据' : '${(cacheHitRate * 100).toStringAsFixed(1)}%（$cacheLookups 次查询）'}
 
 失败最多的书源:
 ${topFailingSources.take(10).map((s) => '- $s').join('\n')}
@@ -186,11 +192,19 @@ class BookSourceAnalytics {
     bool usedWebView = false,
     bool usedProxy = false,
     bool usedCache = false,
+    bool isCacheLookup = false,
   }) {
+    // Search terms, URL options and signed chapter links do not belong in reports.
+    final uri = Uri.tryParse(url);
     final event = RequestEvent(
       sourceId: sourceId,
       sourceName: sourceName,
-      url: url,
+      url:
+          uri != null &&
+              (uri.scheme == 'http' || uri.scheme == 'https') &&
+              uri.host.isNotEmpty
+          ? uri.origin
+          : '',
       success: success,
       statusCode: statusCode,
       errorType: errorType,
@@ -198,6 +212,7 @@ class BookSourceAnalytics {
       usedWebView: usedWebView,
       usedProxy: usedProxy,
       usedCache: usedCache,
+      isCacheLookup: isCacheLookup,
       timestamp: DateTime.now(),
     );
 
@@ -222,9 +237,12 @@ class BookSourceAnalytics {
     final startTime = period != null ? now.subtract(period) : DateTime(1970);
 
     // 筛选时间范围内的事件
-    final relevantEvents = _events
-        .where((e) => e.timestamp.isAfter(startTime))
-        .toList();
+    final recent = _events.where((e) => e.timestamp.isAfter(startTime));
+    final relevantEvents = recent.where((e) => !e.isCacheLookup).toList();
+    final lookups = recent.where((e) => e.isCacheLookup).toList();
+    final hitRate = lookups.isEmpty
+        ? 0.0
+        : lookups.where((event) => event.usedCache).length / lookups.length;
 
     if (relevantEvents.isEmpty) {
       return AnalyticsReport(
@@ -234,7 +252,8 @@ class BookSourceAnalytics {
         cloudflareRate: 0,
         webViewUsageRate: 0,
         proxyUsageRate: 0,
-        cacheHitRate: 0,
+        cacheLookups: lookups.length,
+        cacheHitRate: hitRate,
         topFailingSources: [],
         errorTypeDistribution: {},
         generatedAt: now,
@@ -248,7 +267,6 @@ class BookSourceAnalytics {
         .length;
     final webViewCount = relevantEvents.where((e) => e.usedWebView).length;
     final proxyCount = relevantEvents.where((e) => e.usedProxy).length;
-    final cacheCount = relevantEvents.where((e) => e.usedCache).length;
 
     final responseTimes = relevantEvents
         .where((e) => e.responseTime != null)
@@ -280,7 +298,8 @@ class BookSourceAnalytics {
       cloudflareRate: cloudflareCount / relevantEvents.length,
       webViewUsageRate: webViewCount / relevantEvents.length,
       proxyUsageRate: proxyCount / relevantEvents.length,
-      cacheHitRate: cacheCount / relevantEvents.length,
+      cacheLookups: lookups.length,
+      cacheHitRate: hitRate,
       topFailingSources: topFailing
           .take(10)
           .map((e) => '${e.key} (${e.value}次)')
@@ -350,12 +369,18 @@ class BookSourceAnalytics {
     }
   }
 
+  Future<void> flush() async {
+    if (_initialized && _events.isNotEmpty) await _saveToStorage();
+  }
+
   /// 清空所有数据
   Future<void> clear() async {
-    _events.clear();
-
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_storageKey);
+    if (!await prefs.remove(_storageKey)) {
+      await prefs.reload();
+      throw StateError('未能清除书源分析记录');
+    }
+    _events.clear();
 
     if (kDebugMode) {
       AppLogger.instance.info('[BookSourceAnalytics] 所有数据已清空');

@@ -1,3 +1,7 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:legado_ios/services/file/file_service.dart';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:legado_ios/services/theme/theme_builder_service.dart';
@@ -98,12 +102,12 @@ class CoverImageView extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: coverUrl != null && coverUrl!.isNotEmpty
-          ? _buildNetworkImage(context)
+          ? _buildImage(context)
           : _buildPlaceholder(context),
     );
   }
 
-  Widget _buildNetworkImage(BuildContext context) {
+  Widget _buildImage(BuildContext context) {
     if (!decodeToConstraints) return _buildCachedImage(context);
 
     final dpr = MediaQuery.devicePixelRatioOf(context);
@@ -132,6 +136,39 @@ class CoverImageView extends StatelessWidget {
     int? cacheWidth,
     int? cacheHeight,
   }) {
+    final value = coverUrl!.trim();
+    if (value.startsWith('data:image/')) {
+      final data = value.length <= 8 * 1024 * 1024
+          ? Uri.tryParse(value)?.data
+          : null;
+      if (data == null ||
+          !data.isBase64 ||
+          !const {
+            'image/jpeg',
+            'image/png',
+            'image/webp',
+            'image/gif',
+          }.contains(data.mimeType)) {
+        return _buildPlaceholder(context);
+      }
+      return Image.memory(
+        data.contentAsBytes(),
+        fit: fit,
+        cacheWidth: cacheWidth,
+        cacheHeight: cacheHeight,
+        errorBuilder: (_, _, _) => _buildPlaceholder(context),
+      );
+    }
+    if (!kIsWeb && !value.startsWith('http')) {
+      return _FileCover(
+        key: ValueKey(value),
+        path: value,
+        fit: fit,
+        cacheWidth: cacheWidth,
+        cacheHeight: cacheHeight,
+        placeholder: _buildPlaceholder,
+      );
+    }
     // 解析 coverUrl，支持 Legado 的 `URL,{headers}` 格式
     final parsed = UrlOptionParser.parseUrlWithHeaders(coverUrl!);
     final imageUrl = parsed.url;
@@ -597,6 +634,49 @@ class CoverImageGridItem extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 跟随路径重建，避免滚动、进度和选中状态刷新时反复读取目录。
+class _FileCover extends StatefulWidget {
+  const _FileCover({
+    super.key,
+    required this.path,
+    required this.fit,
+    required this.cacheWidth,
+    required this.cacheHeight,
+    required this.placeholder,
+  });
+
+  final String path;
+  final BoxFit fit;
+  final int? cacheWidth;
+  final int? cacheHeight;
+  final WidgetBuilder placeholder;
+
+  @override
+  State<_FileCover> createState() => _FileCoverState();
+}
+
+class _FileCoverState extends State<_FileCover> {
+  late final _file = FileService().existingCoverFile(widget.path);
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<File?>(
+      future: _file,
+      builder: (context, result) {
+        final file = result.data;
+        if (file == null) return widget.placeholder(context);
+        return Image.file(
+          file,
+          fit: widget.fit,
+          cacheWidth: widget.cacheWidth,
+          cacheHeight: widget.cacheHeight,
+          errorBuilder: (context, _, _) => widget.placeholder(context),
+        );
+      },
     );
   }
 }

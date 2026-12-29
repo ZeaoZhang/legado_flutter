@@ -40,7 +40,28 @@ void main() {
   final networkReadingService = _NetworkReadingService();
   final downloadService = _DownloadReadingService();
 
-  testWidgets('直接下载正文，跳过卷标题，失败只重试未完成的章节', (tester) async {
+  Future<void> openDownloads(WidgetTester tester) async {
+    final download = find.byKey(const ValueKey('reader-more-download'));
+    expect(
+      find.byKey(const ValueKey('reader-menu-action-download')),
+      findsNothing,
+    );
+    expect(find.text('下载'), findsNothing);
+    expect(download, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('reader-menu-action-more')));
+    await tester.pumpAndSettle();
+    expect(find.text('更多操作'), findsOneWidget);
+    expect(find.text('下载书籍'), findsOneWidget);
+    await tester.ensureVisible(download);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(download).height, greaterThanOrEqualTo(48));
+    expect(download.hitTestable(), findsOneWidget);
+    await tester.tap(download);
+    await tester.pumpAndSettle();
+    expect(find.text('离线下载'), findsOneWidget);
+  }
+
+  testWidgets('从更多下载正文，跳过卷标题，失败只重试未完成的章节', (tester) async {
     final provider = await _createProvider(downloadService);
     addTearDown(provider.dispose);
     final cache = _Downloads();
@@ -52,17 +73,14 @@ void main() {
       size: const Size(375, 667),
       textScale: 1,
     );
-    final button = find.byKey(const ValueKey('reader-menu-action-download'));
-    expect(tester.getSize(button).width, greaterThanOrEqualTo(48));
-    await tester.tap(button);
-    await tester.pumpAndSettle();
+    await openDownloads(tester);
     await tester.tap(find.text('下载全书'));
     await tester.pumpAndSettle();
     expect(cache.tasks.single.chapterIndexes, [0, 2, 3]);
     expect(find.text('下载全书'), findsNothing);
     await tester.tap(find.byTooltip('关闭下载面板'));
     await tester.pumpAndSettle();
-    await tester.tap(button);
+    await tester.tap(find.text('下载书籍'));
     await tester.pumpAndSettle();
     expect(find.text('暂停下载'), findsOneWidget);
     cache.failLast();
@@ -89,8 +107,7 @@ void main() {
       size: const Size(320, 568),
       textScale: 2,
     );
-    await tester.tap(find.text('下载'));
-    await tester.pumpAndSettle();
+    await openDownloads(tester);
     final heading = find.text('《$title》 · 3 章');
     expect(tester.getSize(heading).height, lessThan(110));
     final all = find.text('下载全书');
@@ -123,8 +140,7 @@ void main() {
       size: const Size(320, 568),
       textScale: 1.6,
     );
-    await tester.tap(find.text('下载'));
-    await tester.pumpAndSettle();
+    await openDownloads(tester);
     final remaining = find.text('从本章到结尾 · 2 章');
     await tester.ensureVisible(remaining);
     await tester.tap(remaining);

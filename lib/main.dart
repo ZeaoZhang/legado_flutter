@@ -10,12 +10,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'; // Moved to top
 import 'package:legado_ios/services/localization/localization_system.dart'; // Moved to top
 import 'package:legado_ios/services/error_logger_service.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
 
 import 'package:legado_ios/constants/constants.dart';
 import 'package:legado_ios/models/theme_preset.dart';
 import 'package:legado_ios/services/theme/theme_builder_service.dart';
 import 'package:legado_ios/providers/providers.dart';
 import 'package:legado_ios/providers/proxy_provider.dart' as proxy;
+import 'package:legado_ios/apis/network/http_client.dart' as network;
 import 'package:legado_ios/providers/rss_reader_settings_provider.dart';
 import 'package:legado_ios/providers/rss_star_provider.dart';
 import 'package:legado_ios/providers/rss_search_provider.dart';
@@ -37,9 +39,9 @@ import 'package:legado_ios/services/file/pdf_parser.dart';
 import 'package:legado_ios/services/file/txt_parser.dart';
 import 'package:legado_ios/services/file/file_import_service.dart'
     as file_import_service;
+import 'package:legado_ios/services/cache/cache_management_service.dart';
 import 'package:legado_ios/services/cache/preload_manager.dart';
 import 'package:legado_ios/services/cache/preload_service.dart';
-import 'package:legado_ios/apis/download/download_manager.dart';
 import 'package:legado_ios/repositories/reading_stats_repository.dart';
 import 'package:legado_ios/repositories/read_record_repository.dart';
 import 'package:legado_ios/repositories/bookmark_repository.dart';
@@ -229,29 +231,11 @@ Widget _buildMainApp(ErrorLoggerService errorLogger) {
     future: _initializeAppData(errorLogger),
     builder: (context, snapshot) {
       if (snapshot.connectionState == ConnectionState.waiting) {
-        return MaterialApp(
-          debugShowCheckedModeBanner: false,
-          theme: ThemeBuilderService.buildThemeData(ThemePresets.defaultLight),
-          darkTheme: ThemeBuilderService.buildThemeData(
-            ThemePresets.defaultDark,
-          ),
-          home: const Scaffold(
-            body: Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
-                  Text('初始化应用...'),
-                ],
-              ),
-            ),
-          ),
-        );
+        return const _InitializationScreen();
       }
 
       if (snapshot.hasError) {
-        return _ErrorScreen(error: '初始化失败: ${snapshot.error}');
+        return _ErrorScreen(error: snapshot.error.toString());
       }
 
       final data = snapshot.data!;
@@ -298,6 +282,15 @@ Future<_AppInitData> _initializeAppData(ErrorLoggerService errorLogger) async {
 
   // Initialize database service
   final databaseService = DatabaseService();
+  unawaited(
+    CacheManagementService.cleanOnStartup(prefs, databaseService).catchError(
+      (Object error, StackTrace stack) => errorLogger.logError(
+        error: error,
+        stackTrace: stack,
+        context: '启动时清理旧缓存失败',
+      ),
+    ),
+  );
 
   // Initialize RSS source configuration during app bootstrap
   try {
@@ -395,6 +388,7 @@ class LegadoApp extends StatelessWidget {
     return [
       // === App-level providers ===
       // Must be initialized first as other providers may depend on them
+      Provider<SharedPreferences>.value(value: prefs),
       ChangeNotifierProvider(
         create: (_) => AppProvider()..initialize(),
         lazy: false,
@@ -510,17 +504,14 @@ class LegadoApp extends StatelessWidget {
 
       // === Services ===
       Provider<PreloadManager>(
-        create: (context) {
-          final manager = PreloadManager(
-            chapterRepository: context.read<chapter_repo.ChapterRepository>(),
-            bookRepository: context.read<BookRepository>(),
-            chapterCacheService: context.read<ChapterCacheService>(),
-            battery: Battery(),
-            connectivity: Connectivity(),
-          );
-          DownloadManager.configurePreloadManagerProvider(() => manager);
-          return manager;
-        },
+        create: (context) => PreloadManager(
+          chapterRepository: context.read<chapter_repo.ChapterRepository>(),
+          bookSourceRepository: context.read<BookSourceRepository>(),
+          chapterCacheService: context.read<ChapterCacheService>(),
+          battery: Battery(),
+          connectivity: Connectivity(),
+        ),
+        dispose: (_, manager) => manager.dispose(),
       ),
       Provider<PreloadService>(
         create: (context) => context.read<PreloadManager>().preloadService,
@@ -576,7 +567,9 @@ class LegadoApp extends StatelessWidget {
       ),
 
       ChangeNotifierProvider(
-        create: (_) => proxy.ProxyProvider()..initialize(),
+        create: (_) => proxy.ProxyProvider(
+          proxyManager: network.HttpClient().proxyManager,
+        ),
         lazy: false,
       ),
 
@@ -732,6 +725,7 @@ class LegadoApp extends StatelessWidget {
             BookGroupProvider(databaseService: context.read<DatabaseService>()),
       ),
 
+      ChangeNotifierProvider(create: (_) => DictProvider()),
       ChangeNotifierProvider(create: (_) => ReplaceRuleProvider()),
 
       ChangeNotifierProvider(create: (_) => TTSConfigProvider()),
@@ -964,7 +958,9 @@ class AppStartupStateGate extends StatelessWidget {
       if (screen.shortestSide >= 600 &&
           (media.size.shortestSide < screen.shortestSide - 1 ||
               media.size.longestSide < screen.longestSide - 1)) {
-        final minimum = media.viewPadding.top < 76 ? 76.0 : media.viewPadding.top;
+        final minimum = media.viewPadding.top < 76
+            ? 76.0
+            : media.viewPadding.top;
         safeMedia = media.copyWith(
           padding: media.padding.copyWith(top: minimum),
           viewPadding: media.viewPadding.copyWith(top: minimum),
@@ -1234,24 +1230,21 @@ class _InitializationScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appProvider = context.watch<AppProvider>();
-
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeBuilderService.buildThemeData(ThemePresets.defaultLight),
       darkTheme: ThemeBuilderService.buildThemeData(ThemePresets.defaultDark),
-      home: Scaffold(
-        body: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const CircularProgressIndicator(),
-              const SizedBox(height: 24),
-              Text(
-                appProvider.loadingMessage ?? 'Initializing...',
-                style: const TextStyle(fontSize: 16),
-              ),
-            ],
+      home: const Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 16),
+                Text('正在加载书库…', textAlign: TextAlign.center),
+              ],
+            ),
           ),
         ),
       ),
@@ -1272,33 +1265,19 @@ class _ErrorScreen extends StatelessWidget {
       theme: ThemeBuilderService.buildThemeData(ThemePresets.defaultLight),
       darkTheme: ThemeBuilderService.buildThemeData(ThemePresets.defaultDark),
       home: Scaffold(
-        body: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.error_outline, size: 32),
-                const SizedBox(height: 24),
-                const Text(
-                  '初始化失败',
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  error,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 16),
-                ),
-                const SizedBox(height: 32),
-                FilledButton(
-                  onPressed: () {
-                    AppRestart.restart(reason: 'app_init_error_retry');
-                  },
-                  child: const Text('重试'),
-                ),
-              ],
-            ),
+        body: SafeArea(
+          child: AppStatusPanel(
+            icon: Icons.error_outline,
+            title: '初始化失败',
+            message: error,
+            children: [
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: () =>
+                    AppRestart.restart(reason: 'app_init_error_retry'),
+                child: const Text('重试'),
+              ),
+            ],
           ),
         ),
       ),

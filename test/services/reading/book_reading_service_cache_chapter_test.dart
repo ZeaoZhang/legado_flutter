@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:battery_plus/battery_plus.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_ios/apis/book_content_api.dart';
@@ -16,20 +18,24 @@ import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/book_chapter.dart';
 import 'package:legado_ios/models/book_source.dart';
 import 'package:legado_ios/models/epub_config.dart';
+import 'package:legado_ios/models/preload_config.dart';
 import 'package:legado_ios/models/read_config.dart';
 import 'package:legado_ios/models/replace_rule.dart';
 import 'package:legado_ios/repositories/book_repository.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
 import 'package:legado_ios/repositories/chapter_cache_repository.dart';
 import 'package:legado_ios/repositories/chapter_repository.dart';
+import 'package:legado_ios/services/analytics/book_source_analytics.dart';
 import 'package:legado_ios/services/book_source_service.dart';
 import 'package:legado_ios/services/cache/chapter_cache_service.dart';
+import 'package:legado_ios/services/cache/preload_manager.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/services/epub/epub_parser_service.dart';
 import 'package:legado_ios/services/file/txt_parser.dart' hide ChapterMatch;
 import 'package:legado_ios/services/reading/book_reading_service.dart';
 import 'package:legado_ios/services/reading/replace_service.dart';
 import 'package:legado_ios/utils/chapter_position.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../test_utils/test_environment.dart';
 
@@ -131,15 +137,15 @@ void main() {
     await environment.tearDown();
   });
 
-  Future<Book> seedOnlineBook() async {
+  Future<Book> seedOnlineBook({int count = 2}) async {
     final book = Book(
       bookUrl: 'https://source.example/one-read',
       origin: 'https://source.example',
       name: '冷启动缓存',
-      totalChapterNum: 2,
+      totalChapterNum: count,
     );
     final chapters = [
-      for (var i = 0; i < 2; i++)
+      for (var i = 0; i < count; i++)
         BookChapter(
           bookUrl: book.bookUrl,
           url: '${book.bookUrl}/$i',
@@ -151,6 +157,53 @@ void main() {
     await ChapterRepository().insertOrUpdateChapters(chapters);
     return book;
   }
+
+  test(
+    'reader honors saved preload settings before visiting Settings',
+    () async {
+      final book = await seedOnlineBook(count: 5);
+      final prefs = await SharedPreferences.getInstance();
+      const config = PreloadConfig(
+        enabled: false,
+        chapterCount: 2,
+        maxConcurrentDownloads: 1,
+        enableIdlePreload: false,
+        pauseOnLowBattery: false,
+      );
+      await prefs.setString(
+        'preload_config',
+        PreloadManager.encodeConfigForStorage(config),
+      );
+      final api = _ChapterContentApi(BookSourceRepository());
+      final cache = _MeasuredCache(api);
+      final manager = PreloadManager(
+        chapterRepository: ChapterRepository(),
+        bookSourceRepository: BookSourceRepository(),
+        chapterCacheService: cache,
+        battery: Battery(),
+        connectivity: Connectivity(),
+      );
+      addTearDown(manager.dispose);
+      final reader = BookReadingService(
+        chapterCacheService: cache,
+        preloadService: manager.preloadService,
+      );
+      addTearDown(reader.closeBook);
+      await reader.openBook(book);
+      await reader.finishPreloading();
+      expect(api.requestedChapters, [0]);
+
+      expect(await manager.saveConfig(config.copyWith(enabled: true)), isTrue);
+      await reader.nextChapter();
+      await reader.finishPreloading();
+      expect(api.requestedChapters, [0, 1, 2, 3]);
+      expect(reader.chapters[3].isCached, isTrue);
+      expect(reader.chapters[4].isCached, isFalse);
+      await reader.loadOfflineChapter(3);
+      await reader.finishPreloading();
+      expect(api.requestedChapters, [0, 1, 2, 3]);
+    },
+  );
 
   for (final activeChapter in [0, 1]) {
     test(
@@ -189,6 +242,9 @@ void main() {
   test(
     'opening and preloading read each online cache once per cold load',
     () async {
+      final analytics = BookSourceAnalytics();
+      await analytics.initialize();
+      await analytics.clear();
       final book = await seedOnlineBook();
       final api = _ChapterContentApi(BookSourceRepository());
       final cache = _MeasuredCache(api);
@@ -206,6 +262,9 @@ void main() {
       expect(reader.currentChapterContent, contains(api.response));
       expect(api.requestedChapters, [0, 1]);
       expect(cache.reads, [1, 0]);
+      final report = analytics.generateReport();
+      expect(report.cacheHitRate, 0.5);
+      expect(report.totalRequests, 0, reason: '缓存查询不计入真实书源请求');
     },
   );
 

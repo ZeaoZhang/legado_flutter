@@ -74,7 +74,7 @@ void main() {
         (c) => c.copyWith(textSize: 17, lineSpacing: 2.1, screenAlwaysOn: true),
       );
       expect((await sync.downloadConfig()).success, isTrue);
-      final restored = await ReadConfigManager(
+      final restored = ReadConfigManager(
         sharedPreferences: prefs,
       ).loadReadConfig();
       expect(restored.textSize, 23);
@@ -198,6 +198,119 @@ void main() {
     },
   );
 
+  testWidgets('WebDAV 同步设置写入失败保留原规则，不误启自动同步', (tester) async {
+    await provider.setSyncMethod(SyncMethod.webdav);
+    persistence.reject = true;
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: provider,
+        child: const MaterialApp(home: SyncSettingsPage()),
+      ),
+    );
+    await tester.tap(find.text('前台自动同步'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('同步设置保存失败'), findsOneWidget);
+    expect(provider.autoSyncEnabled, false);
+    await provider.setAutoSyncInterval(15);
+    await provider.setDefaultConflictResolution(ConflictResolution.useRemote);
+    await provider.setSyncOnlyOnWifi(false);
+    expect(provider.autoSyncInterval, 30);
+    expect(provider.defaultConflictResolution, ConflictResolution.useLocal);
+    expect(provider.syncOnlyOnWifi, true);
+    await tester.pump(const Duration(minutes: 30));
+    expect(stages.calls, 0);
+    await provider.setSyncMethod(SyncMethod.none);
+    expect(provider.syncMethod, SyncMethod.webdav);
+    persistence.reject = false;
+    await provider.setSyncMethod(SyncMethod.none);
+    expect(provider.syncMethod, SyncMethod.none);
+  });
+
+  test('快速更改同步规则时按顺序提交，避免旧写入覆盖新选择', () async {
+    final gate = persistence.holdFirst = Completer<void>();
+    final first = provider.setAutoSyncInterval(15);
+    final last = provider.setAutoSyncInterval(30);
+    await Future<void>.delayed(Duration.zero);
+    expect(provider.autoSyncInterval, 30);
+    gate.complete();
+    await first;
+    await last;
+    expect(persistence.config?['autoSyncInterval'], 30);
+    expect(provider.autoSyncInterval, 30);
+  });
+
+  testWidgets('慢速 WebDAV 初始化不会覆盖正在编辑的地址', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'webdav_url': 'https://old.invalid',
+      'webdav_username': 'reader',
+      'webdav_password': 'test',
+    });
+    final connected = Completer<void>();
+    final remote = WebDavService.testing(ping: (_) => connected.future);
+    final sync = SyncProvider(
+      webDavService: remote,
+      persistenceService: persistence,
+    );
+    addTearDown(sync.dispose);
+    await sync.setSyncMethod(SyncMethod.webdav);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: sync,
+        child: const MaterialApp(home: SyncSettingsPage()),
+      ),
+    );
+    await tester.tap(find.text('WebDAV 服务器'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'https://new.invalid',
+    );
+    connected.complete();
+    await tester.pumpAndSettle();
+    expect(remote.isConfigured, true);
+    expect(find.text('https://new.invalid'), findsOneWidget);
+    expect(find.text('reader'), findsNothing);
+  });
+
+  testWidgets('在服务器页保存和清除账号后，同步设置立即更新地址', (tester) async {
+    final remote = WebDavService.testing(ping: (_) async {});
+    final sync = SyncProvider(
+      webDavService: remote,
+      persistenceService: persistence,
+    );
+    addTearDown(sync.dispose);
+    await sync.setSyncMethod(SyncMethod.webdav);
+    await sync.syncNow();
+    expect(sync.hasError, true);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: sync,
+        child: const MaterialApp(home: SyncSettingsPage()),
+      ),
+    );
+    await tester.tap(find.text('WebDAV 服务器'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'https://test.invalid');
+    await tester.enterText(fields.at(1), 'reader');
+    await tester.enterText(fields.at(2), 'sample');
+    await tester.tap(find.byTooltip('保存'));
+    await tester.pumpAndSettle();
+    expect(remote.isConfigured, true);
+    expect(sync.hasError, false);
+    expect(find.textContaining('test.invalid'), findsOneWidget);
+    await tester.tap(find.text('WebDAV 服务器'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清除本机登录信息'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清除'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('test.invalid'), findsNothing);
+    expect(find.text('未配置'), findsOneWidget);
+  });
+
   testWidgets('foreground timer runs only at the configured interval', (
     tester,
   ) async {
@@ -320,6 +433,8 @@ void main() {
       expect(provider.error, contains('未配置'));
       expect(provider.lastSuccessfulSyncTime, isNull);
       expect(stages.calls, 0);
+      await provider.setSyncMethod(SyncMethod.none);
+      expect(provider.error, isNull);
     },
   );
 
@@ -610,10 +725,16 @@ class _TwoBooks extends Fake implements BookRepository {
 
 class _Persistence extends Fake implements StatePersistenceService {
   Map<String, dynamic>? config;
+  bool reject = false;
+  Completer<void>? holdFirst;
   @override
   Future<T?> loadState<T>(String key) async => config as T?;
   @override
   Future<bool> saveState(String key, dynamic state) async {
+    if (reject) return false;
+    final pending = holdFirst;
+    holdFirst = null;
+    if (pending != null) await pending.future;
     config = state as Map<String, dynamic>;
     return true;
   }

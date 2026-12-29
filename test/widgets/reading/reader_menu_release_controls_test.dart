@@ -19,6 +19,7 @@ import 'package:legado_ios/providers/reader_provider.dart';
 import 'package:legado_ios/repositories/book_repository.dart';
 import 'package:legado_ios/repositories/bookmark_repository.dart';
 import 'package:legado_ios/repositories/reading_stats_repository.dart';
+import 'package:legado_ios/services/backup/transfer_preferences.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/services/cache/chapter_cache_service.dart';
 import 'package:legado_ios/services/device/brightness_control_service.dart';
@@ -600,10 +601,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('下载').hitTestable(), findsOneWidget);
+    expect(find.text('下载'), findsNothing);
+    expect(find.text('下载书籍'), findsNothing);
     final pageBefore = provider.currentPageIndex;
-    await tester.tap(find.text('下载'));
-    await tester.pumpAndSettle();
+    await tapMenuControl(tester, 'reader-menu-action-more');
+    expect(find.text('下载书籍'), findsOneWidget);
+    await tapMenuControl(tester, 'reader-more-download');
     expect(find.text('下载本章'), findsOneWidget);
     await tester.tap(find.byTooltip('缓存详情'));
     await tester.pump();
@@ -627,7 +630,7 @@ void main() {
     await tester.pumpAndSettle();
     router.pop();
     await tester.pumpAndSettle();
-    expect(find.text('下载').hitTestable(), findsOneWidget);
+    expect(find.text('下载书籍').hitTestable(), findsOneWidget);
     expect(provider.currentChapterIndex, 1);
     expect(provider.currentPageIndex, pageBefore);
     expect(provider.currentBook?.bookUrl, online.bookUrl);
@@ -742,6 +745,7 @@ void main() {
   testWidgets('更多操作打开缓存工具并可取消清除', (tester) async {
     await pumpReaderMenu(tester);
     await tapMenuControl(tester, 'reader-menu-action-more');
+    expect(find.text('下载书籍'), findsNothing, reason: '本地书不提供下载入口');
     expect(
       find.byKey(const ValueKey('reader-menu-action-bookmark')).hitTestable(),
       findsOneWidget,
@@ -867,6 +871,68 @@ void main() {
     }
   });
 
+  testWidgets('系统返回逐级退出排版子页、排版面板和阅读菜单', (tester) async {
+    var dismissed = 0;
+    await pumpReaderMenu(tester, onClose: () => dismissed++);
+    await tapMenuControl(tester, 'reader-menu-action-settings');
+    await tapMenuControl(tester, 'reader-settings-open-paper');
+
+    Future<void> back() async {
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+
+    await back();
+    expect(
+      find.byKey(const ValueKey('reader-settings-open-paper')),
+      findsOneWidget,
+    );
+    await back();
+    expect(
+      find.byKey(const ValueKey('reader-progress-chrome')),
+      findsOneWidget,
+    );
+    expect(dismissed, 0);
+    await back();
+    expect(dismissed, 1);
+  });
+
+  testWidgets('拖动进度时预览页码，松手后才跳到选中的页', (tester) async {
+    await pumpReaderMenu(tester);
+    final slider = find.byType(Slider);
+    final rect = tester.getRect(slider);
+    final start = provider.currentPageIndex;
+    final total = provider.currentPages.length;
+    final drag = await tester.startGesture(
+      rect.centerLeft + const Offset(20, 0),
+    );
+    await drag.moveTo(rect.center);
+    await tester.pump();
+    final middle = tester.widget<Slider>(slider).value.round();
+    expect(middle, greaterThan(start));
+    expect(provider.currentPageIndex, start);
+    expect(find.text('${middle + 1}/$total 页'), findsOneWidget);
+    await drag.moveTo(rect.centerRight - const Offset(16, 0));
+    await tester.pump();
+    expect(provider.currentPageIndex, start);
+    await tester.runAsync(() async {
+      await drag.up();
+      await BookReadingService.waitForProgressWrites();
+    });
+    await tester.pumpAndSettle();
+    expect(provider.currentPageIndex, total - 1);
+  });
+
+  test('调整自动翻页间隔不改动每日阅读章节数', () async {
+    final chapters = provider.readConfig.dailyChapters;
+    await provider.updateAutoReadSpeed(12);
+    expect(provider.readConfig.dailyChapters, chapters);
+    final manager = ReadConfigManager(
+      sharedPreferences: await SharedPreferences.getInstance(),
+    );
+    expect(manager.loadReadConfig().autoScrollInterval, 12);
+  });
+
   testWidgets('滑动进度改变当前页，更多可以开始和停止自动翻页', (t) async {
     final original = provider;
     provider = await makeReader(repository: _NoDiskProgress());
@@ -889,12 +955,44 @@ void main() {
     await t.pump(const Duration(seconds: 5));
     await t.pumpAndSettle();
     expect(provider.currentPageIndex, greaterThan(afterSeek));
+    final afterTurn = provider.currentPageIndex;
+    provider.toggleMenu();
+    await t.pump(const Duration(seconds: 5));
+    expect(provider.currentPageIndex, afterTurn);
+    provider.toggleMenu();
+    provider.toggleChapterList();
+    await t.pump(const Duration(seconds: 5));
+    expect(provider.currentPageIndex, afterTurn);
+    provider.toggleChapterList();
     await t.pumpWidget(const SizedBox.shrink());
     await pumpReaderMenu(t);
     await tapMenuControl(t, 'reader-menu-action-more');
     await t.tap(find.text('停止自动翻页'));
     await t.pumpAndSettle();
     expect(provider.isAutoScrolling, isFalse);
+  });
+
+  testWidgets('网络朗读快捷设置跟随引擎，保留独立的系统音调', (t) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('tts_engine', TTSEngine.http.index);
+    await prefs.setInt('tts_selected_http_tts', 44);
+    await prefs.setDouble('tts_pitch', 1.2);
+    await prefs.setDouble('tts_volume', .7);
+    await pumpReaderMenu(t);
+    await tapMenuControl(t, 'reader-menu-action-read-aloud');
+    await tapMenuControl(t, 'reader-aloud-options');
+    expect(find.byTooltip('减小音调'), findsNothing);
+    await t.tap(find.byTooltip('减小音量'));
+    await t.pumpAndSettle();
+    expect(prefs.getDouble('tts_volume'), lessThan(.7));
+    expect(prefs.getDouble('tts_pitch'), 1.2);
+    expect(ttsService.playCalls, 0);
+    await prefs.setInt('tts_engine', TTSEngine.system.index);
+    await provider.refreshReadAloudTuning();
+    await t.pumpAndSettle();
+    expect(find.byTooltip('减小音调'), findsOneWidget);
+    expect(find.byTooltip('减小音量'), findsNothing);
+    expect(provider.pitch, 1.2);
   });
 
   testWidgets('语速和音调滑块与增减按键会改值并保存', (t) async {
@@ -1296,6 +1394,79 @@ void main() {
       provider.readConfig.backgroundColor,
       ReadConfig.amoledConfig.backgroundColor,
     );
+  });
+
+  testWidgets('退出再打开阅读器仍能切回上次的日间配色，保留最新字号', (tester) async {
+    final day = provider.readConfig.copyWith(
+      bgColorHex: '#FFE8DFC0',
+      textColorHex: '#FF3A2416',
+    );
+    await tester.runAsync(() => provider.updateReadConfig(day));
+    Future<void>? saving;
+    await pumpReaderMenu(tester, onConfigUpdate: (value) => saving = value);
+    const toggle = 'reader-menu-action-day-night';
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey(toggle)));
+      await saving!;
+      await provider.updateReadConfig(
+        provider.readConfig.copyWith(textSize: 24),
+      );
+    });
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      provider.dispose();
+      provider = await makeReader();
+      await provider.openBook(book, pageSize: const Size(360, 620));
+    });
+    expect(
+      provider.readConfig.backgroundColor,
+      ReadConfig.darkConfig.backgroundColor,
+    );
+    await pumpReaderMenu(tester);
+    await tapMenuControl(tester, toggle);
+    expect(provider.readConfig.backgroundColor, day.backgroundColor);
+    expect(provider.readConfig.textColor, day.textColor);
+    expect(provider.readConfig.textSize, 24);
+  });
+
+  testWidgets('迁移排版后首次日夜往返保持本机的纸色和壁纸', (tester) async {
+    final day = ReadConfig(
+      bgColorHex: '#FFF1DC',
+      textColorHex: '#2C241B',
+      backgroundImage: '/local/day',
+      backgroundImageBlur: 3,
+    );
+    final night = ReadConfig.darkConfig.copyWith(
+      backgroundImage: '/local/night',
+      backgroundImageOpacity: .7,
+    );
+    await tester.runAsync(() async {
+      final prefs = await SharedPreferences.getInstance();
+      final manager = ReadConfigManager(sharedPreferences: prefs);
+      await manager.saveReadConfig(ReadConfig(textSize: 26));
+      final transfer = TransferPreferences.parse(await TransferPreferences.capture());
+      await manager.saveReadConfig(night, papers: (day: day, night: night));
+      await transfer.restoreWith(() async {});
+      provider.dispose();
+      provider = await makeReader();
+      await provider.openBook(book, pageSize: const Size(360, 620));
+      provider.toggleMenu();
+    });
+    Future<void>? saving;
+    await pumpReaderMenu(tester, onConfigUpdate: (value) => saving = value);
+    for (final paper in [day, night]) {
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('reader-menu-action-day-night')));
+        await saving!;
+      });
+      await tester.pumpAndSettle();
+      expect(provider.readConfig.backgroundColor, paper.backgroundColor);
+      expect(provider.readConfig.textColor, paper.textColor);
+      expect(provider.readConfig.backgroundImage, paper.backgroundImage);
+      expect(provider.readConfig.backgroundImageBlur, paper.backgroundImageBlur);
+      expect(provider.readConfig.backgroundImageOpacity, paper.backgroundImageOpacity);
+      expect(provider.readConfig.textSize, 26);
+    }
   });
 
   testWidgets('日夜往返后撤销色纸并恢复两套配色记忆', (tester) async {

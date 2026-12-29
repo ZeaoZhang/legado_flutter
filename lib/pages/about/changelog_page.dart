@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
 import 'package:dio/dio.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:intl/intl.dart';
@@ -38,7 +39,7 @@ class _ChangelogPageState extends State<ChangelogPage> {
         queryParameters: {'per_page': 20},
       );
 
-      if (response.statusCode == 200) {
+      if (response.statusCode != 200) throw const FormatException();
         final List<dynamic> data = response.data;
         final releases = data
             .map((json) => ChangelogEntry.fromJson(json))
@@ -50,11 +51,13 @@ class _ChangelogPageState extends State<ChangelogPage> {
             _isLoading = false;
           });
         }
-      }
-    } catch (e) {
+    } catch (error) {
       if (mounted) {
+        final status = error is DioException ? error.response?.statusCode : null;
         setState(() {
-          _errorMessage = '加载更新日志失败: $e';
+          _errorMessage = status == 403 || status == 429
+              ? 'GitHub 暂时限制了请求次数，请稍后重试。'
+              : '请检查网络连接，或稍后重试。';
           _isLoading = false;
         });
       }
@@ -79,12 +82,20 @@ class _ChangelogPageState extends State<ChangelogPage> {
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
-            onPressed: _loadChangelog,
+            onPressed: _isLoading ? null : _loadChangelog,
             tooltip: '刷新',
           ),
         ],
       ),
-      body: _buildBody(theme, colorScheme),
+      body: SafeArea(
+        top: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: _buildBody(theme, colorScheme),
+          ),
+        ),
+      ),
     );
   }
 
@@ -106,59 +117,23 @@ class _ChangelogPageState extends State<ChangelogPage> {
     }
 
     if (_errorMessage != null) {
-      return Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.error_outline, size: 64, color: colorScheme.error),
-              const SizedBox(height: 16),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 32),
-                child: Text(
-                  _errorMessage!,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-              const SizedBox(height: 24),
-              FilledButton.icon(
-                onPressed: _loadChangelog,
-                icon: const Icon(Icons.refresh),
-                label: const Text('重试'),
-              ),
-            ],
+      return AppStatusPanel(
+        icon: Icons.cloud_off_outlined,
+        title: '无法加载更新日志',
+        message: _errorMessage,
+        children: [
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _loadChangelog,
+            icon: const Icon(Icons.refresh),
+            label: const Text('重试'),
           ),
-        ),
+        ],
       );
     }
 
     if (_releases.isEmpty) {
-      return Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                Icons.history,
-                size: 64,
-                color: colorScheme.onSurfaceVariant,
-              ),
-              const SizedBox(height: 16),
-              Text(
-                '暂无版本记录',
-                style: theme.textTheme.bodyLarge?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
+      return const AppStatusPanel(icon: Icons.history, title: '暂无版本记录');
     }
 
     return CustomScrollView(

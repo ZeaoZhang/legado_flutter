@@ -16,6 +16,12 @@ class NetworkSettings {
   /// User agent string
   final String userAgent;
 
+  /// 留空与首次安装使用相同标识，保留原始设置供编辑和导出。
+  String get effectiveUserAgent {
+    final value = userAgent.trim();
+    return value.isEmpty ? const NetworkSettings().userAgent : value;
+  }
+
   const NetworkSettings({
     this.useCronet = false,
     this.forceWebView = false,

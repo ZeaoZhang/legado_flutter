@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:legado_ios/apis/download/cache_book_service.dart';
 import 'package:legado_ios/apis/download/cache_manager.dart';
 import 'package:legado_ios/apis/download/download_service.dart';
+import 'package:legado_ios/models/preload_config.dart';
 import 'package:legado_ios/services/cache/preload_manager.dart';
 import 'package:legado_ios/services/device/battery_service.dart';
 import 'package:legado_ios/services/device/connectivity_service.dart';
@@ -13,14 +14,13 @@ import 'package:legado_ios/utils/logger.dart';
 /// Download manager coordinates all download and cache operations
 class DownloadManager {
   static DownloadManager? _instance;
-  static PreloadManager Function()? _globalPreloadManagerProvider;
 
   late DownloadService _downloadService;
   late CacheBookService _cacheBookService;
   late ConnectivityService _connectivityService;
   late BatteryService _batteryService;
   bool _initialized = false;
-  final PreloadManager Function() _preloadManagerProvider;
+  final Future<PreloadConfig> Function() _loadPreloadConfig;
   final Future<void> Function() _clearCacheCallback;
 
   static DownloadManager get instance {
@@ -28,21 +28,9 @@ class DownloadManager {
     return _instance!;
   }
 
-  DownloadManager._({
-    PreloadManager Function()? preloadManagerProvider,
-    Future<void> Function()? clearCacheCallback,
-  }) : _preloadManagerProvider =
-           preloadManagerProvider ??
-           (() {
-             final provider = _globalPreloadManagerProvider;
-             if (provider == null) {
-               throw StateError(
-                 'PreloadManager provider not configured for DownloadManager',
-               );
-             }
-             return provider();
-           }),
-       _clearCacheCallback = clearCacheCallback ?? CacheManager.clearAll {
+  DownloadManager._()
+    : _loadPreloadConfig = PreloadManager.readStoredConfig,
+      _clearCacheCallback = CacheManager.clearAll {
     _connectivityService = ConnectivityService();
     _batteryService = BatteryService();
   }
@@ -53,22 +41,17 @@ class DownloadManager {
     required CacheBookService cacheBookService,
     required ConnectivityService connectivityService,
     required BatteryService batteryService,
-    required PreloadManager Function() preloadManagerProvider,
+    Future<PreloadConfig> Function() loadPreloadConfig =
+        PreloadManager.readStoredConfig,
     Future<void> Function()? clearCacheCallback,
     bool initialized = true,
   }) : _downloadService = downloadService,
        _cacheBookService = cacheBookService,
        _connectivityService = connectivityService,
        _batteryService = batteryService,
-       _preloadManagerProvider = preloadManagerProvider,
+       _loadPreloadConfig = loadPreloadConfig,
        _clearCacheCallback = clearCacheCallback ?? CacheManager.clearAll,
        _initialized = initialized;
-
-  static void configurePreloadManagerProvider(
-    PreloadManager Function() provider,
-  ) {
-    _globalPreloadManagerProvider = provider;
-  }
 
   /// Initialize all download and cache services
   Future<void> initialize() async {
@@ -151,7 +134,7 @@ class DownloadManager {
     int? startIndex,
     int? endIndex,
   }) async {
-    final preloadConfig = _preloadManagerProvider().getConfig();
+    final preloadConfig = await _loadPreloadConfig();
 
     // Check Wi-Fi status if syncOnlyOnWifi is enabled
     if (preloadConfig.wifiOnly && !_connectivityService.isWifiConnected) {
@@ -185,7 +168,7 @@ class DownloadManager {
     required String fileName,
     Map<String, String> headers = const {},
   }) async {
-    final preloadConfig = _preloadManagerProvider().getConfig();
+    final preloadConfig = await _loadPreloadConfig();
 
     // Check Wi-Fi status if syncOnlyOnWifi is enabled
     if (preloadConfig.wifiOnly && !_connectivityService.isWifiConnected) {

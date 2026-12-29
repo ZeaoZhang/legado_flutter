@@ -1,226 +1,194 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:legado_ios/models/preload_config.dart';
+import 'package:legado_ios/pages/settings/widgets/setting_dropdown.dart';
+import 'package:legado_ios/pages/settings/widgets/setting_number_tile.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_row_icon.dart';
-import 'package:legado_ios/providers/preload_provider.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_section.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_switch.dart';
-import 'package:legado_ios/pages/settings/widgets/setting_action_tile.dart';
-import 'package:legado_ios/pages/settings/widgets/setting_number_picker_dialog.dart';
+import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
+import 'package:legado_ios/providers/preload_provider.dart';
 import 'package:legado_ios/widgets/common/app_color_tokens.dart';
 
-/// 预加载设置页面
-/// iOS 原生风格设计
 class PreloadSettingsPage extends StatelessWidget {
   const PreloadSettingsPage({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final backgroundColor = Theme.of(context).scaffoldBackgroundColor;
+    final provider = context.watch<PreloadProvider>();
+    final config = provider.config;
+
+    Future<void> save(Future<bool> result) async {
+      if (await result || !context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('预加载设置未保存，请重试')));
+    }
 
     return Scaffold(
-      backgroundColor: backgroundColor,
       body: CustomScrollView(
         slivers: [
-          // iOS 风格导航栏
-          CupertinoSliverNavigationBar(
-            largeTitle: const Text('预加载设置'),
-            backgroundColor: backgroundColor,
-            border: null,
-            leading: CupertinoButton(
-              padding: EdgeInsets.zero,
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                }
-              },
-              child: const Icon(CupertinoIcons.back, semanticLabel: '返回'),
-            ),
-          ),
-          // 内容
-          SliverToBoxAdapter(
-            child: Consumer<PreloadProvider>(
-              builder: (context, provider, child) {
-                if (provider.isLoading) {
-                  return const Padding(
-                    padding: EdgeInsets.all(64),
-                    child: Center(
-                      child: CupertinoActivityIndicator(radius: 14),
-                    ),
-                  );
-                }
-
-                final config = provider.config;
-
-                return Column(
-                  children: [
-                    const SizedBox(height: 16),
-                    // 启用开关
-                    SettingSection(
-                      title: '预加载开关',
-                      children: [
-                        SettingSwitch(
-                          title: '启用预加载',
-                          subtitle: '自动预加载后续章节内容',
-                          leading: const SettingRowIcon(
-                            CupertinoIcons.arrow_down_circle,
-                          ),
-                          value: config.enabled,
-                          onChanged: (value) async {
-                            if (value) {
-                              await provider.enable();
-                            } else {
-                              await provider.disable();
-                            }
-                          },
+          settingsNavigationBar(context, '预加载设置'),
+          SettingsContentSliver(
+            child: AbsorbPointer(
+              absorbing: provider.isLoading,
+              child: Column(
+                children: [
+                  const SizedBox(height: 16),
+                  SettingSection(
+                    title: '章节预加载',
+                    children: [
+                      SettingSwitch(
+                        title: '启用预加载',
+                        subtitle: '阅读时提前下载后续章节',
+                        leading: const SettingRowIcon(
+                          CupertinoIcons.arrow_down_circle,
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
-
-                    // 基本设置
-                    SettingSection(
-                      title: '基本设置',
-                      children: [
-                        SettingActionTile(
+                        value: config.enabled,
+                        onChanged: (value) => save(
+                          value ? provider.enable() : provider.disable(),
+                        ),
+                      ),
+                      if (config.enabled) ...[
+                        SettingNumberTile(
                           title: '预加载章节数',
-                          subtitle: '当前: ${config.chapterCount} 章',
-                          leading: const SettingRowIcon(CupertinoIcons.book),
-                          onTap: () =>
-                              _showChapterCountDialog(context, provider),
+                          icon: CupertinoIcons.book,
+                          value: config.chapterCount,
+                          min: 1,
+                          max: 20,
+                          unit: '章',
+                          onChanged: (value) =>
+                              save(provider.setChapterCount(value)),
                         ),
-                        SettingActionTile(
+                        SettingDropdown<PreloadStrategy>(
                           title: '预加载策略',
-                          subtitle: _getStrategyName(config.strategy),
                           leading: const SettingRowIcon(
                             CupertinoIcons.lightbulb,
                           ),
-                          onTap: () => _showStrategyDialog(context, provider),
+                          value: config.strategy,
+                          items: const [
+                            DropdownMenuItem(
+                              value: PreloadStrategy.sequential,
+                              child: Text('按章节顺序'),
+                            ),
+                            DropdownMenuItem(
+                              value: PreloadStrategy.smart,
+                              child: Text('按阅读速度'),
+                            ),
+                            DropdownMenuItem(
+                              value: PreloadStrategy.aggressive,
+                              child: Text('双倍章节'),
+                            ),
+                          ],
+                          onChanged: (value) {
+                            if (value != null) {
+                              save(provider.setStrategy(value));
+                            }
+                          },
                         ),
-                        SettingActionTile(
+                        SettingNumberTile(
                           title: '最大并发下载数',
-                          subtitle: '当前: ${config.maxConcurrentDownloads}',
-                          leading: const SettingRowIcon(
-                            CupertinoIcons.arrow_right_arrow_left,
-                          ),
-                          onTap: () =>
-                              _showConcurrentDownloadsDialog(context, provider),
+                          icon: CupertinoIcons.arrow_right_arrow_left,
+                          value: config.maxConcurrentDownloads,
+                          min: 1,
+                          max: 5,
+                          unit: '个',
+                          onChanged: (value) =>
+                              save(provider.setMaxConcurrentDownloads(value)),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 24),
-
-                    // 网络设置
+                    ],
+                  ),
+                  if (config.enabled) ...[
+                    const SizedBox(height: 16),
                     SettingSection(
-                      title: '网络设置',
+                      title: '网络与电量',
                       children: [
                         SettingSwitch(
-                          title: '仅WiFi预加载',
-                          subtitle: '仅在WiFi网络下进行预加载',
+                          title: '仅在 Wi-Fi 下预加载',
                           leading: const SettingRowIcon(CupertinoIcons.wifi),
                           value: config.wifiOnly,
-                          onChanged: (value) => provider.setWifiOnly(value),
+                          onChanged: (value) =>
+                              save(provider.setWifiOnly(value)),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
-
-                    // 电池设置
-                    SettingSection(
-                      title: '电池设置',
-                      children: [
                         SettingSwitch(
-                          title: '低电量暂停',
-                          subtitle: '电量低于阈值时暂停预加载',
+                          title: '低电量时暂停',
                           leading: const SettingRowIcon(
                             CupertinoIcons.battery_25,
                           ),
                           value: config.pauseOnLowBattery,
                           onChanged: (value) =>
-                              provider.setPauseOnLowBattery(value),
+                              save(provider.setPauseOnLowBattery(value)),
                         ),
                         if (config.pauseOnLowBattery)
-                          SettingActionTile(
+                          SettingNumberTile(
                             title: '低电量阈值',
-                            subtitle: '当前: ${config.lowBatteryThreshold}%',
-                            leading: const SettingRowIcon(CupertinoIcons.bolt),
-                            onTap: () =>
-                                _showBatteryThresholdDialog(context, provider),
+                            icon: CupertinoIcons.bolt,
+                            value: config.lowBatteryThreshold,
+                            min: 10,
+                            max: 50,
+                            unit: '%',
+                            valueLabel: '${config.lowBatteryThreshold}%',
+                            onChanged: (value) =>
+                                save(provider.setLowBatteryThreshold(value)),
                           ),
                       ],
                     ),
-                    const SizedBox(height: 24),
-
-                    // 图片设置
+                    const SizedBox(height: 16),
                     SettingSection(
-                      title: '图片设置',
+                      title: '图片与空闲预加载',
                       children: [
                         SettingSwitch(
                           title: '预加载图片',
-                          subtitle: '同时预加载章节中的图片',
                           leading: const SettingRowIcon(CupertinoIcons.photo),
                           value: config.preloadImages,
                           onChanged: (value) =>
-                              provider.setPreloadImages(value),
+                              save(provider.setPreloadImages(value)),
                         ),
                         if (config.preloadImages)
-                          SettingActionTile(
-                            title: '每章预加载图片数',
-                            subtitle: '当前: ${config.imageCount} 张',
-                            leading: const SettingRowIcon(
-                              CupertinoIcons.photo_on_rectangle,
-                            ),
-                            onTap: () =>
-                                _showImageCountDialog(context, provider),
+                          SettingNumberTile(
+                            title: '每章图片上限',
+                            icon: CupertinoIcons.photo_on_rectangle,
+                            value: config.imageCount,
+                            min: 5,
+                            max: 50,
+                            unit: '张',
+                            onChanged: (value) =>
+                                save(provider.setImageCount(value)),
                           ),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
-
-                    // 高级设置
-                    SettingSection(
-                      title: '高级设置',
-                      children: [
-                        SettingActionTile(
-                          title: '内存限制',
-                          subtitle: '当前: ${config.memoryLimitMB} MB',
-                          leading: const SettingRowIcon(
-                            CupertinoIcons.tray_full,
-                          ),
-                          onTap: () =>
-                              _showMemoryLimitDialog(context, provider),
-                        ),
                         SettingSwitch(
                           title: '空闲时预加载',
-                          subtitle: '阅读停顿时自动预加载更多章节',
+                          subtitle: '阅读停顿时继续预加载后续章节',
                           leading: const SettingRowIcon(CupertinoIcons.clock),
                           value: config.enableIdlePreload,
                           onChanged: (value) =>
-                              provider.setEnableIdlePreload(value),
+                              save(provider.setEnableIdlePreload(value)),
                         ),
                         if (config.enableIdlePreload)
-                          SettingActionTile(
-                            title: '空闲延迟时间',
-                            subtitle: '当前: ${config.idleDelaySeconds} 秒',
-                            leading: const SettingRowIcon(CupertinoIcons.timer),
-                            onTap: () =>
-                                _showIdleDelayDialog(context, provider),
+                          SettingNumberTile(
+                            title: '空闲等待时间',
+                            icon: CupertinoIcons.timer,
+                            value: config.idleDelaySeconds,
+                            min: 1,
+                            max: 10,
+                            unit: '秒',
+                            onChanged: (value) =>
+                                save(provider.setIdleDelay(value)),
                           ),
                       ],
                     ),
-                    const SizedBox(height: 24),
-
-                    // 统计信息
+                  ],
+                  if (provider.statistics.totalTasks > 0) ...[
+                    const SizedBox(height: 16),
                     SettingSection(
-                      title: '统计信息',
+                      title: '预加载统计',
                       children: [_buildStatisticsContent(context, provider)],
                     ),
-                    const SizedBox(height: 32),
                   ],
-                );
-              },
+                  const SizedBox(height: 32),
+                ],
+              ),
             ),
           ),
         ],
@@ -235,7 +203,7 @@ class PreloadSettingsPage extends StatelessWidget {
     final stats = provider.statistics;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
         children: [
           _buildStatRow(context, '总任务数', stats.totalTasks.toString()),
@@ -249,7 +217,13 @@ class PreloadSettingsPage extends StatelessWidget {
             '成功率',
             '${(stats.successRate * 100).toStringAsFixed(1)}%',
           ),
-          _buildStatRow(context, '总大小', provider.getFormattedMemoryUsage()),
+          _buildStatRow(context, '正文大小', provider.getFormattedMemoryUsage()),
+          if (stats.totalImages > 0)
+            _buildStatRow(
+              context,
+              '已缓存图片',
+              '${stats.downloadedImages} / ${stats.totalImages}',
+            ),
           _buildStatRow(
             context,
             '平均耗时',
@@ -267,13 +241,11 @@ class PreloadSettingsPage extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              label,
-              style: TextStyle(color: tokens.systemGray),
-            ),
+            child: Text(label, style: TextStyle(color: tokens.systemGray)),
           ),
           const SizedBox(width: 12),
-          Flexible(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 140),
             child: Text(
               value,
               textAlign: TextAlign.right,
@@ -283,182 +255,5 @@ class PreloadSettingsPage extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  String _getStrategyName(PreloadStrategy strategy) {
-    switch (strategy) {
-      case PreloadStrategy.sequential:
-        return '顺序预加载';
-      case PreloadStrategy.smart:
-        return '智能预加载';
-      case PreloadStrategy.aggressive:
-        return '激进预加载';
-    }
-  }
-
-  Future<void> _showChapterCountDialog(
-    BuildContext context,
-    PreloadProvider provider,
-  ) async {
-    final result = await SettingNumberPickerDialog.show(
-      context,
-      title: '预加载章节数',
-      initialValue: provider.config.chapterCount,
-      minValue: 1,
-      maxValue: 20,
-      unit: '章',
-    );
-
-    if (result != null) {
-      await provider.setChapterCount(result);
-    }
-  }
-
-  Future<void> _showStrategyDialog(
-    BuildContext context,
-    PreloadProvider provider,
-  ) async {
-    final tokens = AppColorTokens.of(context);
-    final result = await showCupertinoModalPopup<PreloadStrategy>(
-      context: context,
-      builder: (context) => CupertinoActionSheet(
-        title: const Text('选择预加载策略'),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(context, PreloadStrategy.sequential),
-            child: Column(
-              children: [
-                const Text('顺序预加载'),
-                Text(
-                  '按章节顺序预加载下N章',
-                  style: TextStyle(fontSize: 12, color: tokens.systemGray),
-                ),
-              ],
-            ),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(context, PreloadStrategy.smart),
-            child: Column(
-              children: [
-                const Text('智能预加载'),
-                Text(
-                  '基于阅读速度智能调整',
-                  style: TextStyle(fontSize: 12, color: tokens.systemGray),
-                ),
-              ],
-            ),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(context, PreloadStrategy.aggressive),
-            child: Column(
-              children: [
-                const Text('激进预加载'),
-                Text(
-                  '更激进地预加载更多章节',
-                  style: TextStyle(fontSize: 12, color: tokens.systemGray),
-                ),
-              ],
-            ),
-          ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-      ),
-    );
-
-    if (result != null) {
-      await provider.setStrategy(result);
-    }
-  }
-
-  Future<void> _showConcurrentDownloadsDialog(
-    BuildContext context,
-    PreloadProvider provider,
-  ) async {
-    final result = await SettingNumberPickerDialog.show(
-      context,
-      title: '最大并发下载数',
-      initialValue: provider.config.maxConcurrentDownloads,
-      minValue: 1,
-      maxValue: 5,
-    );
-
-    if (result != null) {
-      await provider.setMaxConcurrentDownloads(result);
-    }
-  }
-
-  Future<void> _showBatteryThresholdDialog(
-    BuildContext context,
-    PreloadProvider provider,
-  ) async {
-    final result = await SettingNumberPickerDialog.show(
-      context,
-      title: '低电量阈值',
-      initialValue: provider.config.lowBatteryThreshold,
-      minValue: 10,
-      maxValue: 50,
-      unit: '%',
-    );
-
-    if (result != null) {
-      await provider.setLowBatteryThreshold(result);
-    }
-  }
-
-  Future<void> _showImageCountDialog(
-    BuildContext context,
-    PreloadProvider provider,
-  ) async {
-    final result = await SettingNumberPickerDialog.show(
-      context,
-      title: '每章预加载图片数',
-      initialValue: provider.config.imageCount,
-      minValue: 5,
-      maxValue: 50,
-      unit: '张',
-    );
-
-    if (result != null) {
-      await provider.setImageCount(result);
-    }
-  }
-
-  Future<void> _showMemoryLimitDialog(
-    BuildContext context,
-    PreloadProvider provider,
-  ) async {
-    final result = await SettingNumberPickerDialog.show(
-      context,
-      title: '内存限制',
-      initialValue: provider.config.memoryLimitMB,
-      minValue: 50,
-      maxValue: 500,
-      unit: 'MB',
-    );
-
-    if (result != null) {
-      await provider.setMemoryLimit(result);
-    }
-  }
-
-  Future<void> _showIdleDelayDialog(
-    BuildContext context,
-    PreloadProvider provider,
-  ) async {
-    final result = await SettingNumberPickerDialog.show(
-      context,
-      title: '空闲延迟时间',
-      initialValue: provider.config.idleDelaySeconds,
-      minValue: 1,
-      maxValue: 10,
-      unit: '秒',
-    );
-
-    if (result != null) {
-      await provider.setIdleDelay(result);
-    }
   }
 }

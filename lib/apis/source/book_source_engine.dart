@@ -17,6 +17,7 @@ import 'package:legado_ios/apis/network/network_str_response.dart';
 import 'package:legado_ios/apis/source/book_source_antibot_handler.dart';
 import 'package:legado_ios/services/script/book_source_rule_analyzer.dart';
 import 'package:legado_ios/services/source_evidence.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
 import 'package:legado_ios/utils/chapter_body_issue.dart';
 import 'package:legado_ios/services/web/webview_factory.dart';
 import 'package:legado_ios/services/enhanced_book_source_fetch_service.dart';
@@ -71,6 +72,85 @@ enum _TocAnchor { current, onlyChild }
 
 /// 书源搜索引擎
 class BookSourceEngine {
+  // WebView cannot inherit a per-source proxy. Explicit routing takes
+  // precedence over the app preference, and binary responses always use HTTP.
+  Future<bool> _useWebView(
+    BookSource source,
+    AnalyzeUrl url,
+    Map<String, String> headers,
+  ) async {
+    if (url.hasResponseType() || _isDataUrl(url.getUrl())) return false;
+    if (source.useProxy) {
+      if (url.useWebView()) {
+        throw BookSourcePlatformException(
+          message: '此书源规则要求使用 WebView，无法同时使用书源代理',
+          bookSourceName: source.bookSourceName,
+          bookSourceUrl: source.bookSourceUrl,
+          missingCapability: 'WebView proxy',
+        );
+      }
+      return false;
+    }
+    final network = await SettingsService.currentNetwork();
+    if (!url.useWebView() &&
+        (!network.forceWebView ||
+            url.getMethod() != 'GET' ||
+            !await _ensureWebViewRuntimeAvailable())) {
+      return false;
+    }
+    if (!headers.keys.any((key) => key.toLowerCase() == 'user-agent')) {
+      headers['User-Agent'] = network.effectiveUserAgent;
+    }
+    return true;
+  }
+
+  Future<Response<dynamic>> _readHttpPage(
+    BookSource source,
+    AnalyzeUrl rule,
+    String url,
+    Map<String, String> headers, {
+    CancelToken? cancelToken,
+  }) => _fetchService.observe(
+    source,
+    url,
+    () => _httpClient.request(
+      url: url,
+      method: rule.getMethod(),
+      data: rule.getRequestBody(),
+      headers: headers.isEmpty ? null : headers,
+      requestCharset: rule.getCharset(),
+      responseCharset: rule.getCharset(),
+      enableCookieJar: source.enabledCookieJar,
+      enableProxy: source.useProxy,
+      retainRawResponseBytes: rule.hasResponseType(),
+      statusRetries: rule.getRetry(),
+      cancelToken: cancelToken,
+    ),
+    cancelToken: cancelToken,
+  );
+
+  Future<String?> _readWebPage(
+    BookSource source,
+    AnalyzeUrl rule,
+    String url,
+    Map<String, String> headers, {
+    String? chapterContentRule,
+    CancelToken? cancelToken,
+  }) => _fetchService.observe(
+    source,
+    url,
+    () => WebViewFactory.instance.getSource(
+      url: url,
+      headers: headers.isEmpty ? null : headers,
+      timeout: kWebViewPageLoadTimeout,
+      delayTime: Duration(milliseconds: rule.getWebViewDelayTime()),
+      chapterContentRule: chapterContentRule,
+      cancelToken: cancelToken,
+    ),
+    webView: true,
+    cancelToken: cancelToken,
+  );
+
   final HttpClient _httpClient;
   final RuleAnalyzer _ruleAnalyzer;
   final EnhancedBookSourceFetchService _fetchService;
@@ -511,6 +591,7 @@ class BookSourceEngine {
           final rootUrl = '${uri.scheme}://${uri.host}';
 
           await _httpClient.request(
+            enableProxy: source.useProxy,
             url: rootUrl,
             method: 'GET',
             headers: headers,
@@ -529,8 +610,7 @@ class BookSourceEngine {
       }
 
       // 发送发现请求（支持HTTP或WebView）
-      final bool useWebView =
-          analyzeUrl.useWebView() && !analyzeUrl.hasResponseType();
+      final useWebView = await _useWebView(source, analyzeUrl, requestHeaders);
       DiagnosticLogger.log(
         DiagnosticLogger.bookSourceEngine,
         '📡 发送请求: ${useWebView ? "WebView模式" : "HTTP模式"} | URL: ${analyzeUrl.getUrl().length > 80 ? "${analyzeUrl.getUrl().substring(0, 80)}..." : analyzeUrl.getUrl()}',
@@ -538,7 +618,7 @@ class BookSourceEngine {
       if (useWebView) {
         DiagnosticLogger.log(
           DiagnosticLogger.bookSourceEngine,
-          '⚠️ WebView模式原因: 书源规则指定使用WebView渲染（@webView或webView选项）',
+          '根据书源规则或网络设置使用 WebView',
         );
       }
       final requestStartTime = DateTime.now();
@@ -562,10 +642,12 @@ class BookSourceEngine {
 
         // 使用 HeadlessWebView 获取页面
         try {
-          final htmlContent = await WebViewFactory.instance.getSource(
-            url: finalExploreUrl,
-            headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-            timeout: kWebViewPageLoadTimeout,
+          final htmlContent = await _readWebPage(
+            source,
+            analyzeUrl,
+            finalExploreUrl,
+            requestHeaders,
+            cancelToken: effectiveCancelToken,
           );
 
           // 如果有 webJs，执行 JavaScript（失败忽略，不影响主流程）
@@ -660,16 +742,11 @@ class BookSourceEngine {
         }
       } else {
         // 使用传统HTTP请求
-        final response = await _httpClient.request(
-          url: finalExploreUrl,
-          method: analyzeUrl.getMethod(),
-          data: analyzeUrl.getRequestBody(),
-          headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-          requestCharset: analyzeUrl.getCharset(),
-          responseCharset: analyzeUrl.getCharset(),
-          enableCookieJar: source.enabledCookieJar,
-          retainRawResponseBytes: analyzeUrl.hasResponseType(),
-          statusRetries: analyzeUrl.getRetry(),
+        final response = await _readHttpPage(
+          source,
+          analyzeUrl,
+          finalExploreUrl,
+          requestHeaders,
           cancelToken: effectiveCancelToken,
         );
 
@@ -686,7 +763,7 @@ class BookSourceEngine {
 
         // 检测 WAF 探针页面，自动切换到 WebView 模式重试
         final responseBody = networkResponse.body ?? '';
-        if (_isWafChallengePage(responseBody)) {
+        if (!source.useProxy && _isWafChallengePage(responseBody)) {
           DiagnosticLogger.log(
             DiagnosticLogger.bookSourceEngine,
             '🔄 [FALLBACK] 检测到WAF/Cloudflare探针页面，HTTP请求被拦截，自动切换到WebView模式重试',
@@ -695,10 +772,12 @@ class BookSourceEngine {
           // 检查 WebView 平台是否可用
           if (await _ensureWebViewRuntimeAvailable()) {
             try {
-              final htmlContent = await WebViewFactory.instance.getSource(
-                url: finalExploreUrl,
-                headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-                timeout: kWebViewPageLoadTimeout,
+              final htmlContent = await _readWebPage(
+                source,
+                analyzeUrl,
+                finalExploreUrl,
+                requestHeaders,
+                cancelToken: effectiveCancelToken,
               );
 
               if (htmlContent != null && htmlContent.isNotEmpty) {
@@ -896,6 +975,7 @@ class BookSourceEngine {
         if (extraHeaders != null) ...extraHeaders,
       };
       final response = await _httpClient.request(
+        enableProxy: source.useProxy,
         url: requestUrl,
         method: analyzeUrl.getMethod(),
         data: analyzeUrl.getRequestBody(),
@@ -1571,8 +1651,7 @@ class BookSourceEngine {
         return book;
       }
 
-      final bool useWebView =
-          analyzeUrl.useWebView() && !analyzeUrl.hasResponseType();
+      final useWebView = await _useWebView(source, analyzeUrl, requestHeaders);
       DiagnosticLogger.log(
         DiagnosticLogger.bookSourceEngine,
         '📡 发送请求[书籍信息]: ${useWebView ? "WebView模式" : "HTTP模式"} | URL: ${analyzeUrl.getUrl().length > 80 ? "${analyzeUrl.getUrl().substring(0, 80)}..." : analyzeUrl.getUrl()}',
@@ -1580,7 +1659,7 @@ class BookSourceEngine {
       if (useWebView) {
         DiagnosticLogger.log(
           DiagnosticLogger.bookSourceEngine,
-          '⚠️ WebView模式原因: 书源规则指定使用WebView渲染',
+          '根据书源规则或网络设置使用 WebView',
         );
       }
       final requestStartTime = DateTime.now();
@@ -1604,10 +1683,11 @@ class BookSourceEngine {
 
         // 使用 HeadlessWebView 获取页面
         try {
-          final htmlContent = await WebViewFactory.instance.getSource(
-            url: analyzeUrl.getUrl(),
-            headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-            timeout: kWebViewPageLoadTimeout,
+          final htmlContent = await _readWebPage(
+            source,
+            analyzeUrl,
+            analyzeUrl.getUrl(),
+            requestHeaders,
             cancelToken: requestContext?.cancelToken,
           );
 
@@ -1715,16 +1795,11 @@ class BookSourceEngine {
           );
         } else {
           // 使用传统HTTP请求
-          final response = await _httpClient.request(
-            url: analyzeUrl.getUrl(),
-            method: analyzeUrl.getMethod(),
-            data: analyzeUrl.getRequestBody(),
-            headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-            requestCharset: analyzeUrl.getCharset(),
-            responseCharset: analyzeUrl.getCharset(),
-            enableCookieJar: source.enabledCookieJar,
-            retainRawResponseBytes: analyzeUrl.hasResponseType(),
-            statusRetries: analyzeUrl.getRetry(),
+          final response = await _readHttpPage(
+            source,
+            analyzeUrl,
+            analyzeUrl.getUrl(),
+            requestHeaders,
             cancelToken: requestContext?.cancelToken,
           );
 
@@ -1741,7 +1816,7 @@ class BookSourceEngine {
 
           // 检测 WAF 探针页面，自动切换到 WebView 模式重试
           final responseBody = networkResponse.body ?? '';
-          if (_isWafChallengePage(responseBody)) {
+          if (!source.useProxy && _isWafChallengePage(responseBody)) {
             DiagnosticLogger.log(
               DiagnosticLogger.bookSourceEngine,
               '🔄 [FALLBACK] 检测到WAF/Cloudflare探针页面，HTTP请求被拦截，自动切换到WebView模式重试',
@@ -1749,10 +1824,11 @@ class BookSourceEngine {
 
             if (await _ensureWebViewRuntimeAvailable()) {
               try {
-                final htmlContent = await WebViewFactory.instance.getSource(
-                  url: analyzeUrl.getUrl(),
-                  headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-                  timeout: kWebViewPageLoadTimeout,
+                final htmlContent = await _readWebPage(
+                  source,
+                  analyzeUrl,
+                  analyzeUrl.getUrl(),
+                  requestHeaders,
                   cancelToken: requestContext?.cancelToken,
                 );
 
@@ -2177,8 +2253,7 @@ class BookSourceEngine {
         requestHeaders.addAll(analyzeUrl.getHeaders()!);
       }
 
-      final bool useWebView =
-          analyzeUrl.useWebView() && !analyzeUrl.hasResponseType();
+      final useWebView = await _useWebView(source, analyzeUrl, requestHeaders);
       DiagnosticLogger.log(
         DiagnosticLogger.bookSourceEngine,
         '📡 发送请求[目录]: ${useWebView ? "WebView模式" : "HTTP模式"} | URL: ${analyzeUrl.getUrl().length > 80 ? "${analyzeUrl.getUrl().substring(0, 80)}..." : analyzeUrl.getUrl()}',
@@ -2186,7 +2261,7 @@ class BookSourceEngine {
       if (useWebView) {
         DiagnosticLogger.log(
           DiagnosticLogger.bookSourceEngine,
-          '⚠️ WebView模式原因: 书源规则指定使用WebView渲染',
+          '根据书源规则或网络设置使用 WebView',
         );
       }
       final requestStartTime = DateTime.now();
@@ -2210,10 +2285,11 @@ class BookSourceEngine {
 
         // 使用 HeadlessWebView 获取页面
         try {
-          final htmlContent = await WebViewFactory.instance.getSource(
-            url: analyzeUrl.getUrl(),
-            headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-            timeout: kWebViewPageLoadTimeout,
+          final htmlContent = await _readWebPage(
+            source,
+            analyzeUrl,
+            analyzeUrl.getUrl(),
+            requestHeaders,
             cancelToken: requestContext?.cancelToken,
           );
 
@@ -2321,16 +2397,11 @@ class BookSourceEngine {
           );
         } else {
           // 使用传统HTTP请求
-          final response = await _httpClient.request(
-            url: analyzeUrl.getUrl(),
-            method: analyzeUrl.getMethod(),
-            data: analyzeUrl.getRequestBody(),
-            headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-            requestCharset: analyzeUrl.getCharset(),
-            responseCharset: analyzeUrl.getCharset(),
-            enableCookieJar: source.enabledCookieJar,
-            retainRawResponseBytes: analyzeUrl.hasResponseType(),
-            statusRetries: analyzeUrl.getRetry(),
+          final response = await _readHttpPage(
+            source,
+            analyzeUrl,
+            analyzeUrl.getUrl(),
+            requestHeaders,
             cancelToken: requestContext?.cancelToken,
           );
 
@@ -2347,7 +2418,7 @@ class BookSourceEngine {
 
           // 检测 WAF 探针页面，自动切换到 WebView 模式重试
           final responseBody = networkResponse.body ?? '';
-          if (_isWafChallengePage(responseBody)) {
+          if (!source.useProxy && _isWafChallengePage(responseBody)) {
             DiagnosticLogger.log(
               DiagnosticLogger.bookSourceEngine,
               '🔄 [FALLBACK] 检测到WAF/Cloudflare探针页面，HTTP请求被拦截，自动切换到WebView模式重试',
@@ -2355,10 +2426,12 @@ class BookSourceEngine {
 
             if (await _ensureWebViewRuntimeAvailable()) {
               try {
-                final htmlContent = await WebViewFactory.instance.getSource(
-                  url: analyzeUrl.getUrl(),
-                  headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-                  timeout: kWebViewPageLoadTimeout,
+                final htmlContent = await _readWebPage(
+                  source,
+                  analyzeUrl,
+                  analyzeUrl.getUrl(),
+                  requestHeaders,
+                  cancelToken: requestContext?.cancelToken,
                 );
 
                 if (htmlContent != null && htmlContent.isNotEmpty) {
@@ -2743,8 +2816,7 @@ class BookSourceEngine {
         requestHeaders.addAll(analyzeUrl.getHeaders()!);
       }
 
-      final bool useWebView =
-          analyzeUrl.useWebView() && !analyzeUrl.hasResponseType();
+      final useWebView = await _useWebView(source, analyzeUrl, requestHeaders);
       DiagnosticLogger.log(
         DiagnosticLogger.bookSourceEngine,
         '📡 发送请求[章节内容]: ${useWebView ? "WebView模式" : "HTTP模式"} | URL: ${analyzeUrl.getUrl().length > 80 ? "${analyzeUrl.getUrl().substring(0, 80)}..." : analyzeUrl.getUrl()}',
@@ -2752,7 +2824,7 @@ class BookSourceEngine {
       if (useWebView) {
         DiagnosticLogger.log(
           DiagnosticLogger.bookSourceEngine,
-          '⚠️ WebView模式原因: 书源规则指定使用WebView渲染',
+          '根据书源规则或网络设置使用 WebView',
         );
       }
       final requestStartTime = DateTime.now();
@@ -2793,13 +2865,13 @@ class BookSourceEngine {
                 contentRule.payAction,
                 contentRule.imageDecode,
               ].every((rule) => rule == null || rule.isEmpty);
-          final htmlContent = await WebViewFactory.instance.getSource(
-            url: analyzeUrl.getUrl(),
-            headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-            timeout: kWebViewPageLoadTimeout,
-            delayTime: Duration(milliseconds: analyzeUrl.getWebViewDelayTime()),
-            chapterContentRule: plainChapter ? contentRule.content : null,
+          final htmlContent = await _readWebPage(
+            source,
+            analyzeUrl,
+            analyzeUrl.getUrl(),
+            requestHeaders,
             cancelToken: requestContext?.cancelToken,
+            chapterContentRule: plainChapter ? contentRule.content : null,
           );
 
           // 如果有 webJs，执行 JavaScript（失败忽略，不影响主流程）
@@ -2905,16 +2977,11 @@ class BookSourceEngine {
           );
         } else {
           // 使用传统HTTP请求
-          final response = await _httpClient.request(
-            url: analyzeUrl.getUrl(),
-            method: analyzeUrl.getMethod(),
-            data: analyzeUrl.getRequestBody(),
-            headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-            requestCharset: analyzeUrl.getCharset(),
-            responseCharset: analyzeUrl.getCharset(),
-            enableCookieJar: source.enabledCookieJar,
-            retainRawResponseBytes: analyzeUrl.hasResponseType(),
-            statusRetries: analyzeUrl.getRetry(),
+          final response = await _readHttpPage(
+            source,
+            analyzeUrl,
+            analyzeUrl.getUrl(),
+            requestHeaders,
             cancelToken: requestContext?.cancelToken,
           );
 
@@ -2931,7 +2998,7 @@ class BookSourceEngine {
 
           // 检测 WAF 探针页面，自动切换到 WebView 模式重试
           final responseBody = networkResponse.body ?? '';
-          if (_isWafChallengePage(responseBody)) {
+          if (!source.useProxy && _isWafChallengePage(responseBody)) {
             DiagnosticLogger.log(
               DiagnosticLogger.bookSourceEngine,
               '🔄 [FALLBACK] 检测到WAF/Cloudflare探针页面，HTTP请求被拦截，自动切换到WebView模式重试',
@@ -2939,10 +3006,11 @@ class BookSourceEngine {
 
             if (await _ensureWebViewRuntimeAvailable()) {
               try {
-                final htmlContent = await WebViewFactory.instance.getSource(
-                  url: analyzeUrl.getUrl(),
-                  headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-                  timeout: kWebViewPageLoadTimeout,
+                final htmlContent = await _readWebPage(
+                  source,
+                  analyzeUrl,
+                  analyzeUrl.getUrl(),
+                  requestHeaders,
                   cancelToken: requestContext?.cancelToken,
                 );
 
@@ -6786,16 +6854,11 @@ $jsBody
         encodeBytesAsHex: analyzeUrl.hasResponseType(),
       );
     } else {
-      final response = await _httpClient.request(
-        url: analyzeUrl.getUrl(),
-        method: analyzeUrl.getMethod(),
-        data: analyzeUrl.getRequestBody(),
-        headers: requestHeaders.isNotEmpty ? requestHeaders : null,
-        requestCharset: analyzeUrl.getCharset(),
-        responseCharset: analyzeUrl.getCharset(),
-        enableCookieJar: source.enabledCookieJar,
-        retainRawResponseBytes: analyzeUrl.hasResponseType(),
-        statusRetries: analyzeUrl.getRetry(),
+      final response = await _readHttpPage(
+        source,
+        analyzeUrl,
+        analyzeUrl.getUrl(),
+        requestHeaders,
         cancelToken: requestContext?.cancelToken,
       );
       networkResponse = NetworkStrResponse.fromResponse(
@@ -8696,6 +8759,7 @@ $jsBody
 
         // 执行HTTP请求
         final response = await _httpClient.request(
+          enableProxy: source.useProxy,
           url: resolvedUrl,
           method: method,
           headers: headers,

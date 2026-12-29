@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 import 'package:legado_ios/providers/tts_config_provider.dart';
 import 'package:legado_ios/services/tts/tts_service.dart';
 import 'package:legado_ios/models/http_tts.dart';
+import 'package:legado_ios/pages/login/login_button_widget.dart';
+import 'package:legado_ios/services/tts/http_speech_session.dart';
 import 'package:legado_ios/utils/app_router.dart';
 import 'package:legado_ios/widgets/common/adaptive_dropdown_form_field.dart';
 
@@ -92,6 +94,13 @@ class _TTSConfigScreenState extends State<TTSConfigScreen> {
                 return ListView(
                   padding: const EdgeInsets.all(16),
                   children: [
+                    if (config.saveError case final message?)
+                      Text(
+                        message,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
                     _buildEngineSection(config),
                     const SizedBox(height: 24),
                     _buildVoiceSection(config),
@@ -129,7 +138,15 @@ class _TTSConfigScreenState extends State<TTSConfigScreen> {
             RadioGroup<TTSEngine>(
               groupValue: config.engine,
               onChanged: (engine) {
-                if (engine == TTSEngine.http && config.httpTTSList.isEmpty) {
+                if (engine == TTSEngine.http &&
+                    config.selectedHttpTTS == null) {
+                  if (config.httpTTSList.isEmpty) {
+                    _addHttpTTS();
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('请先编辑并启用网络朗读服务')),
+                    );
+                  }
                   return;
                 }
                 if (engine != null) {
@@ -145,7 +162,11 @@ class _TTSConfigScreenState extends State<TTSConfigScreen> {
                   ),
                   RadioListTile<TTSEngine>(
                     title: const Text('网络TTS'),
-                    subtitle: Text(config.selectedHttpTTS?.name ?? '未选择'),
+                    subtitle: Text(
+                      config.selectedHttpTTS == null
+                          ? '请先添加或启用网络朗读服务'
+                          : '朗读文字将发送到 ${config.selectedHttpTTS!.name}',
+                    ),
                     value: TTSEngine.http,
                   ),
                 ],
@@ -180,13 +201,15 @@ class _TTSConfigScreenState extends State<TTSConfigScreen> {
               key: ValueKey(config.language),
               initialValue: config.availableLanguages.contains(config.language)
                   ? config.language
-                  : null,
-              items: config.availableLanguages
-                  .map(
-                    (lang) => DropdownMenuItem(value: lang, child: Text(lang)),
-                  )
-                  .toList(),
-              onChanged: (value) => config.setLanguage(value),
+                  : '',
+              items: [
+                const DropdownMenuItem(value: '', child: Text('系统默认')),
+                for (final lang in config.availableLanguages)
+                  if (lang.isNotEmpty)
+                    DropdownMenuItem(value: lang, child: Text(lang)),
+              ],
+              onChanged: (value) =>
+                  config.setLanguage(value == '' ? null : value),
             ),
             const SizedBox(height: 12),
             AdaptiveDropdownFormField<String>(
@@ -198,10 +221,12 @@ class _TTSConfigScreenState extends State<TTSConfigScreen> {
               key: ValueKey((config.language, config.voice)),
               initialValue: config.availableVoices.contains(config.voice)
                   ? config.voice
-                  : null,
-              items: config.availableVoices
-                  .map(
-                    (voice) => DropdownMenuItem(
+                  : '',
+              items: [
+                const DropdownMenuItem(value: '', child: Text('系统默认')),
+                for (final voice in config.availableVoices)
+                  if (voice.isNotEmpty)
+                    DropdownMenuItem(
                       value: voice,
                       child: Text(
                         voice,
@@ -209,9 +234,8 @@ class _TTSConfigScreenState extends State<TTSConfigScreen> {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                  )
-                  .toList(),
-              onChanged: (value) => config.setVoice(value),
+              ],
+              onChanged: (value) => config.setVoice(value == '' ? null : value),
             ),
           ],
         ),
@@ -333,6 +357,7 @@ class _TTSConfigScreenState extends State<TTSConfigScreen> {
             else ...[
               if (config.engine == TTSEngine.http)
                 AdaptiveDropdownFormField<HttpTTS>(
+                  key: ValueKey(config.selectedHttpTTS?.id),
                   isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: '选择TTS服务',
@@ -340,6 +365,7 @@ class _TTSConfigScreenState extends State<TTSConfigScreen> {
                   ),
                   initialValue: config.selectedHttpTTS,
                   items: config.httpTTSList
+                      .where((voice) => voice.canPlay)
                       .map(
                         (tts) => DropdownMenuItem(
                           value: tts,
@@ -359,7 +385,19 @@ class _TTSConfigScreenState extends State<TTSConfigScreen> {
                 (tts) => ListTile(
                   selected: config.selectedHttpTTS == tts,
                   title: Text(tts.name),
-                  subtitle: Text(tts.url),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        tts.enabled
+                            ? (speechEndpoint(tts.url)?.host ?? '地址无效，请编辑')
+                            : '已停用',
+                      ),
+                      if (tts.hasLoginConfig && tts.enabled)
+                        if (tts.loginSource case final source?)
+                          LoginButtonWidget(bookSource: source, compact: true),
+                    ],
+                  ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -375,7 +413,9 @@ class _TTSConfigScreenState extends State<TTSConfigScreen> {
                       ),
                     ],
                   ),
-                  onTap: () => config.setSelectedHttpTTS(tts),
+                  onTap: tts.canPlay
+                      ? () => config.setSelectedHttpTTS(tts)
+                      : null,
                 ),
               ),
             ],

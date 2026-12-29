@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:legado_ios/models/api/api_response.dart';
 import 'package:legado_ios/models/api/api_error.dart';
 import 'package:legado_ios/repositories/chapter_repository.dart';
@@ -99,13 +98,8 @@ class ChapterWebController {
         bookUrl,
       );
       if (cachedIndexes.contains(index)) {
-        final filePath = await _cacheRepository.getChapterCacheFilePath(
-          bookUrl,
-          index,
-        );
-        final file = File(filePath);
-        if (await file.exists()) {
-          final content = await file.readAsString();
+        final cached = await _cacheRepository.get(bookUrl, index);
+        if (cached?.content case final content?) {
           return ApiResponse.success(content);
         }
       }

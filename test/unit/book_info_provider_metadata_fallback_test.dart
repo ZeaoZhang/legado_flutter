@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_ios/exceptions/needs_login_exception.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/models/book_chapter.dart';
 import 'package:legado_ios/models/book_source.dart';
@@ -15,8 +16,10 @@ import 'package:legado_ios/repositories/chapter_repository.dart';
 import 'package:legado_ios/services/book_source_service.dart';
 import 'package:legado_ios/services/database/database_service.dart';
 import 'package:legado_ios/utils/trial_book_url.dart';
+import 'package:mockito/mockito.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../test_utils/source_change_mocks.dart';
 import '../test_utils/test_environment.dart';
 
 void main() {
@@ -38,6 +41,233 @@ void main() {
     dbService.clearTestDatabase();
     await environment.tearDown();
   });
+
+  for (final failure in ['shelf', 'source', 'both']) {
+    test(
+      'changed details publish a coherent edition after $failure lookup failure',
+      () async {
+        final books = MockBookRepository();
+        final sources = MockBookSourceRepository();
+        final service = MockBookSourceService();
+        final provider = BookInfoProvider(
+          bookRepository: books,
+          bookSourceRepository: sources,
+          bookSourceService: service,
+        );
+        addTearDown(provider.dispose);
+        final oldSource = BookSource(
+          bookSourceUrl: 'https://old.example',
+          bookSourceName: 'Old source',
+        );
+        final newSource = BookSource(
+          bookSourceUrl: 'https://new.example',
+          bookSourceName: 'New source',
+        );
+        final old = Book(
+          bookUrl: '${oldSource.bookSourceUrl}/book',
+          origin: oldSource.bookSourceUrl,
+          name: 'Old title',
+          intro: 'Old intro',
+        );
+        final replacement = Book(
+          bookUrl: '${newSource.bookSourceUrl}/book',
+          origin: newSource.bookSourceUrl,
+          name: 'New title',
+        );
+        final shelfFails = failure != 'source';
+        final sourceFails = failure != 'shelf';
+        final shelf = Completer<Book?>();
+        final source = Completer<BookSource?>();
+        when(books.getBookByUrl(old.bookUrl)).thenAnswer((_) async => old);
+        when(
+          sources.getBookSourceByUrl(old.origin),
+        ).thenAnswer((_) async => oldSource);
+        when(
+          service.getBookInfo(
+            oldSource,
+            old.bookUrl,
+            cancelToken: anyNamed('cancelToken'),
+          ),
+        ).thenAnswer(
+          (_) async => throw NeedsLoginException.loginPage(
+            bookSourceName: oldSource.bookSourceName,
+            bookSourceUrl: oldSource.bookSourceUrl,
+            loginUrl: '${oldSource.bookSourceUrl}/login',
+          ),
+        );
+        when(
+          books.getBookByUrl(replacement.bookUrl),
+        ).thenAnswer((_) => shelf.future);
+        when(
+          sources.getBookSourceByUrl(replacement.origin),
+        ).thenAnswer((_) => source.future);
+
+        await provider.loadBookInfo(old.bookUrl);
+        expect(await provider.refreshBookInfo(), isFalse);
+        expect(provider.needsLoginException, isNotNull);
+        var notifications = 0;
+        provider.addListener(() => notifications++);
+
+        final applied = provider.applyChangedBook(
+          replacement.copyWith(
+            bookUrl: TrialBookUrl.scoped(
+              replacement.bookUrl,
+              replacement.origin,
+            ),
+          ),
+        );
+        if (shelfFails) {
+          shelf.completeError(StateError('shelf query error'));
+        } else {
+          shelf.complete(replacement.copyWith(durChapterPos: 68));
+        }
+        await Future<void>.delayed(Duration.zero);
+        expect(provider.book, same(old));
+        expect(provider.bookSource, same(oldSource));
+        expect(provider.isInBookshelf, isTrue);
+        expect(notifications, 0);
+
+        if (sourceFails) {
+          source.completeError(StateError('source query error'));
+        } else {
+          source.complete(newSource);
+        }
+        await applied;
+        expect(notifications, 1);
+        expect(provider.book?.bookUrl, replacement.bookUrl);
+        expect(provider.book?.name, replacement.name);
+        expect(provider.book?.intro, isNull);
+        expect(provider.book?.durChapterPos, shelfFails ? 0 : 68);
+        expect(provider.bookSource, sourceFails ? isNull : same(newSource));
+        expect(provider.isInBookshelf, !shelfFails);
+        expect(provider.needsLoginException, isNull);
+        expect(provider.errorMessage, isNull);
+      },
+    );
+  }
+
+  for (final loadLatest in [false, true]) {
+    test(
+      'pending changed edition cannot replace a newer ${loadLatest ? 'load' : 'change'}',
+      () async {
+        final books = MockBookRepository();
+        final sources = MockBookSourceRepository();
+        final provider = BookInfoProvider(
+          bookRepository: books,
+          bookSourceRepository: sources,
+          bookSourceService: MockBookSourceService(),
+        );
+        addTearDown(provider.dispose);
+
+        const sharedUrl = 'https://example.com/shared';
+        final staleSource = BookSource(
+          bookSourceUrl: 'https://stale.example',
+          bookSourceName: 'Stale source',
+        );
+        final latestSource = BookSource(
+          bookSourceUrl: 'https://latest.example',
+          bookSourceName: 'Latest source',
+        );
+        final stale = Book(
+          bookUrl: sharedUrl,
+          origin: staleSource.bookSourceUrl,
+        );
+        final latest = stale.copyWith(origin: latestSource.bookSourceUrl);
+        final waiting = Completer<void>();
+        final pending = Completer<BookSource?>();
+        when(books.getBookByUrl(sharedUrl)).thenAnswer((_) async => latest);
+        when(
+          sources.getBookSourceByUrl(latest.origin),
+        ).thenAnswer((_) async => latestSource);
+        when(sources.getBookSourceByUrl(stale.origin)).thenAnswer((_) {
+          waiting.complete();
+          return pending.future;
+        });
+        final staleChange = provider.applyChangedBook(stale);
+        await waiting.future;
+        if (loadLatest) {
+          await provider.loadBookInfo(sharedUrl, snapshot: latest);
+        } else {
+          await provider.applyChangedBook(latest);
+        }
+
+        var notifications = 0;
+        provider.addListener(() => notifications++);
+        pending.complete(staleSource);
+        await staleChange;
+        expect(notifications, 0);
+        expect(provider.book, same(latest));
+        expect(provider.bookSource, same(latestSource));
+        expect(provider.isInBookshelf, isTrue);
+      },
+    );
+  }
+
+  test(
+    'a late old-source refresh cannot restore the old login prompt',
+    () async {
+      final books = MockBookRepository();
+      final sources = MockBookSourceRepository();
+      final service = MockBookSourceService();
+      final provider = BookInfoProvider(
+        bookRepository: books,
+        bookSourceRepository: sources,
+        bookSourceService: service,
+      );
+      addTearDown(provider.dispose);
+      final oldSource = BookSource(
+        bookSourceUrl: 'https://old.example',
+        bookSourceName: 'Old source',
+      );
+      final newSource = BookSource(
+        bookSourceUrl: 'https://new.example',
+        bookSourceName: 'New source',
+      );
+      final old = Book(
+        bookUrl: 'https://example.com/book',
+        origin: oldSource.bookSourceUrl,
+      );
+      final replacement = old.copyWith(origin: newSource.bookSourceUrl);
+      final waiting = Completer<void>();
+      final pending = Completer<Book?>();
+      when(books.getBookByUrl(old.bookUrl)).thenAnswer((_) async => null);
+      when(
+        sources.getBookSourceByUrl(old.origin),
+      ).thenAnswer((_) async => oldSource);
+      when(
+        sources.getBookSourceByUrl(replacement.origin),
+      ).thenAnswer((_) async => newSource);
+      when(
+        service.getBookInfo(
+          oldSource,
+          old.bookUrl,
+          cancelToken: anyNamed('cancelToken'),
+        ),
+      ).thenAnswer((_) {
+        waiting.complete();
+        return pending.future;
+      });
+
+      await provider.loadBookInfo(old.bookUrl, snapshot: old);
+      final refreshing = provider.refreshBookInfo();
+      await waiting.future;
+      expect(provider.isRefreshing, isTrue);
+      await provider.applyChangedBook(replacement);
+      expect(provider.isRefreshing, isFalse);
+
+      pending.completeError(
+        NeedsLoginException.loginPage(
+          bookSourceName: oldSource.bookSourceName,
+          bookSourceUrl: oldSource.bookSourceUrl,
+        ),
+      );
+      expect(await refreshing, isFalse);
+      expect(provider.book, same(replacement));
+      expect(provider.bookSource, same(newSource));
+      expect(provider.needsLoginException, isNull);
+      expect(provider.errorMessage, isNull);
+    },
+  );
 
   test(
     'add from stale details keeps the shelf row and adopts its progress',

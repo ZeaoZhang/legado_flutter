@@ -560,6 +560,22 @@ void main() {
     expect(selected, 1699);
   });
 
+  testWidgets('系统返回先结束目录搜索，再关闭目录', (tester) async {
+    var closed = false;
+    await _pumpDrawer(tester, onClose: () => closed = true);
+    await tester.tap(find.byKey(const ValueKey('chapter-list-search-button')));
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('chapter-list-search-field'));
+    expect(field, findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    expect(closed, isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(closed, isTrue);
+  });
+
   testWidgets('目录搜索按标题或编号定位，清空与返回保持原列表位置', (t) async {
     final binding = t.binding;
     await binding.setSurfaceSize(const Size(320, 568));
@@ -665,6 +681,7 @@ Future<void> _pumpDrawer(
   Set<int> sections = const {},
   String Function(int)? title,
   ValueChanged<int>? onSelected,
+  VoidCallback? onClose,
   void Function(int start, int end)? onVisibleRange,
 }) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -697,7 +714,7 @@ Future<void> _pumpDrawer(
             onVisibleRange: onVisibleRange,
             readConfig: ReadConfig(),
             onChapterSelected: onSelected ?? (_) {},
-            onClose: () {},
+            onClose: onClose ?? () {},
           ),
         ),
       ),

@@ -40,9 +40,9 @@ int? readableRow(List<BookChapter> rows, int start, {bool backwards = false}) {
 
 Future<bool> readTocReversed(Book book) async =>
     book.readConfig?.reverseToc ??
-    (await ReadConfigManager(
+    ReadConfigManager(
       sharedPreferences: await SharedPreferences.getInstance(),
-    ).loadReadConfig()).reverseToc;
+    ).loadReadConfig().reverseToc;
 
 const _numerals = '[0-9０-９零〇一二两三四五六七八九十百千万]+';
 final _numberedTitle = RegExp(

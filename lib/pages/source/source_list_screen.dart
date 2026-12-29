@@ -132,8 +132,8 @@ class _SourceListScreenState extends State<SourceListScreen> {
               ],
             ),
           ),
-          // 统计和筛选栏
-          SliverToBoxAdapter(child: _buildStatsAndFilter(provider)),
+          if (provider.sources.isNotEmpty)
+            SliverToBoxAdapter(child: _buildStatsAndFilter(provider)),
           // 内容
           _buildContent(provider),
         ],
@@ -565,6 +565,22 @@ class _SourceListScreenState extends State<SourceListScreen> {
     return AppStatusPanel(
       icon: hasSources ? CupertinoIcons.search : CupertinoIcons.book,
       title: hasSources ? '未找到匹配的书源' : '暂无书源',
+      message: hasSources ? null : '从右上角菜单导入书源，或点右下角的加号手写书源。',
+      children: [
+        if (hasSources) ...[
+          const SizedBox(height: 16),
+          OutlinedButton(
+            onPressed: () => setState(() {
+              _searchController.clear();
+              _searchQuery = '';
+              _selectedGroup = null;
+              _selectedFilter = null;
+              _evidenceFilter = null;
+            }),
+            child: const Text('清除筛选'),
+          ),
+        ],
+      ],
     );
   }
 

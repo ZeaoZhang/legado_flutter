@@ -8,12 +8,23 @@ import 'package:legado_ios/apis/network/proxy_manager.dart';
 /// 负责管理代理配置的状态,提供UI绑定接口
 class ProxyProvider extends ChangeNotifier {
   final ProxyManager _proxyManager;
+  final bool _ownsManager;
+  bool _disposed = false;
 
   bool _isLoading = false;
+  bool _loadFailed = false;
+  bool get loadFailed => _loadFailed;
   String? _error;
 
   ProxyProvider({ProxyManager? proxyManager})
-    : _proxyManager = proxyManager ?? ProxyManager();
+    : _ownsManager = proxyManager == null,
+      _proxyManager = proxyManager ?? ProxyManager() {
+    _proxyManager.addListener(_refresh);
+  }
+
+  void _refresh() {
+    if (!_disposed) notifyListeners();
+  }
 
   // Getters
   bool get isLoading => _isLoading;
@@ -41,13 +52,14 @@ class ProxyProvider extends ChangeNotifier {
 
   /// 初始化(加载保存的代理配置)
   Future<void> initialize() async {
+    _loadFailed = false;
     _setLoading(true);
     _clearError();
 
     try {
       await _proxyManager.loadProxies();
-      notifyListeners();
     } catch (e) {
+      _loadFailed = true;
       _setError('加载代理配置失败: $e');
       AppLogger.instance.debug('[ProxyProvider] 初始化失败: $e');
     } finally {
@@ -61,7 +73,6 @@ class ProxyProvider extends ChangeNotifier {
 
     try {
       await _proxyManager.addProxy(config);
-      notifyListeners();
       return true;
     } catch (e) {
       _setError('添加代理失败: $e');
@@ -76,7 +87,6 @@ class ProxyProvider extends ChangeNotifier {
 
     try {
       await _proxyManager.removeProxy(proxyId);
-      notifyListeners();
       return true;
     } catch (e) {
       _setError('删除代理失败: $e');
@@ -91,7 +101,6 @@ class ProxyProvider extends ChangeNotifier {
 
     try {
       await _proxyManager.updateProxy(config);
-      notifyListeners();
       return true;
     } catch (e) {
       _setError('更新代理失败: $e');
@@ -106,7 +115,6 @@ class ProxyProvider extends ChangeNotifier {
 
     try {
       await _proxyManager.checkAllProxies();
-      notifyListeners();
     } catch (e) {
       _setError('健康检查失败: $e');
       AppLogger.instance.debug('[ProxyProvider] 健康检查失败: $e');
@@ -117,7 +125,7 @@ class ProxyProvider extends ChangeNotifier {
   void resetAllHealth() {
     _clearError();
     _proxyManager.resetAllHealth();
-    notifyListeners();
+    _refresh();
   }
 
   /// 清空所有代理
@@ -126,7 +134,6 @@ class ProxyProvider extends ChangeNotifier {
 
     try {
       await _proxyManager.clearAll();
-      notifyListeners();
       return true;
     } catch (e) {
       _setError('清空代理失败: $e');
@@ -158,12 +165,12 @@ class ProxyProvider extends ChangeNotifier {
   // 内部方法
   void _setLoading(bool loading) {
     _isLoading = loading;
-    notifyListeners();
+    _refresh();
   }
 
   void _setError(String error) {
     _error = error;
-    notifyListeners();
+    _refresh();
   }
 
   void _clearError() {
@@ -172,7 +179,9 @@ class ProxyProvider extends ChangeNotifier {
 
   @override
   void dispose() {
-    _proxyManager.dispose();
+    _disposed = true;
+    _proxyManager.removeListener(_refresh);
+    if (_ownsManager) _proxyManager.dispose();
     super.dispose();
   }
 }

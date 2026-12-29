@@ -27,7 +27,6 @@ class SettingDropdown<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = AppColorTokens.of(context);
-    final textScaleFactor = MediaQuery.textScalerOf(context).scale(15) / 15;
     final selectableItemCount = items.where((item) => item.enabled).length;
     final canOpenPicker =
         enabled && onChanged != null && selectableItemCount > 1;
@@ -44,41 +43,19 @@ class SettingDropdown<T> extends StatelessWidget {
       }
     }
 
-    final double screenWidth = MediaQuery.of(context).size.width;
-    final double selectedTextMaxWidth =
-        (screenWidth * (textScaleFactor > 1.1 ? 0.24 : 0.32)).clamp(
-          60.0,
-          144.0,
-        );
-    final bool hasSelectedText =
-        selectedText != null && selectedText.isNotEmpty;
-
     return IOSListTile(
       leading: leading,
       title: title,
       subtitle: subtitle,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (hasSelectedText)
-            Flexible(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: selectedTextMaxWidth),
-                child: Text(
-                  selectedText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: TextStyle(fontSize: 15, color: tokens.systemGray),
-                ),
-              ),
+      trailing: selectedText == null || selectedText.isEmpty
+          ? null
+          : Text(
+              selectedText,
+              textAlign: TextAlign.end,
+              style: Theme.of(
+                context,
+              ).textTheme.bodyLarge?.copyWith(color: tokens.subtitleText),
             ),
-          if (hasSelectedText && canOpenPicker) const SizedBox(width: 4),
-          if (canOpenPicker)
-            Icon(CupertinoIcons.chevron_right, size: 16, color: tokens.chevron),
-        ],
-      ),
-      showChevron: false,
       onTap: canOpenPicker ? () => _showPicker(context) : null,
     );
   }
@@ -91,7 +68,7 @@ class SettingDropdown<T> extends StatelessWidget {
       context: context,
       builder: (context) => CupertinoActionSheet(
         title: Text(title, textAlign: TextAlign.center),
-        actions: items.map((item) {
+        actions: items.where((item) => item.enabled).map((item) {
           final isSelected = item.value == value;
           String? itemText;
           if (item.child is Text) {

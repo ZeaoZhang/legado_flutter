@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:legado_ios/widgets/common/confirm_discard.dart';
+import 'package:legado_ios/widgets/cover_image_view.dart';
 import 'package:provider/provider.dart';
 import 'package:legado_ios/models/book.dart';
 import 'package:legado_ios/providers/change_cover_provider.dart';
@@ -68,151 +69,69 @@ class _ChangeCoverPageState extends State<ChangeCoverPage> {
               ),
             ],
           ),
-          body: SingleChildScrollView(
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // 当前封面显示区
-                _buildCurrentCoverSection(),
-                const SizedBox(height: 24),
-
-                // 封面来源选择区
-                _buildSourceSelectorSection(),
-                const SizedBox(height: 24),
-
-                // 新封面预览区
-                _buildNewCoverSection(),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 构建当前封面显示区域
-  Widget _buildCurrentCoverSection() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          '当前封面',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 12),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final originalCover = _buildCoverCard(
-              title: '原始封面',
-              coverUrl: widget.book.coverUrl,
-            );
-            final customCover = _buildCoverCard(
-              title: '自定义封面',
-              coverUrl: widget.book.customCoverUrl,
-              showDefault: true,
-            );
-
-            if (constraints.maxWidth < 360) {
-              return Column(
-                children: [
-                  originalCover,
-                  const SizedBox(height: 12),
-                  customCover,
-                ],
-              );
-            }
-
-            return Row(
-              children: [
-                Expanded(child: originalCover),
-                const SizedBox(width: 12),
-                Expanded(child: customCover),
-              ],
-            );
-          },
-        ),
-      ],
-    );
-  }
-
-  /// 构建封面卡片
-  Widget _buildCoverCard({
-    required String title,
-    String? coverUrl,
-    bool showDefault = false,
-  }) {
-    return Column(
-      children: [
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: 12,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(height: 8),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final previewHeight = (constraints.maxWidth * 1.35).clamp(
-              140.0,
-              220.0,
-            );
-
-            return SizedBox(
-              height: previewHeight,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: Theme.of(context).colorScheme.outlineVariant,
-                  ),
+          body: SafeArea(
+            top: false,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: ListView(
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    _buildCurrentCoverSection(),
+                    const SizedBox(height: 24),
+                    _buildSourceSelectorSection(),
+                    const SizedBox(height: 16),
+                    _buildNewCoverSection(),
+                  ],
                 ),
-                child: coverUrl != null && coverUrl.isNotEmpty
-                    ? ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.network(
-                          coverUrl,
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) {
-                            return _buildPlaceholder(
-                              showDefault ? '无自定义封面' : '加载失败',
-                            );
-                          },
-                        ),
-                      )
-                    : _buildPlaceholder(showDefault ? '无自定义封面' : '无封面'),
               ),
-            );
-          },
+            ),
+          ),
         ),
-      ],
+      ),
     );
   }
 
-  /// 构建占位符
-  Widget _buildPlaceholder(String text) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.image_outlined,
-            size: 48,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            text,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+  Widget _buildCurrentCoverSection() {
+    final book = widget.book;
+    final custom = book.customCoverUrl?.trim();
+    final original = book.coverUrl?.trim();
+    final hasCustom = custom != null && custom.isNotEmpty;
+    final showOriginal =
+        hasCustom &&
+        original != null &&
+        original.isNotEmpty &&
+        custom != original;
+    Widget preview(String title, String? url) {
+      return SizedBox(
+        width: 116,
+        child: Column(
+          children: [
+            CoverImageView(
+              coverUrl: url,
+              bookName: book.name,
+              width: 108,
+              height: 144,
             ),
-          ),
-        ],
-      ),
+            const SizedBox(height: 8),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 20,
+      runSpacing: 16,
+      children: [
+        preview('当前封面', hasCustom ? custom : original),
+        if (showOriginal) preview('原始封面', original),
+      ],
     );
   }
 

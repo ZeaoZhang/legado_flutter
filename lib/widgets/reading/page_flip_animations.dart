@@ -11,6 +11,17 @@ enum PageFlipAnimation {
   none, // 无动画
 }
 
+/// 排版面板和应用阅读偏好共用相同的顺序和名称。
+const readerAnimationLabels = {
+  PageFlipAnimation.none: '无',
+  PageFlipAnimation.slide: '滑动',
+  PageFlipAnimation.cover: '覆盖',
+  PageFlipAnimation.curl: '卷页',
+  PageFlipAnimation.simulation: '仿真',
+  PageFlipAnimation.fade: '淡入淡出',
+  PageFlipAnimation.scroll: '滚动',
+};
+
 /// Page flip animation controller
 class PageFlipAnimationController {
   PageFlipAnimationController({

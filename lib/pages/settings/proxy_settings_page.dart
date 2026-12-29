@@ -1,11 +1,14 @@
 import 'package:flutter/cupertino.dart';
+import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
+import 'package:legado_ios/ui/components/app_status_panel.dart';
+import 'package:legado_ios/widgets/common/ios_style_widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_row_icon.dart';
 import 'package:legado_ios/providers/proxy_provider.dart' as proxy;
 import 'package:legado_ios/apis/network/proxy_config.dart';
+import 'package:legado_ios/apis/network/proxy_transport.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_section.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_action_tile.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_switch.dart';
@@ -22,11 +25,13 @@ class ProxySettingsPage extends StatefulWidget {
 }
 
 class _ProxySettingsPageState extends State<ProxySettingsPage> {
+  bool _checking = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<proxy.ProxyProvider>().initialize();
+      if (mounted) context.read<proxy.ProxyProvider>().initialize();
     });
   }
 
@@ -40,32 +45,33 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
       backgroundColor: backgroundColor,
       body: Consumer<proxy.ProxyProvider>(
         builder: (context, proxyProvider, child) {
+          final showList =
+              !proxyProvider.isLoading &&
+              !proxyProvider.loadFailed &&
+              proxyProvider.proxies.isNotEmpty;
+          final content = _buildContent(proxyProvider, isDark, tokens);
           return CustomScrollView(
             slivers: [
-              // iOS 风格导航栏
-              CupertinoSliverNavigationBar(
-                largeTitle: const Text('代理设置'),
-                backgroundColor: backgroundColor,
-                border: null,
-                leading: CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  onPressed: () {
-                    if (context.canPop()) {
-                      context.pop();
-                    }
-                  },
-                  child: const Icon(CupertinoIcons.back, semanticLabel: '返回'),
-                ),
-                trailing: CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  onPressed: () => _showAddProxyDialog(),
-                  child: const Icon(CupertinoIcons.add, semanticLabel: '添加代理'),
-                ),
+              settingsNavigationBar(
+                context,
+                '代理设置',
+                trailing: !showList
+                    ? null
+                    : CupertinoButton(
+                        padding: EdgeInsets.zero,
+                        onPressed: () => _showAddProxyDialog(),
+                        child: const Icon(
+                          CupertinoIcons.add,
+                          semanticLabel: '添加代理',
+                        ),
+                      ),
               ),
-              // 内容
-              SliverToBoxAdapter(
-                child: _buildContent(proxyProvider, isDark, tokens),
-              ),
+              if (showList)
+                SettingsContentSliver(child: content)
+              else
+                SliverFillRemaining(
+                  child: SafeArea(top: false, child: content),
+                ),
             ],
           );
         },
@@ -79,154 +85,84 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
     AppColorTokens tokens,
   ) {
     if (proxyProvider.isLoading) {
-      return const Padding(
-        padding: EdgeInsets.all(64),
-        child: Center(child: CupertinoActivityIndicator(radius: 14)),
+      return const Center(child: CupertinoActivityIndicator(radius: 14));
+    }
+
+    if (proxyProvider.loadFailed) {
+      return AppStatusPanel(
+        icon: CupertinoIcons.exclamationmark_circle,
+        title: '无法加载代理配置',
+        message: proxyProvider.error,
+        children: [
+          const SizedBox(height: 16),
+          OutlinedButton(
+            onPressed: proxyProvider.initialize,
+            child: const Text('重试'),
+          ),
+        ],
       );
     }
 
-    if (proxyProvider.error != null) {
-      return _buildErrorState(proxyProvider, isDark, tokens);
-    }
-
     final proxies = proxyProvider.proxies;
-    final stats = proxyProvider.statistics;
+    if (proxies.isEmpty) {
+      return AppStatusPanel(
+        icon: CupertinoIcons.globe,
+        title: '暂无代理配置',
+        message: '添加代理后，在需要使用的书源编辑页打开“启用代理”。',
+        children: [
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _showAddProxyDialog,
+            icon: const Icon(CupertinoIcons.add),
+            label: const Text('添加代理'),
+          ),
+        ],
+      );
+    }
 
     return Column(
       children: [
         const SizedBox(height: 16),
-        // 统计信息
-        _buildStatisticsSection(stats, isDark, tokens),
-        const SizedBox(height: 24),
-        // 操作按钮
+        _buildProxyList(proxies, proxyProvider, isDark, tokens),
+        const SizedBox(height: 16),
+        _buildStatisticsSection(proxyProvider.statistics, tokens),
+        const SizedBox(height: 16),
         _buildActionsSection(proxyProvider, tokens),
-        const SizedBox(height: 24),
-        // 代理列表
-        if (proxies.isEmpty)
-          _buildEmptyState(isDark, tokens)
-        else
-          _buildProxyList(proxies, proxyProvider, isDark, tokens),
         const SizedBox(height: 32),
       ],
     );
   }
 
-  /// 构建错误状态
-  Widget _buildErrorState(
-    proxy.ProxyProvider proxyProvider,
-    bool isDark,
-    AppColorTokens tokens,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.all(48),
-      child: Column(
-        children: [
-          Icon(
-            CupertinoIcons.exclamationmark_circle,
-            size: 48,
-            color: tokens.error,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            proxyProvider.error!,
-            style: TextStyle(fontSize: 15, color: tokens.systemGray),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 24),
-          CupertinoButton.filled(
-            onPressed: () => proxyProvider.initialize(),
-            child: const Text('重试'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 构建统计信息区域
   Widget _buildStatisticsSection(
     Map<String, dynamic> stats,
-    bool isDark,
     AppColorTokens tokens,
   ) {
+    Widget metric(IconData icon, String label, String value, {Color? color}) =>
+        IOSListTile(
+          leading: SettingRowIcon(icon, color: color),
+          title: label,
+          trailing: Text(value, style: TextStyle(color: tokens.subtitleText)),
+        );
     return SettingSection(
       title: '代理统计',
       children: [
-        _buildStatRow(
-          icon: CupertinoIcons.globe,
-          label: '代理总数',
-          value: '${stats['total']}',
-          isDark: isDark,
-          tokens: tokens,
-        ),
-        _buildStatRow(
-          icon: CupertinoIcons.checkmark_circle,
-          label: '健康代理',
-          value: '${stats['healthy']}',
-          isDark: isDark,
-          tokens: tokens,
-        ),
-        _buildStatRow(
-          icon: CupertinoIcons.xmark_circle,
-          iconColor: tokens.error,
-          label: '不健康代理',
-          value: '${stats['unhealthy']}',
-          isDark: isDark,
-          tokens: tokens,
+        metric(CupertinoIcons.globe, '代理总数', '${stats['total']}'),
+        if (stats['unchecked'] > 0)
+          metric(CupertinoIcons.clock, '未检查', '${stats['unchecked']}'),
+        metric(CupertinoIcons.checkmark_circle, '健康代理', '${stats['healthy']}'),
+        metric(
+          CupertinoIcons.xmark_circle,
+          '不健康代理',
+          '${stats['unhealthy']}',
+          color: tokens.error,
         ),
         if (stats['averageResponseTime'] > 0)
-          _buildStatRow(
-            icon: CupertinoIcons.speedometer,
-            iconColor: tokens.warning,
-            label: '平均响应时间',
-            value: '${stats['averageResponseTime']}ms',
-            isDark: isDark,
-            tokens: tokens,
+          metric(
+            CupertinoIcons.speedometer,
+            '平均响应时间',
+            '${stats['averageResponseTime']} ms',
           ),
       ],
-    );
-  }
-
-  Widget _buildStatRow({
-    required IconData icon,
-    Color? iconColor,
-    required String label,
-    required String value,
-    required bool isDark,
-    required AppColorTokens tokens,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Row(
-        children: [
-          SizedBox(width: 28, child: SettingRowIcon(icon, color: iconColor)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 16,
-                color: isDark ? Colors.white : Colors.black,
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Flexible(
-            child: Text(
-              value,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.right,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: tokens.systemGray,
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -239,44 +175,20 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
       title: '操作',
       children: [
         SettingActionTile(
-          title: '健康检查',
-          subtitle: '检查所有代理的可用性',
+          title: _checking ? '正在检查…' : '健康检查',
+          showChevron: false,
+          subtitle: '通过已启用的代理访问 www.baidu.com',
           leading: const SettingRowIcon(CupertinoIcons.arrow_2_circlepath),
           onTap: () => _runHealthCheck(provider),
         ),
         SettingActionTile(
           title: '清空所有代理',
+          showChevron: false,
           subtitle: '删除所有代理配置',
           leading: SettingRowIcon(CupertinoIcons.trash, color: tokens.error),
           onTap: () => _confirmClearAll(provider),
         ),
       ],
-    );
-  }
-
-  /// 构建空状态提示
-  Widget _buildEmptyState(bool isDark, AppColorTokens tokens) {
-    return Padding(
-      padding: const EdgeInsets.all(48),
-      child: Column(
-        children: [
-          Icon(CupertinoIcons.cloud_bolt, size: 64, color: tokens.systemGray2),
-          const SizedBox(height: 16),
-          Text(
-            '暂无代理配置',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w500,
-              color: tokens.systemGray,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '点击右上角 + 添加代理',
-            style: TextStyle(fontSize: 14, color: tokens.systemGray2),
-          ),
-        ],
-      ),
     );
   }
 
@@ -303,32 +215,32 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
     AppColorTokens tokens,
   ) {
     final health = provider.getProxyHealth(proxyConfig.id);
-    final isHealthy = health?.isHealthy ?? true;
+    final checked =
+        health != null && (health.successCount + health.totalFailureCount > 0);
+    final statusColor = !proxyConfig.enabled || !checked
+        ? tokens.systemGray
+        : health.failureCount > 0
+        ? tokens.error
+        : tokens.success;
 
     return GestureDetector(
       onTap: () => _showEditProxyDialog(proxyConfig),
       onLongPress: () => _showProxyActionSheet(proxyConfig, provider),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.symmetric(vertical: 12),
         child: Row(
           children: [
             // 状态图标
             Container(
-              width: 40,
-              height: 40,
+              width: 28,
+              height: 28,
               decoration: BoxDecoration(
-                color: proxyConfig.enabled
-                    ? (isHealthy
-                          ? tokens.success.withValues(alpha: 0.15)
-                          : tokens.error.withValues(alpha: 0.15))
-                    : tokens.systemGray.withValues(alpha: 0.15),
+                color: statusColor.withValues(alpha: 0.15),
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(
                 _getProxyIcon(proxyConfig.type),
-                color: proxyConfig.enabled
-                    ? (isHealthy ? tokens.success : tokens.error)
-                    : tokens.systemGray,
+                color: statusColor,
                 size: 22,
               ),
             ),
@@ -365,9 +277,11 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
               child: CupertinoSwitch(
                 value: proxyConfig.enabled,
                 activeTrackColor: tokens.success,
-                onChanged: (value) {
-                  final updated = proxyConfig.copyWith(enabled: value);
-                  provider.updateProxy(updated);
+                onChanged: (value) async {
+                  final saved = await provider.updateProxy(
+                    proxyConfig.copyWith(enabled: value),
+                  );
+                  if (!saved && mounted) _showToast('代理配置未保存，请重试');
                 },
               ),
             ),
@@ -400,14 +314,17 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
       parts.add(proxyConfig.description!);
     }
 
-    if (health != null) {
-      if (health.isHealthy) {
-        parts.add('✓ 健康');
-        if (health.averageResponseTime != null) {
-          parts.add('${health.averageResponseTime}ms');
-        }
-      } else {
-        parts.add('✗ 不健康');
+    if (!proxyConfig.enabled) {
+      parts.add('已停用');
+    } else if (health == null ||
+        health.successCount + health.totalFailureCount == 0) {
+      parts.add('未检查');
+    } else if (health.failureCount > 0) {
+      parts.add(health.isHealthy ? '上次连接失败' : '暂不可用');
+    } else {
+      parts.add('连接正常');
+      if (health.averageResponseTime != null) {
+        parts.add('${health.averageResponseTime} ms');
       }
     }
 
@@ -449,27 +366,15 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
   }
 
   /// 显示添加代理对话框
-  void _showAddProxyDialog() {
-    Navigator.of(context).push(
-      CupertinoPageRoute(
-        builder: (context) => _ProxyEditPage(
-          onSave: (config) {
-            context.read<proxy.ProxyProvider>().addProxy(config);
-          },
-        ),
-      ),
-    );
-  }
+  void _showAddProxyDialog() => _showEditProxyDialog();
 
-  /// 显示编辑代理对话框
-  void _showEditProxyDialog(ProxyConfig proxyConfig) {
+  void _showEditProxyDialog([ProxyConfig? existing]) {
+    final provider = context.read<proxy.ProxyProvider>();
     Navigator.of(context).push(
-      CupertinoPageRoute(
+      CupertinoPageRoute<void>(
         builder: (context) => _ProxyEditPage(
-          existingProxy: proxyConfig,
-          onSave: (config) {
-            context.read<proxy.ProxyProvider>().updateProxy(config);
-          },
+          existingProxy: existing,
+          onSave: existing == null ? provider.addProxy : provider.updateProxy,
         ),
       ),
     );
@@ -492,10 +397,10 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
           ),
           CupertinoDialogAction(
             isDestructiveAction: true,
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(context);
-              provider.removeProxy(proxyConfig.id);
-              _showToast('代理已删除');
+              final removed = await provider.removeProxy(proxyConfig.id);
+              if (mounted) _showToast(removed ? '代理已删除' : '删除失败，请重试');
             },
             child: const Text('删除'),
           ),
@@ -534,39 +439,31 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
 
   /// 运行健康检查
   Future<void> _runHealthCheck(proxy.ProxyProvider provider) async {
-    _showToast('正在检查代理健康状态...');
-    await provider.checkAllProxies();
-    if (mounted) {
-      _showToast('健康检查完成');
+    if (_checking) return;
+    if (provider.enabledProxyCount == 0) {
+      _showToast('请先启用代理');
+      return;
     }
+    setState(() => _checking = true);
+    await provider.checkAllProxies();
+    if (!mounted) return;
+    setState(() => _checking = false);
+    final failed = provider.proxies
+        .where(
+          (proxy) =>
+              proxy.enabled &&
+              (provider.getProxyHealth(proxy.id)?.failureCount ?? 0) > 0,
+        )
+        .length;
+    _showToast(
+      provider.error ?? (failed == 0 ? '已启用的代理均可连接' : '$failed 个代理连接失败'),
+    );
   }
 
   void _showToast(String message) {
-    showCupertinoModalPopup(
-      context: context,
-      builder: (dialogContext) {
-        Future.delayed(const Duration(seconds: 2), () {
-          if (dialogContext.mounted && Navigator.canPop(dialogContext)) {
-            Navigator.pop(dialogContext);
-          }
-        });
-        return Align(
-          alignment: Alignment.bottomCenter,
-          child: Container(
-            margin: const EdgeInsets.only(bottom: 100),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            decoration: BoxDecoration(
-              color: Colors.black87,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text(
-              message,
-              style: const TextStyle(color: Colors.white, fontSize: 14),
-            ),
-          ),
-        );
-      },
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 }
 
@@ -574,7 +471,7 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
 /// iOS 原生风格
 class _ProxyEditPage extends StatefulWidget {
   final ProxyConfig? existingProxy;
-  final Function(ProxyConfig) onSave;
+  final Future<bool> Function(ProxyConfig) onSave;
 
   const _ProxyEditPage({this.existingProxy, required this.onSave});
 
@@ -591,6 +488,7 @@ class _ProxyEditPageState extends State<_ProxyEditPage> {
   late ProxyType _selectedType;
   late bool _enabled;
 
+  bool _saving = false;
   String? _hostError;
   String? _portError;
 
@@ -645,9 +543,11 @@ class _ProxyEditPageState extends State<_ProxyEditPage> {
     final isEdit = widget.existingProxy != null;
 
     return PopScope(
-      canPop: !_hasChanges,
+      canPop: !_saving && !_hasChanges,
       onPopInvokedWithResult: (didPop, result) async {
-        if (!didPop) await confirmDiscardAndPop(context, '未保存的代理配置将丢失。');
+        if (!didPop && !_saving) {
+          await confirmDiscardAndPop(context, '未保存的代理配置将丢失。');
+        }
       },
       child: Scaffold(
         backgroundColor: backgroundColor,
@@ -660,12 +560,12 @@ class _ProxyEditPageState extends State<_ProxyEditPage> {
               border: null,
               leading: CupertinoButton(
                 padding: EdgeInsets.zero,
-                onPressed: () => Navigator.maybePop(context),
+                onPressed: _saving ? null : () => Navigator.maybePop(context),
                 child: const Text('取消'),
               ),
               trailing: CupertinoButton(
                 padding: EdgeInsets.zero,
-                onPressed: _handleSave,
+                onPressed: _saving ? null : _handleSave,
                 child: const Text(
                   '保存',
                   style: TextStyle(fontWeight: FontWeight.w600),
@@ -673,91 +573,94 @@ class _ProxyEditPageState extends State<_ProxyEditPage> {
               ),
             ),
             // 内容
-            SliverToBoxAdapter(
-              child: Column(
-                children: [
-                  const SizedBox(height: 16),
-                  // 基本信息
-                  SettingSection(
-                    title: '基本信息',
-                    children: [
-                      // 代理类型
-                      SettingActionTile(
-                        title: '代理类型',
-                        subtitle: _selectedType.name.toUpperCase(),
-                        leading: const SettingRowIcon(
-                          CupertinoIcons.arrow_right_arrow_left,
+            SettingsContentSliver(
+              child: AbsorbPointer(
+                absorbing: _saving,
+                child: Column(
+                  children: [
+                    const SizedBox(height: 16),
+                    // 基本信息
+                    SettingSection(
+                      title: '基本信息',
+                      children: [
+                        // 代理类型
+                        SettingActionTile(
+                          title: '代理类型',
+                          subtitle: _selectedType.name.toUpperCase(),
+                          leading: const SettingRowIcon(
+                            CupertinoIcons.arrow_right_arrow_left,
+                          ),
+                          onTap: _showTypeSelector,
                         ),
-                        onTap: _showTypeSelector,
-                      ),
-                      // 主机地址
-                      _buildTextField(
-                        label: '主机地址',
-                        placeholder: '例如: proxy.example.com',
-                        controller: _hostController,
-                        error: _hostError,
-                        isDark: isDark,
-                        tokens: tokens,
-                      ),
-                      // 端口
-                      _buildTextField(
-                        label: '端口',
-                        placeholder: '1-65535',
-                        controller: _portController,
-                        keyboardType: TextInputType.number,
-                        error: _portError,
-                        isDark: isDark,
-                        tokens: tokens,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                  // 认证信息
-                  SettingSection(
-                    title: '认证信息（可选）',
-                    children: [
-                      _buildTextField(
-                        label: '用户名',
-                        placeholder: '留空表示无需认证',
-                        controller: _usernameController,
-                        isDark: isDark,
-                        tokens: tokens,
-                      ),
-                      _buildTextField(
-                        label: '密码',
-                        placeholder: '留空表示无需认证',
-                        controller: _passwordController,
-                        obscureText: true,
-                        isDark: isDark,
-                        tokens: tokens,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                  // 其他设置
-                  SettingSection(
-                    title: '其他设置',
-                    children: [
-                      _buildTextField(
-                        label: '描述',
-                        placeholder: '例如: 公司代理',
-                        controller: _descriptionController,
-                        isDark: isDark,
-                        tokens: tokens,
-                      ),
-                      SettingSwitch(
-                        title: '启用代理',
-                        subtitle: '添加后立即启用此代理',
-                        leading: const SettingRowIcon(CupertinoIcons.power),
-                        value: _enabled,
-                        onChanged: (value) {
-                          setState(() => _enabled = value);
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 32),
-                ],
+                        // 主机地址
+                        _buildTextField(
+                          label: '主机地址',
+                          placeholder: '例如: proxy.example.com',
+                          controller: _hostController,
+                          error: _hostError,
+                          isDark: isDark,
+                          tokens: tokens,
+                        ),
+                        // 端口
+                        _buildTextField(
+                          label: '端口',
+                          placeholder: '1-65535',
+                          controller: _portController,
+                          keyboardType: TextInputType.number,
+                          error: _portError,
+                          isDark: isDark,
+                          tokens: tokens,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    // 认证信息
+                    SettingSection(
+                      title: '认证信息（可选）',
+                      children: [
+                        _buildTextField(
+                          label: '用户名',
+                          placeholder: '留空表示无需认证',
+                          controller: _usernameController,
+                          isDark: isDark,
+                          tokens: tokens,
+                        ),
+                        _buildTextField(
+                          label: '密码',
+                          placeholder: '留空表示无需认证',
+                          controller: _passwordController,
+                          obscureText: true,
+                          isDark: isDark,
+                          tokens: tokens,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    // 其他设置
+                    SettingSection(
+                      title: '其他设置',
+                      children: [
+                        _buildTextField(
+                          label: '描述',
+                          placeholder: '例如: 公司代理',
+                          controller: _descriptionController,
+                          isDark: isDark,
+                          tokens: tokens,
+                        ),
+                        SettingSwitch(
+                          title: '启用代理',
+                          subtitle: '仅供已开启代理的书源使用。书源代理优先于全局 WebView 选项。',
+                          leading: const SettingRowIcon(CupertinoIcons.power),
+                          value: _enabled,
+                          onChanged: (value) {
+                            setState(() => _enabled = value);
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 32),
+                  ],
+                ),
               ),
             ),
           ],
@@ -855,7 +758,8 @@ class _ProxyEditPageState extends State<_ProxyEditPage> {
     );
   }
 
-  void _handleSave() {
+  Future<void> _handleSave() async {
+    if (_saving) return;
     // 验证
     setState(() {
       _hostError = null;
@@ -867,8 +771,8 @@ class _ProxyEditPageState extends State<_ProxyEditPage> {
 
     bool hasError = false;
 
-    if (host.isEmpty) {
-      setState(() => _hostError = '请输入主机地址');
+    if (!isProxyHost(host)) {
+      setState(() => _hostError = host.isEmpty ? '请输入主机地址' : '请仅填写域名或 IP 地址');
       hasError = true;
     }
 
@@ -882,6 +786,13 @@ class _ProxyEditPageState extends State<_ProxyEditPage> {
     }
 
     if (hasError) return;
+    if (_usernameController.text.trim().isEmpty !=
+        _passwordController.text.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请同时填写用户名和密码，或将两项留空')));
+      return;
+    }
 
     final config = ProxyConfig(
       id: widget.existingProxy?.id ?? const Uuid().v4(),
@@ -891,16 +802,25 @@ class _ProxyEditPageState extends State<_ProxyEditPage> {
       username: _usernameController.text.trim().isEmpty
           ? null
           : _usernameController.text.trim(),
-      password: _passwordController.text.trim().isEmpty
+      password: _passwordController.text.isEmpty
           ? null
-          : _passwordController.text.trim(),
+          : _passwordController.text,
       description: _descriptionController.text.trim().isEmpty
           ? null
           : _descriptionController.text.trim(),
       enabled: _enabled,
     );
 
-    widget.onSave(config);
-    Navigator.pop(context);
+    setState(() => _saving = true);
+    final saved = await widget.onSave(config);
+    if (!mounted) return;
+    if (saved) {
+      Navigator.pop(context);
+    } else {
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('代理配置未保存，请重试')));
+    }
   }
 }

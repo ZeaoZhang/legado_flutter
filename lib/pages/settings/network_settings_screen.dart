@@ -4,19 +4,17 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
+import 'package:legado_ios/apis/network/http_client.dart' as network;
+import 'package:legado_ios/models/settings/network_settings.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_row_icon.dart';
 import 'package:legado_ios/pages/settings/widgets/settings_content_sliver.dart';
 import 'package:legado_ios/providers/settings_provider.dart';
-import 'package:legado_ios/providers/web_service_provider.dart';
 import 'package:legado_ios/repositories/book_source_repository.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_section.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_switch.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_text_field.dart';
 import 'package:legado_ios/pages/settings/widgets/setting_action_tile.dart';
-import 'package:legado_ios/utils/app_router.dart';
-import 'package:legado_ios/widgets/common/app_color_tokens.dart';
 
 /// 网络设置页面
 /// iOS 原生风格设计
@@ -37,15 +35,14 @@ class NetworkSettingsScreen extends StatefulWidget {
 }
 
 class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<WebServiceProvider>().initialize();
-    });
-  }
+  Dio? _localDio;
+  Dio get _dio => widget.dio ?? (_localDio ??= Dio());
 
-  Dio get _dio => widget.dio ?? Dio();
+  @override
+  void dispose() {
+    _localDio?.close(force: true);
+    super.dispose();
+  }
 
   Future<List<ConnectivityResult>> Function() get _checkConnectivity =>
       widget.checkConnectivity ?? Connectivity().checkConnectivity;
@@ -53,30 +50,29 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
   BookSourceRepository get _bookSourceRepo =>
       widget.bookSourceRepository ?? BookSourceRepository();
 
+  Future<void> _saveNetwork(
+    NetworkSettings Function(NetworkSettings) update,
+  ) async {
+    final settings = context.read<SettingsProvider>();
+    final saved = await settings.updateNetwork(update);
+    if (saved || !mounted) return;
+    final message = settings.lastSaveMayHaveChanged
+        ? '网络设置保存状态未确认，请重新打开应用检查'
+        : '网络设置未保存，请重试';
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   @override
   Widget build(BuildContext context) {
     final backgroundColor = Theme.of(context).scaffoldBackgroundColor;
-    final tokens = AppColorTokens.of(context);
 
     return Scaffold(
       backgroundColor: backgroundColor,
       body: CustomScrollView(
         slivers: [
-          // iOS 风格导航栏
-          CupertinoSliverNavigationBar(
-            largeTitle: const Text('网络设置'),
-            backgroundColor: backgroundColor,
-            border: null,
-            leading: CupertinoButton(
-              padding: EdgeInsets.zero,
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                }
-              },
-              child: const Icon(CupertinoIcons.back, semanticLabel: '返回'),
-            ),
-          ),
+          settingsNavigationBar(context, '网络设置'),
           // 内容
           SettingsContentSliver(
             child: Consumer<SettingsProvider>(
@@ -92,71 +88,45 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
                       children: [
                         SettingTextField(
                           title: 'User-Agent',
-                          subtitle: '自定义浏览器标识',
+                          subtitle:
+                              networkSettings.effectiveUserAgent ==
+                                  const NetworkSettings().userAgent
+                              ? '默认浏览器标识'
+                              : '自定义浏览器标识',
                           leading: const SettingRowIcon(CupertinoIcons.globe),
                           value: networkSettings.userAgent,
-                          hint: '留空使用默认User-Agent',
+                          hint: '留空使用默认标识',
+                          maxLines: 4,
+                          keyboardType: TextInputType.url,
+                          validator: (input) {
+                            if (input != null &&
+                                (input.length > 2048 ||
+                                    input.contains(RegExp(r'[\r\n]')))) {
+                              return '请输入一行不超过 2048 个字符的标识';
+                            }
+                            return null;
+                          },
                           onChanged: (value) {
-                            settingsProvider.updateNetwork(
-                              (latest) => latest.copyWith(userAgent: value),
+                            _saveNetwork(
+                              (latest) =>
+                                  latest.copyWith(userAgent: value.trim()),
                             );
                           },
                         ),
                         SettingSwitch(
-                          title: '使用Cronet',
-                          subtitle: '使用Cronet网络库提升性能（实验性）',
-                          leading: const SettingRowIcon(
-                            CupertinoIcons.speedometer,
-                          ),
-                          value: networkSettings.useCronet,
-                          onChanged: (value) {
-                            settingsProvider.updateNetwork(
-                              (latest) => latest.copyWith(useCronet: value),
-                            );
-                          },
-                        ),
-                        SettingSwitch(
-                          title: '强制书源使用WebView',
-                          subtitle: '启用后书源相关请求优先走WebView（更抗反爬，但更耗资源）',
+                          title: '书源使用 WebView',
+                          subtitle: '在网页中加载书源，可能增加耗电量',
                           leading: const SettingRowIcon(
                             CupertinoIcons.desktopcomputer,
                           ),
                           value: networkSettings.forceWebView,
                           onChanged: (value) {
-                            settingsProvider.updateNetwork(
+                            _saveNetwork(
                               (latest) => latest.copyWith(forceWebView: value),
                             );
                           },
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Web服务器设置（统一入口，避免与“Web服务”页面重复配置）
-                    Consumer<WebServiceProvider>(
-                      builder: (context, webService, child) {
-                        final status = webService.isRunning
-                            ? '服务已启动 - ${webService.fullAddress}'
-                            : '未启动';
-                        return SettingSection(
-                          title: 'WEB服务器',
-                          children: [
-                            SettingActionTile(
-                              title: 'Web服务设置',
-                              subtitle: status,
-                              leading: SettingRowIcon(
-                                webService.isRunning
-                                    ? CupertinoIcons.cloud
-                                    : CupertinoIcons.cloud_bolt,
-                                color: webService.isRunning
-                                    ? tokens.success
-                                    : tokens.systemGray,
-                              ),
-                              onTap: () => context.goToWebServiceSettings(),
-                            ),
-                          ],
-                        );
-                      },
                     ),
                     const SizedBox(height: 16),
 
@@ -210,6 +180,7 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
   }
 
   Future<void> _performNetworkTest(BuildContext ctx) async {
+    final agent = ctx.read<SettingsProvider>().network.effectiveUserAgent;
     final stopwatch = Stopwatch()..start();
     String networkStatus = '未连接';
     String connType = '未知';
@@ -229,6 +200,7 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
       final response = await _dio.get(
         'https://www.baidu.com',
         options: Options(
+          headers: {'User-Agent': agent},
           connectTimeout: const Duration(seconds: 5),
           receiveTimeout: const Duration(seconds: 5),
         ),
@@ -297,8 +269,10 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
   }
 
   Future<void> _performBookSourceTest(BuildContext ctx) async {
+    final agent = ctx.read<SettingsProvider>().network.effectiveUserAgent;
     String? sourceName;
     String? urlHost;
+    bool viaProxy = false;
     String result = '失败';
     String elapsed = '0';
 
@@ -313,27 +287,40 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
         );
         sourceName = source.bookSourceName;
         final url = source.bookSourceUrl;
-        urlHost = Uri.tryParse(url)?.host ?? url;
+        urlHost = Uri.tryParse(url)?.host;
+        viaProxy = source.useProxy;
+
+        Future<Response> probe(String method) {
+          const timeout = Duration(seconds: 5);
+          final headers = {'User-Agent': agent};
+          if (viaProxy) {
+            return network.HttpClient().request(
+              url: url,
+              method: method,
+              headers: headers,
+              enableProxy: true,
+              sendStoredCookies: false,
+              timeout: timeout,
+            );
+          }
+          return _dio.request(
+            url,
+            options: Options(
+              method: method,
+              headers: headers,
+              connectTimeout: timeout,
+              receiveTimeout: timeout,
+              validateStatus: (s) => s != null && s < 500,
+            ),
+          );
+        }
 
         final stopwatch = Stopwatch()..start();
         Response response;
         try {
-          response = await _dio.head(
-            url,
-            options: Options(
-              connectTimeout: const Duration(seconds: 5),
-              receiveTimeout: const Duration(seconds: 5),
-              validateStatus: (s) => s != null && s < 500,
-            ),
-          );
+          response = await probe('HEAD');
           if (response.statusCode == 405) {
-            response = await _dio.get(
-              url,
-              options: Options(
-                connectTimeout: const Duration(seconds: 5),
-                receiveTimeout: const Duration(seconds: 5),
-              ),
-            );
+            response = await probe('GET');
           }
         } finally {
           stopwatch.stop();
@@ -343,6 +330,8 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
       }
     } on DioException catch (e) {
       result = e.response != null ? '${e.response!.statusCode}' : '错误';
+    } on StateError {
+      result = viaProxy ? '无可用代理，请检查代理设置' : '错误';
     } catch (_) {
       result = '错误';
     }
@@ -366,6 +355,7 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
                 Text('书源地址: $urlHost'),
                 const SizedBox(height: 4),
               ],
+              if (viaProxy) const Text('连接方式: 书源代理'),
               Text('HTTP状态: $result'),
               const SizedBox(height: 4),
               Text('耗时: ${elapsed}ms'),

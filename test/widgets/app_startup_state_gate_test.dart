@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -110,7 +109,7 @@ void main() {
 
     await pumpGate(tester, provider);
 
-    expect(find.text('Initializing...'), findsOneWidget);
+    expect(find.text('正在加载书库…'), findsOneWidget);
     expect(find.text('app content'), findsNothing);
   });
 
@@ -132,7 +131,7 @@ void main() {
 
     expect(find.text('初始化失败'), findsOneWidget);
     expect(find.textContaining('boom during startup'), findsOneWidget);
-    expect(find.text('Initializing...'), findsNothing);
+    expect(find.text('正在加载书库…'), findsNothing);
     expect(find.text('app content'), findsNothing);
   });
 
@@ -147,7 +146,7 @@ void main() {
     await provider.initialize();
     await pumpGate(tester, provider);
     expect(find.text('app content'), findsOneWidget);
-    expect(find.text('Initializing...'), findsNothing);
+    expect(find.text('正在加载书库…'), findsNothing);
 
     for (final state in <AppLifecycleState>[
       AppLifecycleState.inactive,
@@ -163,7 +162,7 @@ void main() {
         reason: 'content must remain visible in $state',
       );
       expect(
-        find.text('Initializing...'),
+        find.text('正在加载书库…'),
         findsNothing,
         reason: 'startup screen must not return in $state',
       );

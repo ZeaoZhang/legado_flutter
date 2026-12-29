@@ -274,6 +274,8 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
   bool get hasPreviousChapter =>
       readableRow(chapters, currentChapterIndex - 1, backwards: true) != null;
   ReadConfig get readConfig => _readingService.readConfig;
+  ReaderPapers papers = (day: null, night: null);
+
   bool get isPlayingAloud => _readAloudState == ReadAloudState.playing;
 
   /// 检测当前内容是否为漫画内容（包含 <img> 标签）
@@ -295,6 +297,9 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
 
   double get speechRate => _ttsService.speechRate;
   double get pitch => _ttsService.pitch;
+  double get speechVolume => _ttsService.volume;
+  bool get usesNetworkVoice => _aloudConfig?.engine == TTSEngine.http;
+  String? get tuningSaveError => _aloudConfig?.saveError;
 
   bool _isAutoScrolling = false;
   bool get isAutoScrolling => _isAutoScrolling;
@@ -303,6 +308,8 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
   Future<void> _configSaveQueue = Future.value();
   double _readerBrightness = 0.5;
   bool _hasReaderBrightness = false;
+  int _brightnessRevision = 0;
+  ({bool isCustom, double value})? _brightnessBeforeChange;
   double get readerBrightness => _readerBrightness;
   bool get hasReaderBrightness => _hasReaderBrightness;
 
@@ -329,41 +336,66 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
       _metadataFixMessage = message;
       notifyListeners();
     };
-    unawaited(loadReaderBrightness());
   }
 
   Future<void> loadReaderBrightness() async {
+    if (_brightnessBeforeChange != null) return;
+    final revision = ++_brightnessRevision;
     try {
-      _readerBrightness = (await _brightnessService.getCurrentBrightness())
-          .clamp(0.0, 1.0);
-      _hasReaderBrightness = await _brightnessService
-          .hasApplicationBrightness();
+      final current = await _brightnessService.getCurrentBrightness();
+      final custom = await _brightnessService.hasApplicationBrightness();
+      if (_isDisposed || revision != _brightnessRevision) return;
+      _readerBrightness = current.clamp(0.0, 1.0);
+      _hasReaderBrightness = custom;
     } catch (e) {
       AppLogger.instance.debug('加载阅读亮度失败: $e');
-      _readerBrightness = 0.5;
-      _hasReaderBrightness = false;
+      return;
     }
     notifyListeners();
   }
 
-  Future<void> updateReaderBrightness(double brightness) async {
-    final clamped = brightness.clamp(0.0, 1.0);
-    _readerBrightness = clamped;
+  // Undo must restore ownership too: a pre-existing override belongs to the
+  // caller, whereas one set in this reader must be released on exit.
+  Future<void> Function() captureBrightnessUndo() {
+    if (!_hasReaderBrightness) return resetReaderBrightness;
+    final baseline = _brightnessBeforeChange;
+    final value = _readerBrightness;
+    return () {
+      _brightnessBeforeChange = baseline;
+      return _applyBrightness(value);
+    };
+  }
+
+  Future<void> updateReaderBrightness(double brightness) {
+    _brightnessBeforeChange ??= (
+      isCustom: _hasReaderBrightness,
+      value: _readerBrightness,
+    );
+    return _applyBrightness(brightness.clamp(0.0, 1.0));
+  }
+
+  Future<void> _applyBrightness(double value) {
+    _brightnessRevision++;
+    _readerBrightness = value;
     _hasReaderBrightness = true;
     notifyListeners();
-    await _brightnessService.setBrightness(clamped);
+    return _brightnessService.setBrightness(value);
   }
 
   Future<void> resetReaderBrightness() async {
-    await _brightnessService.resetBrightness();
+    if (!_hasReaderBrightness) return;
+    final revision = ++_brightnessRevision;
+    _brightnessBeforeChange = null;
     _hasReaderBrightness = false;
+    await _brightnessService.resetBrightness();
+    double? system;
     try {
-      _readerBrightness = (await _brightnessService.getSystemBrightness())
-          .clamp(0.0, 1.0);
+      system = await _brightnessService.getSystemBrightness();
     } catch (e) {
       AppLogger.instance.debug('恢复系统亮度后读取失败: $e');
-      _readerBrightness = 0.5;
     }
+    if (_isDisposed || revision != _brightnessRevision) return;
+    if (system != null) _readerBrightness = system.clamp(0.0, 1.0);
     notifyListeners();
   }
 
@@ -469,6 +501,8 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     }
     _preparedSource = null;
     _paginationGeneration++;
+    _resetSelection();
+    _highlightedSearchResult = null;
     _scrollAnchor = null;
     _readingService.adoptSource(
       book,
@@ -525,7 +559,8 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     notifyListeners();
 
     try {
-      final config = await _configService.loadReadConfig();
+      final config = _configService.loadReadConfig();
+      papers = _configService.papers;
       if (_isDisposed) return;
       await _readingService.openBook(
         book,
@@ -690,10 +725,7 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     if (_currentPageIndex >= _currentPages.length - 1) {
       return await nextChapter(pageSize: pageSize);
     }
-    _currentPageIndex++;
-    _scrollAnchor = null;
-    unawaited(_saveCurrentPosition());
-    notifyListeners();
+    jumpToPage(_currentPageIndex + 1);
     return true;
   }
 
@@ -703,10 +735,7 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     if (_currentPageIndex == 0) {
       return _moveToPreviousChapter(pageSize: pageSize, startAtLastPage: true);
     }
-    _currentPageIndex--;
-    _scrollAnchor = null;
-    unawaited(_saveCurrentPosition());
-    notifyListeners();
+    jumpToPage(_currentPageIndex - 1);
     return true;
   }
 
@@ -901,12 +930,23 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     }
   }
 
+  void _recordPageChange(int target) {
+    final delta = target == _currentPageIndex + 1
+        ? _currentPages[target].textStart -
+              _currentPages[_currentPageIndex].textStart
+        : 0;
+    _readingService.recordPageChange(delta);
+  }
+
   void jumpToPage(int pageIndex) {
     if (!_canTrackPage(pageIndex)) return;
     _scrollJumpRevision++;
     final moved = pageIndex != currentPageIndex;
     final save = moved || _scrollAnchor != null;
-    if (moved) _resetSelection();
+    if (moved) {
+      _recordPageChange(pageIndex);
+      _resetSelection();
+    }
     _currentPageIndex = pageIndex;
     _scrollAnchor = null;
     if (save) unawaited(_saveCurrentPosition());
@@ -942,6 +982,7 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     if (!_canTrackPage(index)) return;
     final moved = index != currentPageIndex;
     if (moved) {
+      _recordPageChange(index);
       _resetSelection();
       _currentPageIndex = index;
     }
@@ -1091,13 +1132,14 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
   }
 
   Future<void> _enqueueReadConfigSave(ReadConfig config) {
+    final remembered = papers;
     _configSaveQueue = _configSaveQueue
         .catchError((error, stackTrace) {
           AppLogger.instance.error('串行保存阅读配置时发生前序异常', error, stackTrace);
         })
         .then((_) async {
           try {
-            await _configService.saveReadConfig(config);
+            await _configService.saveReadConfig(config, papers: remembered);
           } catch (error, stackTrace) {
             AppLogger.instance.error('保存阅读配置失败', error, stackTrace);
           }
@@ -1224,16 +1266,11 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
 
   String get currentThemeName => readerThemeNameForConfig(readConfig);
 
-  // --- Auto Read Speed ---
-  int get autoReadSpeed =>
-      readConfig.dailyChapters; // Using dailyChapters to store speed for now
+  // 兼容旧调用方，自动翻页的间隔统一使用秒数，不占用每日阅读章节数。
+  int get autoReadSpeed => readConfig.autoScrollInterval.round();
 
-  Future<void> updateAutoReadSpeed(int speed, {Size? pageSize}) async {
-    await updateReadConfig(
-      readConfig.copyWith(dailyChapters: speed),
-      pageSize: pageSize,
-    );
-  }
+  Future<void> updateAutoReadSpeed(int speed, {Size? pageSize}) =>
+      updateAutoScrollInterval(speed.toDouble(), pageSize: pageSize);
 
   void startAutoScroll() {
     if (_isAutoScrolling) return;
@@ -1241,6 +1278,7 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     _autoScrollTimer = Timer.periodic(
       Duration(milliseconds: (readConfig.autoScrollInterval * 1000).toInt()),
       (timer) {
+        if (_showMenu || _showChapterList || hasSelection || _isLoading) return;
         if (_currentPageIndex >= _currentPages.length - 1) {
           stopAutoScroll(); // Stop at the end of the chapter
         } else {
@@ -1748,6 +1786,11 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     if (!_isDisposed) notifyListeners();
   }
 
+  Future<void> setSpeechVolume(double volume) async {
+    await _ttsConfig.setVolume(volume);
+    if (!_isDisposed) notifyListeners();
+  }
+
   Future<void> setSpeechRate(double rate) async {
     await _ttsConfig.setSpeechRate(rate);
     if (!_isDisposed) notifyListeners();
@@ -1811,6 +1854,7 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
   }
 
   void _updateReadingTime() {
+    if (_showMenu || _showChapterList) return;
     if (_isLoading || _errorMessage != null || currentChapterContent == null) {
       return;
     }
@@ -2172,14 +2216,18 @@ class ReadBookProvider with ChangeNotifier implements TTSServiceDelegate {
     stopAutoScroll();
     _stopReadingTimer();
     unawaited(saveProgress());
-    unawaited(
-      _brightnessService.resetBrightness().catchError((
-        Object e,
-        StackTrace stackTrace,
-      ) {
-        AppLogger.instance.debug('销毁阅读器时恢复亮度失败: $e');
-      }),
-    );
+    // iOS reset writes a cached system value, even if this page never set one.
+    final previous = _brightnessBeforeChange;
+    if (previous != null) {
+      final restore = previous.isCustom
+          ? _brightnessService.setBrightness(previous.value)
+          : _brightnessService.resetBrightness();
+      unawaited(
+        restore.catchError((Object e) {
+          AppLogger.instance.debug('销毁阅读器时恢复亮度失败: $e');
+        }),
+      );
+    }
     _readingService.closeBook();
     _pageFactory?.dispose();
     super.dispose();

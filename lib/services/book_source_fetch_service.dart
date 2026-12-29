@@ -5,9 +5,8 @@ import 'dart:developer' as developer;
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:legado_ios/models/book_source.dart';
-import 'package:legado_ios/models/anti_crawler_config.dart';
 import 'package:legado_ios/apis/network/http_client.dart';
-import 'package:legado_ios/apis/network/network_global_config.dart';
+import 'package:legado_ios/services/settings/settings_service.dart';
 import 'package:legado_ios/apis/network/network_str_response.dart';
 import 'package:legado_ios/apis/source/analyze_url.dart';
 import 'package:legado_ios/apis/source/book_source_antibot_handler.dart';
@@ -166,11 +165,13 @@ class BookSourceFetchService {
         requestHeaders.addAll(analyzeUrl.getHeaders()!);
       }
 
-      // 注入全局 User-Agent，确保 HTTP/WebView 行为一致（书源自定义 UA 优先）
-      requestHeaders.putIfAbsent(
-        'User-Agent',
-        () => UserAgentRotator.userAgent,
-      );
+      // 一次抓取的 HTTP 和 WebView 共用同一份配置，书源请求头优先。
+      final network = await SettingsService.currentNetwork();
+      if (!requestHeaders.keys.any(
+        (key) => key.toLowerCase() == 'user-agent',
+      )) {
+        requestHeaders['User-Agent'] = network.effectiveUserAgent;
+      }
 
       if (requestHeaders.isNotEmpty) {
         developer.log(
@@ -179,31 +180,11 @@ class BookSourceFetchService {
         );
       }
 
-      // 3. 解析反爬虫配置
-      AntiCrawlerConfig antiCrawlerConfig = const AntiCrawlerConfig();
-      if (source.antiCrawlerConfig != null &&
-          source.antiCrawlerConfig!.isNotEmpty) {
-        try {
-          antiCrawlerConfig = AntiCrawlerConfig.fromJsonString(
-            source.antiCrawlerConfig!,
-          );
-          developer.log(
-            '$logPrefix 反爬虫配置: $antiCrawlerConfig',
-            name: 'BookSourceFetchService',
-          );
-        } catch (e) {
-          developer.log(
-            '$logPrefix 解析反爬虫配置失败,使用默认配置: $e',
-            name: 'BookSourceFetchService',
-            level: 900, // Warning
-          );
-        }
-      }
-
+      final useProxy = source.useProxy;
       final shouldEnableCookie = enableCookieJar && source.enabledCookieJar;
 
       // 4. 发送请求 - 使用自适应策略
-      final forceWebView = NetworkGlobalConfig.forceBookSourceWebView;
+      final forceWebView = network.forceWebView;
       final hasResponseType = analyzeUrl.hasResponseType();
       final urlRequiresWebView = analyzeUrl.useWebView() && !hasResponseType;
 
@@ -221,23 +202,34 @@ class BookSourceFetchService {
           finalUrl,
           encodeBytesAsHex: hasResponseType,
         );
-      } else if (hasResponseType) {
-        final response = await _httpClient.request(
-          url: finalUrl,
-          method: analyzeUrl.getMethod(),
-          headers: requestHeaders,
-          data: analyzeUrl.getRequestBody(),
-          requestCharset: effectiveCharset,
-          responseCharset: effectiveCharset,
+      } else if (useProxy && urlRequiresWebView) {
+        return NetworkStrResponse.error(
+          finalUrl,
+          '此书源规则要求使用 WebView，无法同时使用书源代理',
+        );
+      } else if (hasResponseType || useProxy) {
+        final response = await _rateLimiter.withLimit(
+          _extractDomain(finalUrl),
+          () => _httpClient.request(
+            enableProxy: useProxy,
+            url: finalUrl,
+            method: analyzeUrl.getMethod(),
+            headers: requestHeaders,
+            data: analyzeUrl.getRequestBody(),
+            requestCharset: effectiveCharset,
+            responseCharset: effectiveCharset,
+            timeout: timeout,
+            statusRetries: analyzeUrl.getRetry(),
+            enableCookieJar: shouldEnableCookie,
+            retainRawResponseBytes: hasResponseType,
+            cancelToken: cancelToken,
+          ),
           timeout: timeout,
-          statusRetries: analyzeUrl.getRetry(),
-          enableCookieJar: shouldEnableCookie,
-          retainRawResponseBytes: true,
           cancelToken: cancelToken,
         );
         networkResponse = NetworkStrResponse.fromResponse(
           response,
-          encodeBytesAsHex: true,
+          encodeBytesAsHex: hasResponseType,
         );
       } else if ((forceWebView || urlRequiresWebView) &&
           await _ensureWebViewAvailable(logPrefix)) {
@@ -345,6 +337,7 @@ class BookSourceFetchService {
           body: networkResponse.body,
           errorMessage: networkResponse.errorMessage,
           antiBotError: networkResponse.antiBotError,
+          usedWebView: networkResponse.usedWebView,
           updatedVariableStore: updatedVariableStore,
         );
       }
